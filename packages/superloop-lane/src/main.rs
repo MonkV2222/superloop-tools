@@ -1018,6 +1018,26 @@ fn claude_provider_entry(raw: &[std::ffi::OsString]) -> std::process::ExitCode {
         [_, request, _loop_name] if request == "lease-state" => {
             superloop_lane::credential::inspect_private_claude_lease()
         }
+        [_, request, _loop_name] if request == "pool-state" => {
+            superloop_lane::credential::private_claude_pool_state()
+        }
+        [_, request, _loop_name, member, revision] if request == "pool-switch" => {
+            match revision.to_string_lossy().parse::<u64>() {
+                Ok(revision) => superloop_lane::credential::record_private_claude_pool_switch(
+                    &member.to_string_lossy(),
+                    revision,
+                ),
+                Err(_) => return std::process::ExitCode::from(2),
+            }
+        }
+        [_, request, _loop_name, generation] if request == "pool-reconcile" => {
+            match generation.to_string_lossy().parse::<u64>() {
+                Ok(generation) => {
+                    superloop_lane::credential::reconcile_private_claude_pool(generation)
+                }
+                Err(_) => return std::process::ExitCode::from(2),
+            }
+        }
         [
             _,
             request,
@@ -1068,11 +1088,43 @@ fn claude_provider_entry(raw: &[std::ffi::OsString]) -> std::process::ExitCode {
                 std::process::ExitCode::from(1)
             }
         }
-        Err(error) => {
-            let _written = writeln!(io::stderr().lock(), "{error}");
-            std::process::ExitCode::from(2)
-        }
+        Err(error) => claude_provider_error(&error),
     }
+}
+
+fn claude_provider_error(error: &LaneError) -> std::process::ExitCode {
+    let status = if error.kind.starts_with("pool-") {
+        if matches!(
+            error.kind,
+            "pool-stale-revision"
+                | "pool-stale-generation"
+                | "pool-uninitialized"
+                | "pool-member"
+                | "pool-no-interruption"
+                | "pool-reconcile-busy"
+                | "pool-revision"
+        ) {
+            1
+        } else {
+            3
+        }
+    } else {
+        error.status
+    };
+    if error.kind.starts_with("pool-") {
+        let changed = if status == 3 {
+            serde_json::json!("unknown")
+        } else {
+            serde_json::json!(false)
+        };
+        let _written = writeln!(
+            io::stdout().lock(),
+            "{}",
+            serde_json::json!({"changed":changed,"error":error.kind})
+        );
+    }
+    let _written = writeln!(io::stderr().lock(), "{error}");
+    std::process::ExitCode::from(status)
 }
 
 fn main() -> std::process::ExitCode {

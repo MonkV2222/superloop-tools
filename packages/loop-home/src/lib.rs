@@ -70,6 +70,7 @@ fn driver_entry_interface_four_pins_private_form() {
             publication: None,
             call_deadline_ms: None,
             lease: None,
+            pool_args: Vec::new(),
         }
     );
     let publication = parse(vec![
@@ -103,6 +104,7 @@ fn driver_entry_interface_four_pins_private_form() {
             )),
             call_deadline_ms: None,
             lease: None,
+            pool_args: Vec::new(),
         }
     );
     let issue = parse(vec![
@@ -138,6 +140,7 @@ fn driver_entry_interface_four_pins_private_form() {
             )),
             call_deadline_ms: Some(1_799_990_000_000),
             lease: None,
+            pool_args: Vec::new(),
         }
     );
     let ack = parse(vec![
@@ -171,6 +174,7 @@ fn driver_entry_interface_four_pins_private_form() {
                 "a0000000000000000000000000000000".into(),
                 "b000000000000000000000000000000000000000000000000000000000000000".into(),
             )),
+            pool_args: Vec::new(),
         }
     );
     parse(vec![
