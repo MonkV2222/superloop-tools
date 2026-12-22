@@ -1019,12 +1019,33 @@ pub(crate) fn try_lock(owner_home: &Path, loop_name: &str) -> Result<Flock<File>
 }
 
 fn lock_with(dir: &OwnedFd, operation: FlockArg) -> Result<Flock<File>, LaneError> {
+    lock_with_creation(dir, operation, true)
+}
+
+fn lock_existing(dir: &OwnedFd, operation: FlockArg) -> Result<Flock<File>, LaneError> {
+    lock_with_creation(dir, operation, false)
+}
+
+fn lock_with_creation(
+    dir: &OwnedFd,
+    operation: FlockArg,
+    create: bool,
+) -> Result<Flock<File>, LaneError> {
+    let flags = OFlag::O_RDWR | OFlag::O_CLOEXEC;
     let opened = openat2(
         dir,
         ".refresh.lock",
         OpenHow::new()
-            .flags(OFlag::O_RDWR | OFlag::O_CREAT | OFlag::O_CLOEXEC)
-            .mode(Mode::S_IRUSR | Mode::S_IWUSR)
+            .flags(if create {
+                flags | OFlag::O_CREAT
+            } else {
+                flags
+            })
+            .mode(if create {
+                Mode::S_IRUSR | Mode::S_IWUSR
+            } else {
+                Mode::empty()
+            })
             .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS),
     )
     .map_err(|_| failure("credential-lock", "loop refresh lock cannot be opened"))?;
@@ -1466,7 +1487,7 @@ fn inspect_claude_lease_at(home: &Path) -> Result<Value, LaneError> {
     let source = home.join("lanes/claude");
     let owner = owner_identity().0;
     let directory = open_dir(&source, owner, owner, 0o700)?;
-    let _lock = lock_with(&directory, FlockArg::LockShared)?;
+    let _lock = lock_existing(&directory, FlockArg::LockShared)?;
     match read_claude_lease(&source)? {
         Some(lease) => Ok(
             json!({"state":if lease.deadline_ms > now_milliseconds()? {"live"} else {"expired"},
@@ -1517,7 +1538,8 @@ fn prepare_private_claude_source_at(home: &Path) -> Result<PathBuf, LaneError> {
         Err(error) => return Err(failure("credential-path", error.to_string())),
     }
     let source = tier.join("claude");
-    let _directory = open_dir(&source, owner, owner, 0o700)?;
+    let directory = open_dir(&source, owner, owner, 0o700)?;
+    let _lock = lock_with(&directory, FlockArg::LockExclusive)?;
     let mut parent = home_dir;
     let mut path = home.to_path_buf();
     for component in [".local", "lib", "claude-pinned", "2.1.355"] {
@@ -3982,6 +4004,24 @@ mod tests {
             },
             "mcpOAuth": {"fixture-plugin": {"accessToken": "", "discoveryState": {"oauthMetadataFound": true}}}
         })
+    }
+
+    /// # Panics
+    /// Panics if private lease observation creates a missing refresh lock.
+    #[test]
+    fn claude_lease_observation_requires_initialized_lock() {
+        let root = claude_fixture_root();
+        let source = prepare_private_claude_source_at(root.path()).expect("source directory");
+        let lock = source.join(".refresh.lock");
+        assert!(lock.exists());
+        fs::remove_file(&lock).expect("remove lock for observation fixture");
+        assert_eq!(
+            inspect_claude_lease_at(root.path())
+                .expect_err("observation requires initialized lock")
+                .kind,
+            "credential-lock"
+        );
+        assert!(!lock.exists());
     }
 
     /// # Panics
