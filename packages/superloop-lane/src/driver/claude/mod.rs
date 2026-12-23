@@ -670,6 +670,8 @@ where
         .unwrap_or(0);
     let (home, loop_name, private_home) =
         home::resolve(&arguments).map_err(|error| ClaudeUsageError::Home(error, budget))?;
+    crate::signin_home::claude_pool_import::refuse_pending_return(&home)
+        .map_err(|error| ClaudeUsageError::Home(error, budget))?;
     let backend = ClaudeBackend {
         home: Some(home),
         loop_name,

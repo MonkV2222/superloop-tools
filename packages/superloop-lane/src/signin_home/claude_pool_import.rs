@@ -1011,6 +1011,94 @@ struct RollbackJournal {
     target_identity: Option<DirectoryIdentity>,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ReturningRecord {
+    schema: u32,
+    digest: String,
+    loop_name: String,
+}
+
+fn returning_record(source: &Path, uid: u32) -> Result<Option<ReturningRecord>> {
+    let path = source.join(".pool-returning.json");
+    let Some(meta) = metadata(&path)? else {
+        return Ok(None);
+    };
+    if !meta.is_file()
+        || meta.uid() != uid
+        || meta.mode() & 0o7777 != 0o600
+        || meta.nlink() != 1
+        || meta.len() > 4096
+    {
+        return Err("claude-pool-return-record: custody unsafe".into());
+    }
+    let record: ReturningRecord = serde_json::from_slice(
+        &fs::read(path).map_err(|_| "claude-pool-return-record: unreadable")?,
+    )
+    .map_err(|_| "claude-pool-return-record: invalid")?;
+    if record.schema != 1 || record.digest.len() != 64 || !valid_label(&record.loop_name) {
+        return Err("claude-pool-return-record: invalid".into());
+    }
+    Ok(Some(record))
+}
+
+fn ensure_returning(
+    source: &Path,
+    uid: u32,
+    gid: u32,
+    loop_name: &str,
+    digest: &str,
+) -> Result<()> {
+    if let Some(record) = returning_record(source, uid)? {
+        if record.digest != digest || record.loop_name != loop_name {
+            return Err("claude-pool-return-record: request differs".into());
+        }
+        return Ok(());
+    }
+    let bytes = serde_json::to_vec(&ReturningRecord {
+        schema: 1,
+        digest: digest.to_owned(),
+        loop_name: loop_name.to_owned(),
+    })
+    .map_err(|_| "claude-pool-return-record: encode")?;
+    let mut temporary = tempfile::Builder::new()
+        .prefix(".pool-returning.next.")
+        .tempfile_in(source)
+        .map_err(|_| "claude-pool-return-record: stage")?;
+    fchown(
+        temporary.as_file(),
+        Some(Uid::from_raw(uid)),
+        Some(Gid::from_raw(gid)),
+    )
+    .map_err(|_| "claude-pool-return-record: ownership unsupported")?;
+    temporary
+        .write_all(&bytes)
+        .and_then(|()| temporary.as_file().sync_all())
+        .map_err(|_| "claude-pool-return-record: write")?;
+    temporary
+        .persist_noclobber(source.join(".pool-returning.json"))
+        .map_err(|_| "claude-pool-return-record: publish")?;
+    File::open(source)
+        .and_then(|file| file.sync_all())
+        .map_err(|_| "claude-pool-return-record: sync")?;
+    Ok(())
+}
+
+fn clear_returning(source: &Path, uid: u32, loop_name: &str, digest: &str) -> Result<()> {
+    let Some(record) = returning_record(source, uid)? else {
+        return Ok(());
+    };
+    if record.digest != digest || record.loop_name != loop_name {
+        return Err("claude-pool-return-record: request differs".into());
+    }
+    fs::remove_file(source.join(".pool-returning.json"))
+        .map_err(|_| "claude-pool-return-record: clear")?;
+    File::open(source)
+        .and_then(|file| file.sync_all())
+        .map_err(|_| "claude-pool-return-record: sync")?;
+    Ok(())
+}
+
 fn rollback_bound(
     path: &Path,
     owner: &Path,
@@ -1074,6 +1162,18 @@ fn rollback_record(host: &Path) -> Result<Option<RollbackJournal>> {
         return Err("claude-pool-rollback-journal: invalid".into());
     }
     Ok(Some(record))
+}
+
+/// Refuse either host launch route until the recorded return completes.
+/// # Errors
+/// Refuses an unsafe or pending return journal.
+pub fn refuse_pending_return(host: &Path) -> Result<()> {
+    if rollback_record(host)?.is_some_and(|record| record.phase == "pending") {
+        return Err(
+            "claude-pool-return-pending: finish the recorded pool return with its digest".into(),
+        );
+    }
+    Ok(())
 }
 
 fn save_rollback(host: &Path, record: &RollbackJournal) -> Result<()> {
@@ -1296,6 +1396,9 @@ fn rollback_apply(
     let uid = metadata(&private)?
         .ok_or("claude-pool-rollback-custody: private home absent")?
         .uid();
+    let gid = metadata(&private)?
+        .ok_or("claude-pool-rollback-custody: private home absent")?
+        .gid();
     let owner_fd = super::claude_fs::Directory::open(owner, owner, false)?;
     let source_fd = pinned_dir(
         &*owner_fd.file,
@@ -1323,13 +1426,16 @@ fn rollback_apply(
         if actual != expected {
             return Err("claude-pool-rollback-digest: repeat --dry-run".into());
         }
+        ensure_returning(&source, uid, gid, loop_name, expected)?;
         save_rollback(&host, &record)?;
         stop_after("rollback-journal")?;
         record
     };
     if record.phase == "complete" {
+        clear_returning(&source, uid, loop_name, expected)?;
         return Ok(json!({"outcome":"unchanged","digest":record.digest}).to_string());
     }
+    ensure_returning(&source, uid, gid, loop_name, expected)?;
     if record.destination != rollback_destination(owner, loop_name, &imported)? {
         return Err("claude-pool-rollback-provenance: destination changed".into());
     }
@@ -1534,6 +1640,7 @@ fn rollback_apply(
     }
     "complete".clone_into(&mut record.phase);
     save_rollback(&host, &record)?;
+    clear_returning(&source, uid, loop_name, expected)?;
     drop(intent_lock);
     drop(source_lock);
     Ok(json!({"outcome":"restored","digest":record.digest,

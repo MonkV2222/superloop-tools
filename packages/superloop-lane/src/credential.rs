@@ -77,6 +77,7 @@ fn initialize_private_claude_pool_at(home: &Path, member: &str) -> Result<Value,
     let directory = open_dir(&source, uid, uid, 0o700)?;
     let _source_lock = lock_with(&directory, FlockArg::LockExclusive)?;
     let _intent_lock = lock_pool_intent(&directory, false)?;
+    guard_pool_return(&source)?;
     if pool_placement::unsettled(&source)? {
         return Err(failure("pool-initialize", "member placement is pending"));
     }
@@ -1744,6 +1745,7 @@ fn valid_pool_member(member: &str) -> bool {
 
 fn private_pool_enabled(source: &Path) -> Result<bool, LaneError> {
     for name in [
+        ".pool-returning.json",
         ".pool-init.json",
         ".pool-selection.json",
         ".pool-intent.json",
@@ -1757,6 +1759,20 @@ fn private_pool_enabled(source: &Path) -> Result<bool, LaneError> {
         }
     }
     Ok(false)
+}
+
+pub(super) fn guard_pool_return(source: &Path) -> Result<(), LaneError> {
+    match fs::symlink_metadata(source.join(".pool-returning.json")) {
+        Ok(_) => Err(failure(
+            "pool-return-pending",
+            "finish the recorded pool return with its digest",
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(failure(
+            "pool-return-pending",
+            "return record cannot be inspected",
+        )),
+    }
 }
 
 fn read_pool_record<T: serde::de::DeserializeOwned>(
@@ -2102,6 +2118,7 @@ fn reconcile_pool_locked(
 
 #[allow(clippy::too_many_lines)]
 fn apply_pool_locked(source: &Path, directory: &OwnedFd) -> Result<Option<Value>, LaneError> {
+    guard_pool_return(source)?;
     if pool_placement::unsettled(source)? {
         return Err(failure(
             "pool-placement-recovery",
@@ -2360,6 +2377,7 @@ pub fn reconcile_private_claude_pool(expected_generation: u64) -> Result<Value, 
     let uid = owner_identity().0;
     let directory = open_dir(&source, uid, uid, 0o700)?;
     let _source_lock = lock_with(&directory, FlockArg::LockExclusive)?;
+    guard_pool_return(&source)?;
     exclude_claude_lease(&source, now_milliseconds()?).map_err(|error| {
         if error.kind == "credential-lease-live" {
             failure("pool-reconcile-busy", "live lease defers reconciliation")
@@ -2403,6 +2421,7 @@ fn record_private_claude_pool_switch_at(
     let uid = owner_identity().0;
     let directory = open_dir(&source, uid, uid, 0o700)?;
     let intent_lock = lock_pool_intent(&directory, false)?;
+    guard_pool_return(&source)?;
     if pool_placement::unsettled(&source)? {
         return Err(failure(
             "pool-placement-recovery",

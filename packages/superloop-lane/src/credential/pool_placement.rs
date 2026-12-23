@@ -139,6 +139,7 @@ pub(super) fn run(source: &Path, action: &str, member: &str) -> Result<Value, La
     let directory = open_dir(source, uid, uid, 0o700)?;
     let _source_lock = lock_with(&directory, FlockArg::LockExclusive)?;
     let _intent_lock = lock_pool_intent(&directory, false)?;
+    super::guard_pool_return(source)?;
     if read_pool_journal(source)?
         .as_ref()
         .is_some_and(|journal| journal.phase == "pending")

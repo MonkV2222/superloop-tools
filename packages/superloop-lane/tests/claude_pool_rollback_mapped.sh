@@ -6,7 +6,7 @@ work="${TMPDIR:?use a private test directory}"
 mapped_uid="${SUPERLOOP_TEST_POOL_UID:?bind the mapped loop uid}"
 entered_request() {
   exec 3< "$bin"
-  /usr/bin/unshare -m --propagation private /bin/sh -c '/usr/bin/mount --bind "$1" /tmp && HOME=/tmp exec /usr/bin/setpriv --reuid="$2" --regid="$2" --clear-groups /proc/self/fd/3 _claude-provider "$3" alpha "$4"' entered-test "$private" "$mapped_uid" "$1" "$2"
+  /usr/bin/unshare -m --propagation private /bin/sh -c '/usr/bin/mount --bind "$1" /tmp || exit; uid="$2"; request="$3"; shift 3; HOME=/tmp exec /usr/bin/setpriv --reuid="$uid" --regid="$uid" --clear-groups /proc/self/fd/3 _claude-provider "$request" alpha "$@"' entered-test "$private" "$mapped_uid" "$@"
 }
 for stage in rollback-journal rollback-gate rollback-directory rollback-stage rollback-chown rollback-rename rollback-marker private-active; do
   root="$work/claude-pool-rollback-$$-$stage"
@@ -89,6 +89,13 @@ for stage in rollback-journal rollback-gate rollback-directory rollback-stage ro
       exit 1
     fi
     grep -q 'claude-pool-import-test-stop' "$root/stopped.out"
+    if [ "$stage" = rollback-rename ]; then
+      test -f "$source/.pool-returning.json"
+      if entered_request pool-switch a 1 > "$root/switch-refusal.out" 2>&1; then exit 1; fi
+      grep -q 'pool-return-pending' "$root/switch-refusal.out"
+      if entered_request inspect > "$root/private-refusal.out" 2>&1; then exit 1; fi
+      grep -q 'pool-return-pending' "$root/private-refusal.out"
+    fi
   fi
   "$bin" _pool-rollback-private "$owner" alpha "$owner/rollback-bound.json" --expect-digest "$rollback_digest" > "$root/restored.out"
   jq -e '.outcome == "restored"' "$root/restored.out" >/dev/null
@@ -99,6 +106,7 @@ for stage in rollback-journal rollback-gate rollback-directory rollback-stage ro
   test ! -e "$source/.credentials.json.pool-a"
   test ! -e "$source/.credentials.json.pool-b"
   test ! -e "$private/lanes/.claude-private-active"
+  test ! -e "$source/.pool-returning.json"
   test "$(cat "$host/.signin-pool-active")" = a
   if [ "$stage" = private-active ]; then
     test "$(cat "$source/.credentials.json")" = synthetic-private-c
