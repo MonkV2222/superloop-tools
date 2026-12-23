@@ -28,20 +28,22 @@ pub mod verify;
 pub mod workers_settings;
 
 /// Version of the protected boxed driver-entry argument interface.
-pub const DRIVER_ENTRY_INTERFACE_VERSION: u32 = 4;
+pub const DRIVER_ENTRY_INTERFACE_VERSION: u32 = 5;
 
-/// Version four adds private lease issue, acknowledgement and status requests.
+/// Version five adds the private Claude pool requests and member forms.
+/// # Panics
+/// Panics only if the protected parser violates its fixed fixture contract.
 /// ´claim:loophome:driver-entry-interface-version-pins-private-form´
-/// ´test:unit:driver-entry-interface-four-pins-private-form´
+/// ´test:unit:driver-entry-interface-five-pins-private-form´
 #[cfg(test)]
 #[test]
 #[allow(clippy::too_many_lines)]
-fn driver_entry_interface_four_pins_private_form() {
+fn driver_entry_interface_five_pins_private_form() {
     use std::ffi::OsStr;
     use std::path::PathBuf;
 
     assert_eq!(
-        DRIVER_ENTRY_INTERFACE_VERSION, 4,
+        DRIVER_ENTRY_INTERFACE_VERSION, 5,
         "update the versioned argument contract with the interface version"
     );
     let parse = |words: Vec<&str>| {
@@ -70,6 +72,7 @@ fn driver_entry_interface_four_pins_private_form() {
             publication: None,
             call_deadline_ms: None,
             lease: None,
+            pool_args: Vec::new(),
         }
     );
     let publication = parse(vec![
@@ -103,6 +106,7 @@ fn driver_entry_interface_four_pins_private_form() {
             )),
             call_deadline_ms: None,
             lease: None,
+            pool_args: Vec::new(),
         }
     );
     let issue = parse(vec![
@@ -138,6 +142,7 @@ fn driver_entry_interface_four_pins_private_form() {
             )),
             call_deadline_ms: Some(1_799_990_000_000),
             lease: None,
+            pool_args: Vec::new(),
         }
     );
     let ack = parse(vec![
@@ -171,8 +176,40 @@ fn driver_entry_interface_four_pins_private_form() {
                 "a0000000000000000000000000000000".into(),
                 "b000000000000000000000000000000000000000000000000000000000000000".into(),
             )),
+            pool_args: Vec::new(),
         }
     );
+    for (request, tail, expected) in [
+        ("pool-state", vec![], vec![]),
+        ("pool-place", vec!["--member", "c"], vec!["c"]),
+        ("pool-init", vec!["--member", "c"], vec!["c"]),
+        ("pool-retire", vec!["--member", "c"], vec!["c"]),
+        (
+            "pool-switch",
+            vec!["--member", "c", "--expect-revision", "4"],
+            vec!["c", "4"],
+        ),
+        (
+            "pool-reconcile",
+            vec!["--expect-generation", "3"],
+            vec!["3"],
+        ),
+    ] {
+        let mut words = vec![
+            "driver-credential",
+            "alpha",
+            "--driver-bin",
+            "/fixture/driver",
+            "--request",
+            request,
+        ];
+        words.extend(tail);
+        let invocation = parse(words).expect("version five pool form");
+        let app::Action::DriverCredential { pool_args, .. } = invocation.action else {
+            panic!("pool form selected the wrong action");
+        };
+        assert_eq!(pool_args, expected);
+    }
     parse(vec![
         "driver-credential",
         "alpha",

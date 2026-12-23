@@ -9,7 +9,7 @@ use superloop_lane::{
     load_plan, prepare, repair, requests,
 };
 
-const USAGE_TEMPLATE: &str = "usage: superloop-lane {placement {prepare|inventory|census} ARGS|bound-roots --runs-root DIR PATH [PATH...]|render-routes --registry FILE --loop LOOP --owner-home PATH --output DIR|gateway {register|deregister|status|check-request|migrate-proposals|serve} ARGS|launch --host LOOP RUN HOST-ARGS...|prepare-signin-home --backend codex LOOP [--charter PATH] [--nodes NAMES] [--reconcile {--dry-run|--expect-digest HEX}]|check-signin-home --backend codex LOOP [--charter PATH] [--nodes NAMES]|driver {start|resume} --backend {claude|codex|agy} ARGS|driver status RUN|driver follow RUN [--save-offset]|prepare LOOP [--dry-run]|plan LOOP RUN|make-home LOOP RUN --letter FILE|launch LOOP RUN {--letter FILE|--round STEP} [--budget SECONDS] (per round, default 3600 seconds, not inherited from dispatch) [--fresh-thread|--resume-thread] [--backend {codex|claude}] [--model MODEL] [--effort EFFORT] [--door-scope {work|review}] [--dry-run] [--expect-digest HEX] [--compute-workspace JSON] [--observe] [--proxy-bin FILE]|set-door-scope LOOP RUN --to {work|review} {--dry-run|--expect-digest HEX}|launch LOOP RUN --repin-door {--dry-run|--expect-digest HEX}|read-launch-report LOOP RUN [--round STEP]|rewrite-launch-reports LOOP [--dry-run]|settle LOOP RUN --round STEP {--dry-run|--expect-digest HEX}|checkpoint LOOP RUN [--dry-run]|checkout LOOP RUN --repo REPO --into DIR [--dry-run]|harvest LOOP RUN --gate-object HEX [--dry-run]|mark-imported LOOP RUN --object HEX|bind-mail|bind-reply LOOP RUN --step STEP --delivery UTC_INSTANT|follow LOOP RUN [--round STEP] [--round-only]|rotate LOOP RUN [--dry-run] [--expect-digest HEX] [--force REASON] [--next FILE]|census LOOP [--mail-migration]|census rewrite LOOP RUN {--dry-run|--expect-digest HEX}|census rewrite-replies LOOP {--dry-run|--expect-digest HEX}|pause LOOP|resume LOOP|exercise LOOP [--backend {codex|claude}] [--dry-run]|exercise LOOP --run RUN --case {context-use|harvest|run-identity|home-layout|mounts|rotation|resources|reaping|network|door-shape|door-attribution|door-extensions|door-audit|door-allow|door-enforce|door-agent}|network-evidence LOOP RUN < HOST-OBSERVATION.json|retire LOOP RUN [--confirm-uncertain] [--dry-run|--expect-digest HEX]|retire LOOP RUN --node [--dry-run|--expect-digest HEX]|retire LOOP --generations [--dry-run]|retire rewrite-node LOOP {--dry-run|--expect-digest HEX} [--full-plan]|record-hosts LOOP RUN {--list|--host HOST [--host HOST...]} [--dry-run]|build LOOP --base-image REF --codex-bin FILE --codex-host-bin FILE --codex-version VERSION --codex-sha256 HEX --codex-host-sha256 HEX --codex-source URL [--podman-bin FILE] [--template-dir DIR] [--dry-run]|install [--pilot [--refresh-proxy]] LOOP [--dry-run] [--podman-bin FILE] [--data-dir DIR] [--proxy-bin FILE] [--unit-dir DIR]|install --pilot LOOP --move-proxy {--dry-run|--expect-digest HEX} [--proxy-bin FILE]|register-door-node LOOP --alias ALIAS --node NODE --address ADDRESS --port PORT --user USER --host-key KEY {--dry-run|--expect-digest HEX}|install-door LOOP [--dry-run] [--podman-bin FILE]|workspace-digests LOOP|repair LOOP [--dry-run]|requests {<REQUESTS_USAGE>}|--help|--version}\nexercise LOOP --run RUN --case door-attribution requires a started run before settle\nrepin-door: only boxed runs with a registered door can be re-pinned; otherwise repin-door: this run has no door\nsettle: --expect-digest takes the dry run JSON field preview_sha256 (the recorded preview digest)";
+const USAGE_TEMPLATE: &str = "usage: superloop-lane {placement {prepare|inventory|census} ARGS|bound-roots --runs-root DIR PATH [PATH...]|render-routes --registry FILE --loop LOOP --owner-home PATH --output DIR|gateway {register|deregister|status|check-request|migrate-proposals|serve} ARGS|launch --host LOOP RUN HOST-ARGS...|prepare-signin-home --backend codex LOOP [--charter PATH] [--nodes NAMES] [--reconcile {--dry-run|--expect-digest HEX}]|prepare-signin-home --backend claude LOOP [--move-from DIR|--pool-inventory FILE|--pool-rollback-bound FILE] {--dry-run|--expect-digest HEX} [--reopen]|check-signin-home --backend codex LOOP [--charter PATH] [--nodes NAMES]|driver {start|resume} --backend {claude|codex|agy} ARGS|driver status RUN|pool-state LOOP|driver follow RUN [--save-offset]|prepare LOOP [--dry-run]|plan LOOP RUN|make-home LOOP RUN --letter FILE|launch LOOP RUN {--letter FILE|--round STEP} [--budget SECONDS] (per round, default 3600 seconds, not inherited from dispatch) [--fresh-thread|--resume-thread] [--backend {codex|claude}] [--model MODEL] [--effort EFFORT] [--door-scope {work|review}] [--dry-run] [--expect-digest HEX] [--compute-workspace JSON] [--observe] [--proxy-bin FILE]|set-door-scope LOOP RUN --to {work|review} {--dry-run|--expect-digest HEX}|launch LOOP RUN --repin-door {--dry-run|--expect-digest HEX}|read-launch-report LOOP RUN [--round STEP]|rewrite-launch-reports LOOP [--dry-run]|settle LOOP RUN --round STEP {--dry-run|--expect-digest HEX}|checkpoint LOOP RUN [--dry-run]|checkout LOOP RUN --repo REPO --into DIR [--dry-run]|harvest LOOP RUN --gate-object HEX [--dry-run]|mark-imported LOOP RUN --object HEX|bind-mail|bind-reply LOOP RUN --step STEP --delivery UTC_INSTANT|follow LOOP RUN [--round STEP] [--round-only]|rotate LOOP RUN [--dry-run] [--expect-digest HEX] [--force REASON] [--next FILE]|census LOOP [--mail-migration]|census rewrite LOOP RUN {--dry-run|--expect-digest HEX}|census rewrite-replies LOOP {--dry-run|--expect-digest HEX}|pause LOOP|resume LOOP|exercise LOOP [--backend {codex|claude}] [--dry-run]|exercise LOOP --run RUN --case {context-use|harvest|run-identity|home-layout|mounts|rotation|resources|reaping|network|door-shape|door-attribution|door-extensions|door-audit|door-allow|door-enforce|door-agent}|network-evidence LOOP RUN < HOST-OBSERVATION.json|retire LOOP RUN [--confirm-uncertain] [--dry-run|--expect-digest HEX]|retire LOOP RUN --node [--dry-run|--expect-digest HEX]|retire LOOP --generations [--dry-run]|retire rewrite-node LOOP {--dry-run|--expect-digest HEX} [--full-plan]|record-hosts LOOP RUN {--list|--host HOST [--host HOST...]} [--dry-run]|build LOOP --base-image REF --codex-bin FILE --codex-host-bin FILE --codex-version VERSION --codex-sha256 HEX --codex-host-sha256 HEX --codex-source URL [--podman-bin FILE] [--template-dir DIR] [--dry-run]|install [--pilot [--refresh-proxy]] LOOP [--dry-run] [--podman-bin FILE] [--data-dir DIR] [--proxy-bin FILE] [--unit-dir DIR]|install --pilot LOOP --move-proxy {--dry-run|--expect-digest HEX} [--proxy-bin FILE]|register-door-node LOOP --alias ALIAS --node NODE --address ADDRESS --port PORT --user USER --host-key KEY {--dry-run|--expect-digest HEX}|install-door LOOP [--dry-run] [--podman-bin FILE]|workspace-digests LOOP|repair LOOP [--dry-run]|requests {<REQUESTS_USAGE>}|--help|--version}\nexercise LOOP --run RUN --case door-attribution requires a started run before settle\nrepin-door: only boxed runs with a registered door can be re-pinned; otherwise repin-door: this run has no door\nsettle: --expect-digest takes the dry run JSON field preview_sha256 (the recorded preview digest)";
 
 static USAGE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     USAGE_TEMPLATE.replace("<REQUESTS_USAGE>", requests::commands::REQUESTS_USAGE)
@@ -270,6 +270,15 @@ fn run(args: &[String]) -> Result<i32, LaneError> {
     }
     if args == ["--help"] {
         writeln!(io::stdout().lock(), "{}", USAGE.as_str())
+            .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+        return Ok(0);
+    }
+    if let [word, loop_name] = args
+        && word == "pool-state"
+    {
+        let report = superloop_lane::driver::status::pool_state(&caller_home()?, loop_name)
+            .map_err(|detail| LaneError::input("pool-state", detail))?;
+        writeln!(io::stdout().lock(), "{report}")
             .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
         return Ok(0);
     }
@@ -804,6 +813,27 @@ fn run(args: &[String]) -> Result<i32, LaneError> {
     }
     if args
         .first()
+        .is_some_and(|value| value == "_pool-import-private")
+    {
+        let report = superloop_lane::signin_home::claude_pool_import::private_entry(&args[1..])
+            .map_err(|detail| LaneError::input("claude-pool-import", detail))?;
+        writeln!(io::stdout().lock(), "{report}")
+            .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+        return Ok(0);
+    }
+    if args
+        .first()
+        .is_some_and(|value| value == "_pool-rollback-private")
+    {
+        let report =
+            superloop_lane::signin_home::claude_pool_import::rollback_private_entry(&args[1..])
+                .map_err(|detail| LaneError::input("claude-pool-rollback", detail))?;
+        writeln!(io::stdout().lock(), "{report}")
+            .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+        return Ok(0);
+    }
+    if args
+        .first()
         .is_some_and(|value| value == "_install-private")
     {
         let private = install_private::PrivateRequest::parse(&args[1..])?;
@@ -1018,6 +1048,35 @@ fn claude_provider_entry(raw: &[std::ffi::OsString]) -> std::process::ExitCode {
         [_, request, _loop_name] if request == "lease-state" => {
             superloop_lane::credential::inspect_private_claude_lease()
         }
+        [_, request, _loop_name] if request == "pool-state" => {
+            superloop_lane::credential::private_claude_pool_state()
+        }
+        [_, request, _loop_name, member] if request == "pool-place" => {
+            superloop_lane::credential::place_private_claude_pool_member(&member.to_string_lossy())
+        }
+        [_, request, _loop_name, member] if request == "pool-init" => {
+            superloop_lane::credential::initialize_private_claude_pool(&member.to_string_lossy())
+        }
+        [_, request, _loop_name, member] if request == "pool-retire" => {
+            superloop_lane::credential::retire_private_claude_pool_member(&member.to_string_lossy())
+        }
+        [_, request, _loop_name, member, revision] if request == "pool-switch" => {
+            match revision.to_string_lossy().parse::<u64>() {
+                Ok(revision) => superloop_lane::credential::record_private_claude_pool_switch(
+                    &member.to_string_lossy(),
+                    revision,
+                ),
+                Err(_) => return std::process::ExitCode::from(2),
+            }
+        }
+        [_, request, _loop_name, generation] if request == "pool-reconcile" => {
+            match generation.to_string_lossy().parse::<u64>() {
+                Ok(generation) => {
+                    superloop_lane::credential::reconcile_private_claude_pool(generation)
+                }
+                Err(_) => return std::process::ExitCode::from(2),
+            }
+        }
         [
             _,
             request,
@@ -1068,11 +1127,43 @@ fn claude_provider_entry(raw: &[std::ffi::OsString]) -> std::process::ExitCode {
                 std::process::ExitCode::from(1)
             }
         }
-        Err(error) => {
-            let _written = writeln!(io::stderr().lock(), "{error}");
-            std::process::ExitCode::from(2)
-        }
+        Err(error) => claude_provider_error(
+            &error,
+            raw.get(1)
+                .is_some_and(|request| request.to_string_lossy().starts_with("pool-")),
+        ),
     }
+}
+
+fn claude_provider_error(error: &LaneError, pool_request: bool) -> std::process::ExitCode {
+    let (status, report) = claude_provider_error_report(error, pool_request);
+    if let Some(report) = report {
+        let _written = writeln!(io::stdout().lock(), "{report}");
+    }
+    let _written = writeln!(io::stderr().lock(), "{error}");
+    std::process::ExitCode::from(status)
+}
+
+fn claude_provider_error_report(
+    error: &LaneError,
+    pool_request: bool,
+) -> (u8, Option<serde_json::Value>) {
+    let status = if pool_request {
+        if error.status == 3 { 3 } else { 1 }
+    } else {
+        error.status
+    };
+    let report = if pool_request {
+        let changed = if status == 3 {
+            serde_json::json!("unknown")
+        } else {
+            serde_json::json!(false)
+        };
+        Some(serde_json::json!({"changed":changed,"error":error.kind,"detail":error.detail}))
+    } else {
+        None
+    };
+    (status, report)
 }
 
 fn main() -> std::process::ExitCode {
@@ -1157,6 +1248,41 @@ fn refusal_line(error: &LaneError, wall_seconds: f64) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// # Panics
+    /// Panics only if the synthetic provider phase loses its refusal status or changed value.
+    /// ´test:unit:claude-pool-provider-refusals-report-mutation-phase´
+    #[test]
+    fn claude_pool_provider_refusals_report_mutation_phase() {
+        let before = super::LaneError::input("credential-path", "private home absent");
+        let (status, report) = super::claude_provider_error_report(&before, true);
+        assert_eq!(status, 1);
+        assert_eq!(report.expect("clean refusal")["changed"], false);
+        for kind in [
+            "pool-stale-generation",
+            "pool-no-interruption",
+            "pool-placement-collision",
+        ] {
+            let clean = super::LaneError::operation(kind, "synthetic clean refusal");
+            let (status, report) = super::claude_provider_error_report(&clean, true);
+            assert_eq!(status, 1);
+            let report = report.expect("clean pool refusal");
+            assert_eq!(report["changed"], false);
+            assert_eq!(report["error"], kind);
+            assert_eq!(report["detail"], "synthetic clean refusal");
+        }
+        let after = super::LaneError {
+            status: 3,
+            kind: "pool-reconcile-required",
+            detail: "journal uncertain".to_owned(),
+        };
+        let (status, report) = super::claude_provider_error_report(&after, true);
+        assert_eq!(status, 3);
+        assert_eq!(report.expect("uncertain refusal")["changed"], "unknown");
+        let (status, report) = super::claude_provider_error_report(&before, false);
+        assert_eq!(status, 2);
+        assert!(report.is_none());
+    }
+
     /// # Panics
     /// Panics if a gated Claude credential exercise reaches descriptor or owner-home access.
     /// ´test:unit:claude-credential-exercise-refuses-before-private-custody´

@@ -3,6 +3,7 @@
 mod claude;
 mod claude_fs;
 mod claude_move;
+pub mod claude_pool_import;
 mod claude_rewrite;
 mod claude_scan;
 mod reconcile;

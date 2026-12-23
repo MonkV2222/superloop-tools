@@ -22,7 +22,7 @@ use crate::verify::{
 };
 use crate::{CommandSpec, LoopError, LoopRecord, Runner, load_registry, registry_path};
 
-const USAGE: &str = "usage: superloop [--json] {enter <name> [--] <cmd> [args...]|driver-host LOOP --backend {codex|claude|agy} [--host-settings ABSOLUTE_PATH] -- ARGS...|driver-launch LOOP RUN --driver-bin PATH --run-dir DIR --backend {codex|claude} -- ARGS...|driver-credential LOOP --driver-bin PATH --request {prepare|inspect|state|publish|issue|ack|lease-state}|provision <name>|migrate-cache <name> {--dry-run|--expect-digest HEX}|run-bridge gpg|ssh <name> [--] [args...]|verify <name>|show <name>}";
+const USAGE: &str = "usage: superloop [--json] {enter <name> [--] <cmd> [args...]|driver-host LOOP --backend {codex|claude|agy} [--host-settings ABSOLUTE_PATH] -- ARGS...|driver-launch LOOP RUN --driver-bin PATH --run-dir DIR --backend {codex|claude} -- ARGS...|driver-credential LOOP --driver-bin PATH --request {prepare|inspect|state|publish|issue|ack|lease-state|pool-state|pool-switch|pool-reconcile|pool-place|pool-init|pool-retire}|provision <name>|migrate-cache <name> {--dry-run|--expect-digest HEX}|run-bridge gpg|ssh <name> [--] [args...]|verify <name>|show <name>}";
 static NEXT_REPORT: AtomicU64 = AtomicU64::new(0);
 
 type CredentialPublication = (String, PathBuf, String, u64);
@@ -120,6 +120,7 @@ pub(crate) enum Action {
         publication: Option<CredentialPublication>,
         call_deadline_ms: Option<u64>,
         lease: Option<(String, PathBuf, String, String)>,
+        pool_args: Vec<String>,
     },
     Provision {
         name: String,
@@ -361,25 +362,83 @@ fn parse_driver_launch(arguments: &[String]) -> Result<Action, LoopError> {
 fn parse_driver_credential(arguments: &[String]) -> Result<Action, LoopError> {
     let [name, flag, driver_bin, request_flag, request, tail @ ..] = arguments else {
         return Err(LoopError::refusal(
-            "driver-credential requires LOOP --driver-bin PATH --request prepare|inspect|state|publish|issue|ack|lease-state",
+            "driver-credential requires LOOP --driver-bin PATH --request prepare|inspect|state|publish|issue|ack|lease-state|pool-state|pool-switch|pool-reconcile|pool-place|pool-init|pool-retire",
         ));
     };
     if flag != "--driver-bin"
         || request_flag != "--request"
         || !matches!(
             request.as_str(),
-            "prepare" | "inspect" | "state" | "publish" | "issue" | "ack" | "lease-state"
+            "prepare"
+                | "inspect"
+                | "state"
+                | "publish"
+                | "issue"
+                | "ack"
+                | "lease-state"
+                | "pool-state"
+                | "pool-switch"
+                | "pool-reconcile"
+                | "pool-place"
+                | "pool-init"
+                | "pool-retire"
         )
     {
         return Err(LoopError::refusal("driver-credential form is invalid"));
     }
-    let (publication, call_deadline_ms, lease) = match request.as_str() {
+    let (publication, call_deadline_ms, lease, pool_args) = match request.as_str() {
         "publish" | "issue" => {
             let (publication, deadline) = parse_credential_publication(request, tail)?;
-            (Some(publication), deadline, None)
+            (Some(publication), deadline, None, Vec::new())
         }
-        "ack" => (None, None, Some(parse_credential_ack(tail)?)),
-        _ if tail.is_empty() => (None, None, None),
+        "ack" => (None, None, Some(parse_credential_ack(tail)?), Vec::new()),
+        "pool-switch" => {
+            let [member_flag, member, revision_flag, revision] = tail else {
+                return Err(LoopError::refusal("pool-switch form is invalid"));
+            };
+            if member_flag != "--member"
+                || revision_flag != "--expect-revision"
+                || member.is_empty()
+                || member.len() > 64
+                || !member
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            {
+                return Err(LoopError::refusal("pool-switch member or form is invalid"));
+            }
+            let revision = revision
+                .parse::<u64>()
+                .map_err(|_| LoopError::refusal("pool-switch revision is invalid"))?;
+            (None, None, None, vec![member.clone(), revision.to_string()])
+        }
+        "pool-reconcile" => {
+            let [generation_flag, generation] = tail else {
+                return Err(LoopError::refusal("pool-reconcile form is invalid"));
+            };
+            if generation_flag != "--expect-generation" {
+                return Err(LoopError::refusal("pool-reconcile form is invalid"));
+            }
+            let generation = generation
+                .parse::<u64>()
+                .map_err(|_| LoopError::refusal("pool-reconcile generation is invalid"))?;
+            (None, None, None, vec![generation.to_string()])
+        }
+        "pool-place" | "pool-init" | "pool-retire" => {
+            let [member_flag, member] = tail else {
+                return Err(LoopError::refusal("pool member form is invalid"));
+            };
+            if member_flag != "--member"
+                || member.is_empty()
+                || member.len() > 64
+                || !member
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            {
+                return Err(LoopError::refusal("pool member label is invalid"));
+            }
+            (None, None, None, vec![member.clone()])
+        }
+        _ if tail.is_empty() => (None, None, None, Vec::new()),
         _ => return Err(LoopError::refusal("driver-credential has extra words")),
     };
     Ok(Action::DriverCredential {
@@ -389,6 +448,7 @@ fn parse_driver_credential(arguments: &[String]) -> Result<Action, LoopError> {
         publication,
         call_deadline_ms,
         lease,
+        pool_args,
     })
 }
 
@@ -952,6 +1012,7 @@ fn execute<R: Runner, W: io::Write>(
             publication,
             call_deadline_ms,
             lease,
+            pool_args,
             ..
         } => {
             let settings = crate::workers_settings::read_execution_settings(
@@ -1008,7 +1069,8 @@ fn execute<R: Runner, W: io::Write>(
             if let Some((run, _, id, digest)) = lease {
                 command.extend([run.clone(), id.clone(), digest.clone()]);
             }
-            let plan = if request == "lease-state" {
+            command.extend(pool_args.iter().cloned());
+            let plan = if matches!(request.as_str(), "lease-state" | "pool-state") {
                 crate::planner::verify_entry_plan(
                     record,
                     executable,
@@ -1663,7 +1725,7 @@ where
 
 #[cfg(test)]
 mod refusal_tests {
-    use super::publish_error;
+    use super::{Action, parse_driver_credential, publish_error};
     use crate::workers_settings::validate_workers_settings;
     use std::path::Path;
 
@@ -1680,5 +1742,41 @@ mod refusal_tests {
             assert_eq!(text.lines().count(), 1);
             assert!(text.contains("\\n"));
         }
+    }
+
+    /// # Panics
+    /// Panics if the closed pool grammar accepts a missing revision or
+    /// forwards a different selector than the entered provider expects.
+    /// ´claim:entry:pool-requests-have-closed-entered-forms´
+    /// ´test:unit:pool-requests-have-closed-entered-forms´
+    #[test]
+    fn pool_requests_have_closed_entered_forms() {
+        let parse = |form: &str| {
+            parse_driver_credential(
+                &form
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let Action::DriverCredential { pool_args, .. } = parse(
+            "loop --driver-bin /bin/driver --request pool-switch --member reset-1400z --expect-revision 7",
+        )
+        .expect("switch form") else {
+            panic!("expected credential action");
+        };
+        assert_eq!(pool_args, ["reset-1400z", "7"]);
+        assert!(
+            parse("loop --driver-bin /bin/driver --request pool-switch --member reset-1400z")
+                .is_err()
+        );
+        assert!(
+            parse("loop --driver-bin /bin/driver --request pool-reconcile --expect-generation 9")
+                .is_ok()
+        );
+        assert!(parse("loop --driver-bin /bin/driver --request pool-state").is_ok());
+        assert!(parse("loop --driver-bin /bin/driver --request pool-place --member c").is_ok());
+        assert!(parse("loop --driver-bin /bin/driver --request pool-retire --member c").is_ok());
+        assert!(parse("loop --driver-bin /bin/driver --request pool-place --member ../c").is_err());
     }
 }
