@@ -20,6 +20,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Select superloop-lint v0.33.0 for the tools build and checks.
 - Count Agy result `denied_actions` beside the verdict; record the remaining Codex event and real Claude stream evidence as open work without inferring a count from worker prose.
 
+### Known limits
+
+- After a completed first-loop pool return, a second import is unsupported. The settled host import journal and private pool records require a reviewed reset before another move.
+
 ## [0.30.1] - 2026-12-22
 
 ### Fixed

@@ -19,6 +19,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use nix::fcntl::{Flock, FlockArg};
 use nix::libc;
 use nix::sys::signal::{SigSet, Signal};
 
@@ -242,6 +243,21 @@ pub trait Backend {
     ///
     /// Names the program or backend-specific configuration that refused.
     fn command(&self, config: &Config, run_dir: &Path) -> Result<Command, String>;
+
+    /// True when authority selection must precede the host pool reading.
+    fn pool_selection_required(&self) -> bool {
+        false
+    }
+
+    /// Member and generation selected by this step's authority publication.
+    fn pool_selection(&self) -> Option<(String, u64)> {
+        None
+    }
+
+    /// Permit a reviewed, uniquely attributed pre-import flat reading.
+    fn pool_legacy_association(&self, _member: &str) -> bool {
+        false
+    }
 
     /// Select the child's standard input after the durable prompt is prepared.
     ///
@@ -2515,7 +2531,9 @@ fn execute_with_clock(
     // still a terminal path of an agent-text command, so it ends in one
     // report line naming whatever directory the step can name, with the
     // classed reason on standard error beside it.
-    if let Some(diagnostic) = pool_refusal(backend, config) {
+    if !backend.pool_selection_required()
+        && let Some(diagnostic) = pool_refusal(backend, config)
+    {
         let mut refusal = fallback_report(2, config.budget, config.name(), refused_dir(config), 0);
         refusal.stderr_diagnostic = Some(diagnostic);
         return refusal;
@@ -2689,6 +2707,10 @@ fn execute_with_clock(
     let starting_size = file_size(&events_path);
     let stderr_path = run_dir.join("stderr.txt");
     let mut stderr_start = file_size(&stderr_path);
+    // The vendor event has no observation timestamp. An event timestamp would
+    // order overlapping runs more precisely; dispatch start is available now
+    // and conservatively keeps an older run from replacing a newer reading.
+    let pool_order_ms = epoch_milliseconds();
     let mut child_result = run_child(
         backend,
         &effective,
@@ -2990,7 +3012,7 @@ fn execute_with_clock(
         .as_ref()
         .and_then(|events| backend.rate_limit_state(events))
     {
-        let _ignored = record_pool_state(backend, &state, &run_text);
+        let _ignored = record_pool_state(backend, &state, &run_text, pool_order_ms);
     }
     let incomplete_client = match &child_result {
         Ok(ChildResult::Natural(exit))
@@ -3047,6 +3069,10 @@ fn execute_with_clock(
         }
         Ok(ChildResult::Terminated | ChildResult::NotStarted(_)) => {
             (1, Verdict::Failed, None, None)
+        }
+        Err(cause) if cause.starts_with("dispatch_rate_limited: ") => {
+            let detail = cause.trim_start_matches("dispatch_rate_limited: ");
+            (2, Verdict::Failed, None, Some(detail.as_bytes().to_vec()))
         }
         Err(cause) => {
             let mut diagnostic = runtime_diagnostic(backend.name());
@@ -4638,6 +4664,14 @@ fn run_child(
     let mut command = backend
         .command(config, run_dir)
         .map_err(|error| format!("command build: {error}"))?;
+    if backend.pool_selection_required()
+        && let Some(diagnostic) = pool_refusal(backend, config)
+    {
+        return Err(format!(
+            "dispatch_rate_limited: {}",
+            String::from_utf8_lossy(&diagnostic)
+        ));
+    }
     if backend.isolate_process_group() {
         use std::os::unix::process::CommandExt as _;
         command.process_group(0);
@@ -5651,15 +5685,91 @@ fn record_pool_state(
     backend: &dyn Backend,
     state: &RateLimitState,
     run_text: &str,
+    order_ms: Option<u64>,
 ) -> io::Result<()> {
     let home = backend
         .config_dir()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no lane home"))?;
     let observed_at = epoch_seconds().ok_or_else(|| io::Error::other("no wall clock"))?;
-    atomic_write(
-        &home.join(POOL_FILE),
-        &pool_bytes(state, observed_at, run_text),
-    )
+    let path = home.join(POOL_FILE);
+    let bytes = pool_bytes(state, observed_at, run_text);
+    let Some((member, generation)) = backend.pool_selection() else {
+        if backend.pool_selection_required() {
+            return Err(io::Error::other("private Claude selection evidence absent"));
+        }
+        return atomic_write(&path, &bytes);
+    };
+    let order_ms = order_ms.ok_or_else(|| io::Error::other("no dispatch wall clock"))?;
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(home.join("lane-pool.lock"))?;
+    let lock_meta = lock.metadata()?;
+    if !lock_meta.is_file()
+        || lock_meta.uid() != nix::unistd::geteuid().as_raw()
+        || lock_meta.mode() & 0o7777 != 0o600
+        || lock_meta.nlink() != 1
+    {
+        return Err(io::Error::other("host pool lock custody is unsafe"));
+    }
+    let _guard =
+        Flock::lock(lock, FlockArg::LockExclusive).map_err(|(_, error)| io::Error::other(error))?;
+    let previous = fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+    let Some(document) = merge_pool_observation(previous, &member, generation, order_ms, &bytes)?
+    else {
+        return Ok(());
+    };
+    atomic_write(&path, document.to_string().as_bytes())
+}
+
+fn merge_pool_observation(
+    previous: Option<serde_json::Value>,
+    member: &str,
+    generation: u64,
+    order_ms: u64,
+    bytes: &[u8],
+) -> io::Result<Option<serde_json::Value>> {
+    let mut document = previous
+        .clone()
+        .filter(|value| value["schema"] == 2 && value["members"].is_object())
+        .unwrap_or_else(|| serde_json::json!({"schema":2,"members":{}}));
+    if document.get("legacy").is_none()
+        && let Some(previous) = previous.filter(|value| value["schema"] != 2)
+        && previous["observed_at"].is_u64()
+        && previous["status"].is_string()
+    {
+        document["legacy"] = previous;
+    }
+    let mut reading: serde_json::Value = serde_json::from_slice(bytes)?;
+    let prior = &document["members"][member];
+    // A sequence assigned under lane-pool.lock would order equal-time observations
+    // exactly. Keep the existing timestamp and dispatch tie-breaker here because
+    // adding a sequence changes the persisted reading schema and its old readers.
+    let prior_time = prior["observed_at"].as_u64();
+    let observed_time = reading["observed_at"].as_u64();
+    let prior_order = prior["dispatch_started_unix_ms"].as_u64();
+    if let (Some(prior_time), Some(observed_time)) = (prior_time, observed_time)
+        && (prior_time > observed_time
+            || (prior_time == observed_time
+                && ((prior["status"] == "rejected"
+                    && reading["status"] != "rejected"
+                    && prior["resets_at"]
+                        .as_u64()
+                        .is_some_and(|reset| reset > observed_time))
+                    || prior_order.is_some_and(|previous| previous >= order_ms))))
+    {
+        return Ok(None);
+    }
+    reading["member"] = serde_json::json!(member);
+    reading["selection_generation"] = serde_json::json!(generation);
+    reading["dispatch_started_unix_ms"] = serde_json::json!(order_ms);
+    document["members"][member] = reading;
+    Ok(Some(document))
 }
 
 fn pool_bytes(state: &RateLimitState, observed_at: u64, run_text: &str) -> Vec<u8> {
@@ -5746,7 +5856,20 @@ fn pool_refusal(backend: &dyn Backend, config: &Config) -> Option<Vec<u8>> {
     if config.ignore_pool() {
         return None;
     }
-    let reading = read_pool_reading(&backend.config_dir()?.join(POOL_FILE))?;
+    let path = backend.config_dir()?.join(POOL_FILE);
+    let selected = backend.pool_selection();
+    let reading =
+        read_pool_reading_for_member(&path, selected.as_ref().map(|value| value.0.as_str()))
+            .or_else(|| {
+                let member = selected.as_ref()?.0.as_str();
+                backend
+                    .pool_legacy_association(member)
+                    .then(|| {
+                        let legacy = pool_legacy_observation(&path)?;
+                        decode_pool_reading(legacy.to_string().as_bytes(), None)
+                    })
+                    .flatten()
+            })?;
     let now = epoch_seconds()?;
     let (window, resets_at) =
         reading
@@ -5760,9 +5883,31 @@ fn pool_refusal(backend: &dyn Backend, config: &Config) -> Option<Vec<u8>> {
     ))
 }
 
+#[cfg(test)]
 fn read_pool_reading(path: &Path) -> Option<PoolReading> {
+    read_pool_reading_for_member(path, None)
+}
+
+fn read_pool_reading_for_member(path: &Path, member: Option<&str>) -> Option<PoolReading> {
     let bytes = fs::read(path).ok()?;
-    let value = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
+    decode_pool_reading(&bytes, member)
+}
+
+fn decode_pool_reading(bytes: &[u8], member: Option<&str>) -> Option<PoolReading> {
+    let root = serde_json::from_slice::<serde_json::Value>(bytes).ok()?;
+    let value = if root["schema"] == 2 {
+        let member = member?;
+        let reading = root["members"].get(member)?.clone();
+        if reading["member"] != member || !reading["selection_generation"].is_u64() {
+            return None;
+        }
+        reading
+    } else if member.is_none() {
+        root
+    } else {
+        return None;
+    };
+    let bytes = value.to_string().into_bytes();
     let windows = match value.get("windows") {
         Some(serde_json::Value::Array(items)) => items
             .iter()
@@ -5788,6 +5933,31 @@ fn read_pool_reading(path: &Path) -> Option<PoolReading> {
         .with_windows(windows),
         observed_at: top_level_u64_value(&bytes, "observed_at")?,
     })
+}
+
+/// Read one host-side member observation without treating a missing or corrupt
+/// record as capacity.
+#[must_use]
+pub fn pool_member_observation(path: &Path, member: &str) -> Option<serde_json::Value> {
+    let bytes = fs::read(path).ok()?;
+    decode_pool_reading(&bytes, Some(member))?;
+    let document: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    document["members"].get(member).cloned()
+}
+
+/// Read the pre-import flat observation for association by a reviewed inventory.
+#[must_use]
+pub fn pool_legacy_observation(path: &Path) -> Option<serde_json::Value> {
+    let bytes = fs::read(path).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    if value["schema"] == 2 {
+        let legacy = value.get("legacy")?.clone();
+        decode_pool_reading(legacy.to_string().as_bytes(), None)?;
+        Some(legacy)
+    } else {
+        decode_pool_reading(&bytes, None)?;
+        Some(value)
+    }
 }
 
 fn dispatch_rate_limited_diagnostic(
@@ -5822,6 +5992,11 @@ fn epoch_seconds() -> Option<u64> {
         .duration_since(UNIX_EPOCH)
         .ok()
         .map(|elapsed| elapsed.as_secs())
+}
+
+fn epoch_milliseconds() -> Option<u64> {
+    let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+    u64::try_from(elapsed.as_millis()).ok()
 }
 
 /// ISO-8601 UTC rendering of one epoch second.
@@ -7408,6 +7583,135 @@ mod tests {
             Some(refused)
         );
         assert_eq!(RateLimitRejection::from_state(allowed), None);
+    }
+
+    /// An older run cannot overwrite the selected member's newer reading.
+    /// # Panics
+    /// Panics only if the synthetic JSON cannot be merged, which this fixture cannot arrange.
+    /// ´claim:lifecycle:claude-member-readings-retain-later-observations´
+    /// ´test:unit:claude-member-readings-retain-later-observations´
+    #[test]
+    fn claude_member_readings_retain_later_observations() {
+        let state = RateLimitState::new(String::from("allowed"), None, Some(0.3), Some(9000));
+        let newer = super::pool_bytes(&state, 200, "newer");
+        let older = super::pool_bytes(&state, 190, "older");
+        let flat = serde_json::json!({"status":"rejected","observed_at":180,"run_dir":"legacy"});
+        let first = super::merge_pool_observation(Some(flat.clone()), "a", 3, 2000, &newer)
+            .expect("merge")
+            .expect("first reading");
+        assert_eq!(first["legacy"], flat);
+        assert!(
+            super::merge_pool_observation(Some(first.clone()), "a", 2, 1000, &older)
+                .expect("older merge")
+                .is_none()
+        );
+        let second = super::merge_pool_observation(Some(first), "b", 4, 2100, &newer)
+            .expect("second merge")
+            .expect("other member");
+        assert_eq!(second["members"]["a"]["run_dir"], "newer");
+        assert_eq!(second["members"]["b"]["selection_generation"], 4);
+    }
+
+    /// # Panics
+    /// Panics if a later rejection from an overlapping run loses its member slot.
+    /// ´claim:lanelifecycle:late-member-rejection-holds´
+    /// ´test:unit:claude-member-later-rejection-holds-until-later-observation´
+    #[test]
+    fn claude_member_later_rejection_holds_until_later_observation() {
+        let allowed = RateLimitState::new(String::from("allowed"), None, Some(0.1), None);
+        let capped = RateLimitState::new(
+            String::from("rejected"),
+            Some(String::from("five_hour")),
+            Some(1.0),
+            Some(9000),
+        );
+        let first = super::merge_pool_observation(
+            None,
+            "a",
+            1,
+            2000,
+            &super::pool_bytes(&allowed, 100, "short"),
+        )
+        .expect("merge")
+        .expect("first");
+        let later = super::merge_pool_observation(
+            Some(first),
+            "a",
+            1,
+            1000,
+            &super::pool_bytes(&capped, 110, "long"),
+        )
+        .expect("merge")
+        .expect("later rejection");
+        assert_eq!(later["members"]["a"]["status"], "rejected");
+        assert!(
+            super::decode_pool_reading(later.to_string().as_bytes(), Some("a"))
+                .expect("member")
+                .state
+                .refusing_window(110, 120, 0.9)
+                .is_some()
+        );
+        assert!(
+            super::merge_pool_observation(
+                Some(later.clone()),
+                "a",
+                1,
+                3000,
+                &super::pool_bytes(&allowed, 110, "same-second")
+            )
+            .expect("merge")
+            .is_none()
+        );
+        let later_allowed = super::merge_pool_observation(
+            Some(later),
+            "a",
+            1,
+            3000,
+            &super::pool_bytes(&allowed, 111, "newer"),
+        )
+        .expect("merge")
+        .expect("later observation");
+        assert_eq!(later_allowed["members"]["a"]["status"], "allowed");
+    }
+
+    /// Only the selected member's host reading can refuse its dispatch.
+    /// # Panics
+    /// Panics only if the synthetic JSON cannot be merged, which this fixture cannot arrange.
+    /// ´claim:lifecycle:claude-pool-admission-reads-selected-member´
+    /// ´test:unit:claude-pool-admission-reads-selected-member´
+    #[test]
+    fn claude_pool_admission_reads_selected_member() {
+        let capped = RateLimitState::new(
+            String::from("rejected"),
+            Some(String::from("five_hour")),
+            Some(1.0),
+            Some(9000),
+        );
+        let allowed = RateLimitState::new(String::from("allowed"), None, Some(0.1), None);
+        let first = super::merge_pool_observation(
+            None,
+            "a",
+            1,
+            1000,
+            &super::pool_bytes(&capped, 100, "capped"),
+        )
+        .expect("merge")
+        .expect("first reading");
+        let second = super::merge_pool_observation(
+            Some(first),
+            "b",
+            2,
+            2000,
+            &super::pool_bytes(&allowed, 110, "allowed"),
+        )
+        .expect("merge")
+        .expect("second reading");
+        let bytes = second.to_string();
+        let a = super::decode_pool_reading(bytes.as_bytes(), Some("a")).expect("a");
+        let b = super::decode_pool_reading(bytes.as_bytes(), Some("b")).expect("b");
+        assert!(a.state.refusing_window(a.observed_at, 120, 0.9).is_some());
+        assert!(b.state.refusing_window(b.observed_at, 120, 0.9).is_none());
+        assert!(super::decode_pool_reading(bytes.as_bytes(), Some("c")).is_none());
     }
 
     /// ´claim:lifecycle:pool-record-keeps-window-pairs-and-reads-older-flat-state´

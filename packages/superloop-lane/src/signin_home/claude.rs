@@ -22,8 +22,12 @@ pub(super) struct Options {
     pub reconcile: bool,
     pub nodes: Option<Vec<String>>,
     pub move_from: Option<PathBuf>,
+    pub pool_inventory: Option<PathBuf>,
+    pub pool_rollback_bound: Option<PathBuf>,
+    pub reopen: bool,
 }
 
+#[allow(clippy::too_many_lines)]
 fn options(args: &[String], check: bool) -> Result<Options> {
     if check {
         return Err("claude-home-arguments: use prepare-signin-home --dry-run".into());
@@ -34,12 +38,18 @@ fn options(args: &[String], check: bool) -> Result<Options> {
     let mut words = args.iter();
     while let Some(word) = words.next() {
         match word.as_str() {
-            "--reconcile" | "--dry-run" => {
+            "--reconcile" | "--dry-run" | "--reopen" => {
                 if !flags.insert(word.as_str()) {
                     return Err("claude-home-arguments: duplicate flag".into());
                 }
             }
-            "--backend" | "--nodes" | "--expect-digest" | "--move-from" | "--charter" => {
+            "--backend"
+            | "--nodes"
+            | "--expect-digest"
+            | "--move-from"
+            | "--pool-inventory"
+            | "--pool-rollback-bound"
+            | "--charter" => {
                 let value = words.next().ok_or("claude-home-arguments: missing value")?;
                 if values.insert(word.as_str(), value.clone()).is_some() {
                     return Err("claude-home-arguments: duplicate option".into());
@@ -83,6 +93,25 @@ fn options(args: &[String], check: bool) -> Result<Options> {
         .filter(|path| path.is_absolute())
         .ok_or("claude-home-arguments: absolute HOME required")?;
     let move_from = values.remove("--move-from").map(PathBuf::from);
+    let pool_inventory = values.remove("--pool-inventory").map(PathBuf::from);
+    let pool_rollback_bound = values.remove("--pool-rollback-bound").map(PathBuf::from);
+    if flags.contains("--reopen") && (pool_rollback_bound.is_none() || dry_run || digest.is_none())
+    {
+        return Err("claude-home-arguments: --reopen requires rollback and digest".into());
+    }
+    if pool_rollback_bound.is_some()
+        && (pool_inventory.is_some()
+            || move_from.is_some()
+            || nodes.is_some()
+            || flags.contains("--reconcile"))
+    {
+        return Err("claude-home-arguments: rollback excludes other modes".into());
+    }
+    if pool_inventory.is_some()
+        && (move_from.is_some() || nodes.is_some() || flags.contains("--reconcile"))
+    {
+        return Err("claude-home-arguments: pool import excludes move, reconcile and nodes".into());
+    }
     if move_from.is_some() && (nodes.is_some() || flags.contains("--reconcile")) {
         return Err("claude-home-arguments: move excludes reconcile and nodes".into());
     }
@@ -101,6 +130,9 @@ fn options(args: &[String], check: bool) -> Result<Options> {
         reconcile: flags.contains("--reconcile"),
         nodes,
         move_from,
+        pool_inventory,
+        pool_rollback_bound,
+        reopen: flags.contains("--reopen"),
     })
 }
 
@@ -681,6 +713,12 @@ fn refuse_mismatched_copy(home: Option<&Directory>, charter: &Path) -> Result<()
 #[allow(clippy::too_many_lines)]
 pub(super) fn run(args: &[String], check: bool) -> Result<String> {
     let options = options(args, check)?;
+    if let Some(inventory) = &options.pool_inventory {
+        return super::claude_pool_import::run(&options, inventory);
+    }
+    if let Some(bound) = &options.pool_rollback_bound {
+        return super::claude_pool_import::rollback_run(&options, bound);
+    }
     if let Some(source) = &options.move_from {
         return super::claude_move::run(&options, source);
     }
