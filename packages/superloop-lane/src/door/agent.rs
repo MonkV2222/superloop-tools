@@ -14,10 +14,10 @@ pub mod usage;
 pub const CLEANUP_RESERVE: Duration = Duration::from_secs(2);
 
 /// Maximum UTF-8 bytes of a recorded stderr tail, including its cut marker.
-pub(crate) const STDERR_TAIL_BYTES: usize = 4096;
+pub(crate) use execute_command::door_record::STDERR_TAIL_BYTES;
 
 /// Maximum UTF-8 bytes of the runner's first stderr line.
-pub(crate) const STDERR_FIRST_LINE_BYTES: usize = 1024;
+pub(crate) use execute_command::door_record::STDERR_FIRST_LINE_BYTES;
 
 /// Observed process termination, distinct from an unobserved exit.
 #[derive(Clone, Debug)]

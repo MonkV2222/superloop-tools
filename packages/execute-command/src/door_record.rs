@@ -2,7 +2,6 @@
 
 use crate::request::{Binding, Judgement, ShapeError, Verdict};
 use serde_json::{Value, json};
-use sha2::{Digest as _, Sha256};
 
 #[derive(Debug)]
 pub struct RecordError {
@@ -29,19 +28,16 @@ impl std::error::Error for RecordError {}
 
 pub const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_UPLOAD_OUTPUT_LIMIT: u64 = 1024 * 1024 * 1024;
-const STDERR_FIRST_LINE_BYTES: usize = 1024;
-const STDERR_TAIL_BYTES: usize = 4096;
+pub const STDERR_FIRST_LINE_BYTES: usize = 1024;
+pub const STDERR_TAIL_BYTES: usize = 4096;
 
-fn digest(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let mut result = String::with_capacity(64);
-    for byte in Sha256::digest(bytes) {
-        write!(&mut result, "{byte:02x}").expect("writing a hex byte to String");
-    }
-    result
-}
-
-fn binding(source: &Value) -> Binding {
+/// Bind stored request identity and context to their observed SHA-256 digests.
+///
+/// # Panics
+/// Panics only if the SHA-256 formatter produces text of a length other than
+/// 64 bytes, which its fixed-size output cannot arrange.
+#[must_use]
+pub fn binding(source: &Value) -> Binding {
     let context = if source.get("id").is_some() && source.get("loop").is_some() {
         [
             "id",
@@ -62,21 +58,28 @@ fn binding(source: &Value) -> Binding {
     } else {
         source.clone()
     };
-    let context_digest = digest(context.to_string().as_bytes());
-    let request_id = source["id"]
-        .as_str()
-        .map_or_else(|| context_digest.clone(), |id| digest(id.as_bytes()));
+    let context_digest = crate::rubric::sha256_digest(context.to_string().as_bytes());
+    let request_id = source["id"].as_str().map_or_else(
+        || context_digest.clone(),
+        |id| crate::rubric::sha256_digest(id.as_bytes()),
+    );
     Binding {
         request_id: request_id.try_into().expect("SHA-256 text"),
         context_digest: context_digest.try_into().expect("SHA-256 text"),
     }
 }
 
-fn shape_error(error: ShapeError) -> RecordError {
+/// Translate a rejected command shape into the stored record refusal.
+#[must_use]
+pub fn shape_error(error: ShapeError) -> RecordError {
     refusal(error.0, "invalid command observation")
 }
 
-fn accept(verdict: Option<Verdict>) -> Result<(), RecordError> {
+/// Accept an allowed verdict or turn a rejected verdict into its refusal.
+///
+/// # Errors
+/// Returns the refusal named by a non-allow verdict.
+pub fn accept(verdict: Option<Verdict>) -> Result<(), RecordError> {
     let Some(verdict) = verdict else {
         return Ok(());
     };
@@ -1542,6 +1545,73 @@ fn label_valid(label: &Value, record: &Value) -> bool {
             || !record["review"].is_null() && label["review_id"] == record["review"]["id"])
 }
 
+/// Interpret the label instant used by feedback, accepting the stored decimal
+/// form and the caller's existing UTC reader.
+#[must_use]
+pub fn label_time(at: &str, parse_utc: fn(&str) -> Option<u64>) -> Option<u128> {
+    at.parse::<u128>()
+        .ok()
+        .or_else(|| parse_utc(at).map(u128::from))
+}
+
+/// Interpret feedback only from a fully decoded stored record.
+#[must_use]
+pub fn feedback(
+    record: &RequestRecord,
+    parse_utc: fn(&str) -> Option<u64>,
+) -> crate::learning::Feedback {
+    let value = record.value();
+    let decision = |value: &Value| match value.as_str() {
+        Some("allow") => Some(Judgement::Allow),
+        Some("refuse") => Some(Judgement::Refuse),
+        Some("refer") => Some(Judgement::Refer),
+        _ => None,
+    };
+    crate::learning::Feedback {
+        adjudicated: value["state"] == "adjudicated",
+        enforced: value["mode"] == "enforce",
+        would_do: decision(&value["would_do"]["decision"]),
+        treatment: decision(&value["label"]["treatment"]),
+        labelled_at: value["label"]["at"]
+            .as_str()
+            .and_then(|at| label_time(at, parse_utc)),
+    }
+}
+
+/// Project a decoded record into the shared door contribution calculation.
+///
+/// # Panics
+/// Panics only if a record passed the closed decoder with an unknown effect
+/// state, which callers cannot arrange through `RequestRecord::decode`.
+#[must_use]
+pub fn door_request_view(
+    record: &RequestRecord,
+    parse_utc: fn(&str) -> Option<u64>,
+) -> crate::learning::DoorRequestView<'_> {
+    use crate::learning::{DoorEffect, DoorRequestView};
+    let value = record.value();
+    let effect = match value["effect"]["state"].as_str() {
+        Some("pending") => DoorEffect::Pending,
+        Some("completed") => DoorEffect::Completed,
+        Some("refused") => DoorEffect::Refused,
+        Some("interrupted") => DoorEffect::Interrupted,
+        Some("not-started") => DoorEffect::NotStarted,
+        Some("incomplete") => DoorEffect::Incomplete,
+        Some("unknown") => DoorEffect::Unknown,
+        _ => unreachable!("decoded record has a closed effect state"),
+    };
+    DoorRequestView {
+        id: record.id(),
+        run: record.run(),
+        class: value["class"].as_str().unwrap_or_default(),
+        operation: value["operation"].as_str().unwrap_or_default(),
+        shape_key: value["shape_key"].as_str().unwrap_or_default(),
+        feedback: feedback(record, parse_utc),
+        effect,
+        owner_state: value["state"].as_str(),
+    }
+}
+
 pub mod judgement {
     use super::{Value, json};
     pub fn initialize(record: &mut Value) {
@@ -1810,9 +1880,70 @@ pub mod judgement {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use serde_json::{Value, json};
 
     use super::{Mode, ModeSetting, RequestRecord};
+
+    thread_local! {
+        static HASHED_BYTES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn count_digest_bytes(bytes: usize) {
+        HASHED_BYTES.with(|count| count.set(count.get() + bytes));
+    }
+
+    /// ´test:unit:label-time-accepts-decimal-and-caller-utc-reader´
+    #[test]
+    fn label_time_accepts_decimal_and_caller_utc_reader() {
+        fn utc_reader(text: &str) -> Option<u64> {
+            (text == "utc-instant").then_some(42)
+        }
+        assert_eq!(super::label_time("41", utc_reader), Some(41));
+        assert_eq!(super::label_time("utc-instant", utc_reader), Some(42));
+        assert_eq!(super::label_time("unknown", utc_reader), None);
+
+        for (at, expected) in [
+            ("41", Some(41)),
+            ("utc-instant", Some(42)),
+            ("unknown", None),
+        ] {
+            let mut record = waiting("R", "1a", 3000, Mode::Audit);
+            record
+                .triage("refuse", "reviewed", "owner", at)
+                .expect("label on waiting request");
+            let record = RequestRecord::decode(record.into_value()).expect("stored label");
+            let feedback = super::feedback(&record, utc_reader);
+            assert!(feedback.is_correction());
+            assert_eq!(feedback.labelled_at, expected);
+        }
+    }
+
+    /// ´test:unit:record-decode-digest-is-observed´
+    #[test]
+    fn record_decode_digest_is_observed() {
+        let value = waiting("R", "1a", 3000, Mode::Audit).into_value();
+        HASHED_BYTES.with(|count| count.set(0));
+        crate::rubric::set_thread_digest_observer(Some(count_digest_bytes));
+        let result = RequestRecord::decode(value);
+        crate::rubric::set_thread_digest_observer(None);
+        assert!(result.is_ok());
+        assert!(HASHED_BYTES.with(Cell::get) > 0);
+    }
+
+    /// ´test:unit:door-view-requires-a-decoded-record´
+    #[test]
+    fn door_view_requires_a_decoded_record() {
+        let record = waiting("R", "1a", 3000, Mode::Audit);
+        let view = super::door_request_view(&record, |_| None);
+        assert_eq!(view.id, "R:1a");
+        assert_eq!(view.effect, crate::learning::DoorEffect::Pending);
+
+        let mut malformed = record.into_value();
+        malformed["effect"]["state"] = json!("unsupported");
+        assert!(RequestRecord::decode(malformed).is_err());
+    }
 
     /// ´test:unit:workspace-route-ending-counts-and-order-are-strict´
     #[test]

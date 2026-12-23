@@ -79,7 +79,7 @@ fn list_response(
         .iter()
         .map(|row| -> Result<Value, LaneError> {
             Ok(
-                json!({"id":row.id(),"verdict":super::command::retained_decision(row.value())?,
+                json!({"id":row.id(),"verdict":super::command::retained_decision(row)?,
                 "outcome":super::command::retained_outcome(row.value())?}),
             )
         })

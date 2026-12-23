@@ -751,74 +751,6 @@ fn encode_run(run: &str, revision: u64, requests: &[RequestRecord]) -> Result<Ve
     Ok(bytes)
 }
 
-/// Project validated lane rows into the shared door contribution calculation.
-/// The receiving owner supplies the checked mode and learned rows from its live
-/// mutation; this projection neither reads custody nor stages a write.
-#[allow(dead_code)] // Reserved for the addressed owner stage; no production caller yet.
-fn checked_door_contribution(
-    before: Option<&RequestRecord>,
-    after: &RequestRecord,
-    settings: execute_command::learning::CheckedContributionRows,
-    learned: execute_command::learning::CheckedLearnedRows<'_>,
-) -> Result<
-    execute_command::learning::DoorContribution,
-    execute_command::learning::DoorContributionError,
-> {
-    use execute_command::learning::{
-        ContributionSide, DoorContributionView, calculate_door_contributions,
-    };
-
-    calculate_door_contributions(
-        DoorContributionView {
-            before: before
-                .map(|row| door_request_view(row.value(), ContributionSide::Committed))
-                .transpose()?,
-            after: door_request_view(after.value(), ContributionSide::Proposed)?,
-        },
-        settings,
-        learned,
-    )
-}
-
-/// Interpret one side of the door calculation. The entry above supplies only
-/// validated records; the value seam lets fixtures distinguish malformed sides.
-fn door_request_view(
-    value: &Value,
-    side: execute_command::learning::ContributionSide,
-) -> Result<
-    execute_command::learning::DoorRequestView<'_>,
-    execute_command::learning::DoorContributionError,
-> {
-    use execute_command::learning::{
-        ContributionSide, DoorContributionError, DoorEffect, DoorRequestView,
-    };
-
-    let fault = match side {
-        ContributionSide::Committed => DoorContributionError::InvalidCommittedState,
-        ContributionSide::Proposed => DoorContributionError::ProposedValueConflict,
-    };
-    let effect = match value["effect"]["state"].as_str() {
-        Some("pending") => DoorEffect::Pending,
-        Some("completed") => DoorEffect::Completed,
-        Some("refused") => DoorEffect::Refused,
-        Some("interrupted") => DoorEffect::Interrupted,
-        Some("not-started") => DoorEffect::NotStarted,
-        Some("incomplete") => DoorEffect::Incomplete,
-        Some("unknown") => DoorEffect::Unknown,
-        _ => return Err(fault),
-    };
-    Ok(DoorRequestView {
-        id: value["id"].as_str().ok_or(fault)?,
-        run: value["run"].as_str().ok_or(fault)?,
-        class: value["class"].as_str().ok_or(fault)?,
-        operation: value["operation"].as_str().ok_or(fault)?,
-        shape_key: value["shape_key"].as_str().ok_or(fault)?,
-        feedback: super::command::feedback(value),
-        effect,
-        owner_state: value["state"].as_str(),
-    })
-}
-
 /// One checked request's contribution to the legacy `door-shapes` group.
 /// This legacy view keys by class and shape key; the shared door calculation
 /// keys by class, operation and shape key.
@@ -848,7 +780,10 @@ impl ShapeContribution {
             } else {
                 "labels_refuse"
             });
-            if let Some(name) = super::command::feedback(value).comparison_group() {
+            if let Some(name) =
+                execute_command::door_record::feedback(request, request_core::parse_utc_time)
+                    .comparison_group()
+            {
                 counts.push(name);
             }
         }
@@ -3868,21 +3803,20 @@ fn correction_pending(request: &RequestRecord, ledger: &ModeLedger) -> Result<bo
     let value = request.value();
     let target = ModeTarget::class(value["class"].as_str().unwrap_or_default())?;
     Ok(
-        super::command::feedback(value).correction_pending(ledger.current(&target).map(
-            |setting| {
+        execute_command::door_record::feedback(request, request_core::parse_utc_time)
+            .correction_pending(ledger.current(&target).map(|setting| {
                 (
                     setting.value()["mode"] == "audit",
                     setting.value()["set_at"]
                         .as_str()
                         .and_then(|at| at.parse().ok()),
                 )
-            },
-        )),
+            })),
     )
 }
 
 fn is_correction(request: &RequestRecord) -> bool {
-    super::command::feedback(request.value()).is_correction()
+    execute_command::door_record::feedback(request, request_core::parse_utc_time).is_correction()
 }
 
 fn is_enforce_correction(request: &RequestRecord) -> bool {
@@ -7358,7 +7292,7 @@ pub(crate) mod tests {
     fn shape_contribution_deltas_match_independent_recount() {
         use execute_command::learning::{
             CheckedContributionRows, CheckedLabelRecording, CheckedLearnedRows,
-            DoorLearnedHistoryRow, ShapeCounts,
+            DoorContributionView, DoorLearnedHistoryRow, ShapeCounts, calculate_door_contributions,
         };
         use serde_json::Value;
 
@@ -7577,9 +7511,19 @@ pub(crate) mod tests {
             let next = super::ShapeContribution::from_request(after);
             let prior_recount = recount(before);
             let next_recount = recount(Some(after));
-            let shared = super::checked_door_contribution(
-                before,
-                after,
+            let shared = calculate_door_contributions(
+                DoorContributionView {
+                    before: before.map(|row| {
+                        execute_command::door_record::door_request_view(
+                            row,
+                            request_core::parse_utc_time,
+                        )
+                    }),
+                    after: execute_command::door_record::door_request_view(
+                        after,
+                        request_core::parse_utc_time,
+                    ),
+                },
                 CheckedContributionRows {
                     before_mode_setting: None,
                     after_mode_setting: None,
@@ -7758,9 +7702,17 @@ pub(crate) mod tests {
             );
         }
 
-        let error = super::checked_door_contribution(
-            Some(&corrected),
-            &effected,
+        let error = calculate_door_contributions(
+            DoorContributionView {
+                before: Some(execute_command::door_record::door_request_view(
+                    &corrected,
+                    request_core::parse_utc_time,
+                )),
+                after: execute_command::door_record::door_request_view(
+                    &effected,
+                    request_core::parse_utc_time,
+                ),
+            },
             CheckedContributionRows {
                 before_mode_setting: None,
                 after_mode_setting: None,
@@ -7780,24 +7732,6 @@ pub(crate) mod tests {
         assert_eq!(
             error,
             execute_command::learning::DoorContributionError::ProposedValueConflict
-        );
-    }
-
-    /// ´test:unit:door-contribution-projection-classes-malformed-sides´
-    #[test]
-    fn door_contribution_projection_classes_malformed_sides() {
-        use execute_command::learning::{ContributionSide, DoorContributionError};
-
-        let mut malformed = fixture_request("R", "1a", 3000, Mode::Audit, "allow").into_value();
-        malformed["effect"]["state"] = json!("unrecognized");
-        assert!(RequestRecord::decode(malformed.clone()).is_err());
-        assert_eq!(
-            super::door_request_view(&malformed, ContributionSide::Committed).unwrap_err(),
-            DoorContributionError::InvalidCommittedState
-        );
-        assert_eq!(
-            super::door_request_view(&malformed, ContributionSide::Proposed).unwrap_err(),
-            DoorContributionError::ProposedValueConflict
         );
     }
 

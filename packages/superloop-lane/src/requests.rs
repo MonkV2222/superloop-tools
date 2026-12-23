@@ -3,7 +3,6 @@
 /// Maximum output bound admitted by persisted request evidence and transport.
 pub use execute_command::door_record::MAX_UPLOAD_OUTPUT_LIMIT;
 
-use crate::error::LaneError;
 use serde_json::Value;
 
 /// Select the handler and recovery publication for a decided enforce outcome.
@@ -26,9 +25,6 @@ pub use execute_command::door_record::{
     MAX_WORKSPACE_PREFLIGHT_BYTES, Mode, ModeSetting, RequestRecord,
 };
 pub(crate) use execute_command::door_record::{RECORD_KEYS, exact, word};
-fn refusal(kind: &'static str, detail: impl Into<String>) -> LaneError {
-    LaneError::input(kind, detail)
-}
 pub(crate) use execute_command::door_record::{
     unknown_effect_measurements, unobserved_ending, workspace_node_result_matches,
     workspace_start_failure_matches,
