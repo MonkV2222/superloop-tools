@@ -1754,8 +1754,8 @@ fn rollback_apply(
         }
     }
     let marker = private.join("lanes/.claude-private-active");
-    // Validate the entire recorded walk before closing the private gate. A
-    // failed preflight leaves the loop usable and gives operations a chance to
+    // Validate the entire recorded walk before closing the private gate. On a
+    // fresh return, failed preflight leaves the loop usable so operations can
     // correct a changed or missing member before repeating this digest.
     if fresh {
         stop_after("rollback-preflight")?;
