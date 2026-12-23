@@ -704,15 +704,10 @@ fn apply(
     )
 }
 
-#[allow(clippy::too_many_lines)]
-pub(super) fn run(options: &Options, inventory_path: &Path) -> Result<String> {
-    if !inventory_path.is_absolute() {
-        return Err("claude-pool-import-inventory: absolute path required".into());
-    }
-    let roster = inventory(inventory_path)?;
+fn scan_pool_carriers(options: &Options, roster: Option<&Inventory>) -> Result<()> {
     let mut homes = roster
-        .members
-        .iter()
+        .into_iter()
+        .flat_map(|roster| &roster.members)
         .filter_map(|row| row.former_host_path.parent())
         .map(|path| path.to_string_lossy().into_owned())
         .collect::<Vec<_>>();
@@ -725,6 +720,15 @@ pub(super) fn run(options: &Options, inventory_path: &Path) -> Result<String> {
             .to_string_lossy()
             .into_owned(),
     );
+    homes.push(
+        options
+            .owner
+            .join(".var/loops")
+            .join(&options.name)
+            .join("private/lanes/claude")
+            .to_string_lossy()
+            .into_owned(),
+    );
     homes.sort();
     homes.dedup();
     #[cfg(debug_assertions)]
@@ -732,7 +736,16 @@ pub(super) fn run(options: &Options, inventory_path: &Path) -> Result<String> {
         .map_or_else(|| PathBuf::from("/proc"), PathBuf::from);
     #[cfg(not(debug_assertions))]
     let proc_root = PathBuf::from("/proc");
-    super::claude_scan::scan(&proc_root, &homes)?;
+    super::claude_scan::scan(&proc_root, &homes).map(|_| ())
+}
+
+#[allow(clippy::too_many_lines)]
+pub(super) fn run(options: &Options, inventory_path: &Path) -> Result<String> {
+    if !inventory_path.is_absolute() {
+        return Err("claude-pool-import-inventory: absolute path required".into());
+    }
+    let roster = inventory(inventory_path)?;
+    scan_pool_carriers(options, Some(&roster))?;
     crate::pinned::owner_executable(Path::new("/usr/bin/podman"), Uid::effective().as_raw())
         .map_err(|_| "claude-pool-import-program: podman pin refused")?;
     let executable =
@@ -1437,6 +1450,15 @@ pub(super) fn rollback_run(options: &Options, bound_path: &Path) -> Result<Strin
     if !bound_path.is_absolute() {
         return Err("claude-pool-rollback-bound: absolute path required".into());
     }
+    let host = options
+        .owner
+        .join(".config/loops")
+        .join(&options.name)
+        .join("claude");
+    let journal = read_journal(&host)?;
+    scan_pool_carriers(options, journal.as_ref().map(|record| &record.inventory))?;
+    crate::pinned::owner_executable(Path::new("/usr/bin/podman"), Uid::effective().as_raw())
+        .map_err(|_| "claude-pool-rollback-program: podman pin refused")?;
     let executable =
         std::env::current_exe().map_err(|_| "claude-pool-rollback-program: unavailable")?;
     let mut command = Command::new("/usr/bin/podman");
