@@ -504,6 +504,13 @@ fn apply(
         record
     };
     if journal.phase == "complete" {
+        record_first_move(
+            owner,
+            loop_name
+                .to_str()
+                .ok_or("claude-pool-import-layout: loop encoding")?,
+            expected,
+        )?;
         return Ok(
             json!({"outcome":"unchanged","digest":expected,"members":journal.inventory.members})
                 .to_string(),
@@ -695,6 +702,13 @@ fn apply(
     if metadata(&private.join("lanes/.claude-private-active"))?.is_none() {
         return Err("claude-pool-import-recovery: private custody is not active".into());
     }
+    record_first_move(
+        owner,
+        loop_name
+            .to_str()
+            .ok_or("claude-pool-import-layout: loop encoding")?,
+        expected,
+    )?;
     "complete".clone_into(&mut journal.phase);
     write_journal(host, &journal)?;
     Ok(
@@ -917,6 +931,72 @@ struct RollbackBound {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+struct FirstMoveClaim {
+    schema: u32,
+    loop_name: String,
+    import_digest: String,
+}
+
+fn first_move_claim(owner: &Path) -> Result<Option<FirstMoveClaim>> {
+    let path = owner.join(".config/loops/.claude-first-move.json");
+    let Some(meta) = metadata(&path)? else {
+        return Ok(None);
+    };
+    if !meta.is_file()
+        || meta.uid() != Uid::effective().as_raw()
+        || meta.mode() & 0o7777 != 0o600
+        || meta.nlink() != 1
+        || meta.len() > 4096
+    {
+        return Err("claude-pool-first-move-claim: custody unsafe".into());
+    }
+    let claim: FirstMoveClaim = serde_json::from_slice(
+        &fs::read(path).map_err(|_| "claude-pool-first-move-claim: unreadable")?,
+    )
+    .map_err(|_| "claude-pool-first-move-claim: invalid")?;
+    if claim.schema != 1 || !valid_label(&claim.loop_name) || claim.import_digest.len() != 64 {
+        return Err("claude-pool-first-move-claim: invalid".into());
+    }
+    Ok(Some(claim))
+}
+
+fn record_first_move(owner: &Path, loop_name: &str, digest: &str) -> Result<()> {
+    let parent = owner.join(".config/loops");
+    let meta = metadata(&parent)?.ok_or("claude-pool-first-move-claim: parent absent")?;
+    if !meta.is_dir() || meta.uid() != Uid::effective().as_raw() || meta.mode() & 0o7777 != 0o700 {
+        return Err("claude-pool-first-move-claim: parent unsafe".into());
+    }
+    if first_move_claim(owner)?.is_some() {
+        return Ok(());
+    }
+    let bytes = serde_json::to_vec(&FirstMoveClaim {
+        schema: 1,
+        loop_name: loop_name.to_owned(),
+        import_digest: digest.to_owned(),
+    })
+    .map_err(|_| "claude-pool-first-move-claim: encode")?;
+    let mut temporary = tempfile::Builder::new()
+        .prefix(".claude-first-move.next.")
+        .tempfile_in(&parent)
+        .map_err(|_| "claude-pool-first-move-claim: stage")?;
+    temporary
+        .write_all(&bytes)
+        .and_then(|()| temporary.as_file().sync_all())
+        .map_err(|_| "claude-pool-first-move-claim: write")?;
+    match temporary.persist_noclobber(parent.join(".claude-first-move.json")) {
+        Ok(_) => {}
+        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(_) => return Err("claude-pool-first-move-claim: publish".into()),
+    }
+    File::open(&parent)
+        .and_then(|file| file.sync_all())
+        .map_err(|_| "claude-pool-first-move-claim: sync")?;
+    first_move_claim(owner)?.ok_or("claude-pool-first-move-claim: absent after publish")?;
+    Ok(())
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct RollbackJournal {
     schema: u32,
     phase: String,
@@ -931,7 +1011,20 @@ struct RollbackJournal {
     target_identity: Option<DirectoryIdentity>,
 }
 
-fn rollback_bound(path: &Path, loop_name: &str, imported: &Journal) -> Result<RollbackBound> {
+fn rollback_bound(
+    path: &Path,
+    owner: &Path,
+    loop_name: &str,
+    imported: &Journal,
+) -> Result<RollbackBound> {
+    // This temporary host return route ends in the release that installs
+    // private rollback; the generic custody exception then ends for every loop.
+    if first_move_claim(owner)?.is_none_or(|claim| claim.loop_name != loop_name) {
+        return Err(
+            "claude-pool-rollback-first-loop-claim: this host's first move belongs to another loop"
+                .into(),
+        );
+    }
     let meta = metadata(path)?.ok_or("claude-pool-rollback-bound: absent")?;
     if !path.is_absolute()
         || !meta.is_file()
@@ -1040,7 +1133,7 @@ fn rollback_destination(owner: &Path, loop_name: &str, imported: &Journal) -> Re
             return Err("claude-pool-rollback-provenance: member location differs".into());
         }
     }
-    Ok(parent.to_path_buf())
+    Ok(current)
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1056,7 +1149,7 @@ fn rollback_preview(
     if imported.phase != "complete" {
         return Err("claude-pool-rollback-import: import unsettled".into());
     }
-    let bound = rollback_bound(bound_path, loop_name, &imported)?;
+    let bound = rollback_bound(bound_path, owner, loop_name, &imported)?;
     let destination = rollback_destination(owner, loop_name, &imported)?;
     let selected = private_selected(
         &source,
@@ -1142,7 +1235,9 @@ fn rollback_preview(
                 .ok_or("claude-pool-rollback-custody: private home absent")?
                 .uid(),
         )?;
-        if live.is_some() == retired_stamp.is_some() || metadata(&row.former_host_path)?.is_some() {
+        if live.is_some() == retired_stamp.is_some()
+            || metadata(&destination.join(&row.source_name))?.is_some()
+        {
             return Err("claude-pool-rollback-copy-or-missing: member ambiguous".into());
         }
         stamps.push(
@@ -1214,7 +1309,7 @@ fn rollback_apply(
     if imported.phase != "complete" {
         return Err("claude-pool-rollback-import: import unsettled".into());
     }
-    let bound = rollback_bound(bound_path, loop_name, &imported)?;
+    let bound = rollback_bound(bound_path, owner, loop_name, &imported)?;
     let mut record = if let Some(record) = rollback_record(&host)? {
         if record.digest != expected
             || record.bound != bound
@@ -1301,7 +1396,7 @@ fn rollback_apply(
         let from_retired = observed(&retired, 0, uid)?;
         let staged = source.join(".pool-staging").join(&row.member);
         let from_stage = observed(&staged, 0, uid)?;
-        let returned = observed(&row.former_host_path, 0, uid)?;
+        let returned = observed(&record.destination.join(&row.source_name), 0, uid)?;
         if [
             from_live.is_some(),
             from_retired.is_some(),

@@ -16,6 +16,7 @@ for stage in rollback-journal rollback-gate rollback-directory rollback-stage ro
   source="$private/lanes/claude"
   old="$owner/.claude-alpha"
   mkdir -p "$host" "$source/.pool-staging" "$source/.pool-retired"
+  chmod 700 "$owner/.config" "$owner/.config/loops" "$owner/.config/loops/alpha"
   chmod 700 "$owner" "$host" "$private" "$private/lanes" "$source" "$source/.pool-staging" "$source/.pool-retired"
   printf 'synthetic-alpha\n' > "$host/.credentials.json"
   printf 'synthetic-beta\n' > "$host/.credentials.json.pool-b"
@@ -44,6 +45,13 @@ for stage in rollback-journal rollback-gate rollback-directory rollback-stage ro
     entered_request "$request" "$member" >/dev/null
   done
   test -f "$root/imported.out"
+  printf '{"schema":1,"loop_name":"beta","import_digest":"%s"}' "$import_digest" > "$owner/.config/loops/.claude-first-move.json"
+  if "$bin" _pool-rollback-private "$owner" alpha "$owner/rollback-bound.json" --dry-run > "$root/other-loop.out" 2>&1; then
+    printf 'second-loop claim was accepted\n'
+    exit 1
+  fi
+  grep -q 'claude-pool-rollback-first-loop-claim' "$root/other-loop.out"
+  printf '{"schema":1,"loop_name":"alpha","import_digest":"%s"}' "$import_digest" > "$owner/.config/loops/.claude-first-move.json"
   if [ "$stage" = private-active ]; then
     mv "$source/.credentials.json" "$source/.credentials.json.pool-a"
     printf 'synthetic-private-c\n' > "$source/.credentials.json"
@@ -84,14 +92,14 @@ for stage in rollback-journal rollback-gate rollback-directory rollback-stage ro
   fi
   "$bin" _pool-rollback-private "$owner" alpha "$owner/rollback-bound.json" --expect-digest "$rollback_digest" > "$root/restored.out"
   jq -e '.outcome == "restored"' "$root/restored.out" >/dev/null
-  test "$(stat -c '%d:%i' "$old/.credentials.json")" = "$original_a"
-  test "$(stat -c '%d:%i' "$old/.credentials.json.pool-b")" = "$original_b"
-  test "$(stat -c '%u:%a:%h' "$old/.credentials.json")" = '0:600:1'
-  test "$(stat -c '%u:%a:%h' "$old/.credentials.json.pool-b")" = '0:600:1'
+  test "$(stat -c '%d:%i' "$host/.credentials.json")" = "$original_a"
+  test "$(stat -c '%d:%i' "$host/.credentials.json.pool-b")" = "$original_b"
+  test "$(stat -c '%u:%a:%h' "$host/.credentials.json")" = '0:600:1'
+  test "$(stat -c '%u:%a:%h' "$host/.credentials.json.pool-b")" = '0:600:1'
   test ! -e "$source/.credentials.json.pool-a"
   test ! -e "$source/.credentials.json.pool-b"
   test ! -e "$private/lanes/.claude-private-active"
-  test "$(cat "$old/.signin-pool-active")" = a
+  test "$(cat "$host/.signin-pool-active")" = a
   if [ "$stage" = private-active ]; then
     test "$(cat "$source/.credentials.json")" = synthetic-private-c
     test "$(stat -c '%u:%a:%h' "$source/.credentials.json")" = "$mapped_uid:600:1"
