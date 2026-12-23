@@ -5629,11 +5629,23 @@ fn merge_pool_observation(
     {
         document["legacy"] = previous;
     }
-    let previous_order = document["members"][member]["dispatch_started_unix_ms"].as_u64();
-    if previous_order.is_some_and(|previous| previous >= order_ms) {
+    let mut reading: serde_json::Value = serde_json::from_slice(bytes)?;
+    let prior = &document["members"][member];
+    let prior_time = prior["observed_at"].as_u64();
+    let observed_time = reading["observed_at"].as_u64();
+    let prior_order = prior["dispatch_started_unix_ms"].as_u64();
+    if let (Some(prior_time), Some(observed_time)) = (prior_time, observed_time)
+        && (prior_time > observed_time
+            || (prior_time == observed_time
+                && ((prior["status"] == "rejected"
+                    && reading["status"] != "rejected"
+                    && prior["resets_at"]
+                        .as_u64()
+                        .is_some_and(|reset| reset > observed_time))
+                    || prior_order.is_some_and(|previous| previous >= order_ms))))
+    {
         return Ok(None);
     }
-    let mut reading: serde_json::Value = serde_json::from_slice(bytes)?;
     reading["member"] = serde_json::json!(member);
     reading["selection_generation"] = serde_json::json!(generation);
     reading["dispatch_started_unix_ms"] = serde_json::json!(order_ms);
@@ -7479,6 +7491,67 @@ mod tests {
             .expect("other member");
         assert_eq!(second["members"]["a"]["run_dir"], "newer");
         assert_eq!(second["members"]["b"]["selection_generation"], 4);
+    }
+
+    /// # Panics
+    /// Panics if a later rejection from an overlapping run loses its member slot.
+    /// ´test:unit:claude-member-later-rejection-holds-until-later-observation´
+    #[test]
+    fn claude_member_later_rejection_holds_until_later_observation() {
+        let allowed = RateLimitState::new(String::from("allowed"), None, Some(0.1), None);
+        let capped = RateLimitState::new(
+            String::from("rejected"),
+            Some(String::from("five_hour")),
+            Some(1.0),
+            Some(9000),
+        );
+        let first = super::merge_pool_observation(
+            None,
+            "a",
+            1,
+            2000,
+            &super::pool_bytes(&allowed, 100, "short"),
+        )
+        .expect("merge")
+        .expect("first");
+        let later = super::merge_pool_observation(
+            Some(first),
+            "a",
+            1,
+            1000,
+            &super::pool_bytes(&capped, 110, "long"),
+        )
+        .expect("merge")
+        .expect("later rejection");
+        assert_eq!(later["members"]["a"]["status"], "rejected");
+        assert!(
+            super::decode_pool_reading(later.to_string().as_bytes(), Some("a"))
+                .expect("member")
+                .state
+                .refusing_window(110, 120, 0.9)
+                .is_some()
+        );
+        assert!(
+            super::merge_pool_observation(
+                Some(later.clone()),
+                "a",
+                1,
+                3000,
+                &super::pool_bytes(&allowed, 110, "same-second")
+            )
+            .expect("merge")
+            .is_none()
+        );
+        let later_allowed = super::merge_pool_observation(
+            Some(later),
+            "a",
+            1,
+            3000,
+            &super::pool_bytes(&allowed, 111, "newer"),
+        )
+        .expect("merge")
+        .expect("later observation");
+        assert_eq!(later_allowed["members"]["a"]["status"], "allowed");
     }
 
     /// Only the selected member's host reading can refuse its dispatch.
