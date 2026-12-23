@@ -5048,10 +5048,22 @@ Subagent attachment looks the spawning call up by identifier, first occurrence w
 
 **OPEN.** (2026-12-23, review F8) Expiry alone releases a provider lease. Before the boxed gate opens, check the holder independently so a live long call cannot be displaced merely because its deadline passed.
 
-**Problem (Import completion should tolerate later renewal)** · `prob:superlooplane:import-completion-records-initialization`
+**Problem (Import and return completion should tolerate later renewal)** · `prob:superlooplane:import-completion-records-initialization`
 
-**OPEN.** (2026-12-23, review F9) The import final check compares the active member with its original stamp. Once refresh is admitted, renewal between initialization and the host journal completion could wedge a rerun. Record the private initialization completion in the import journal before activating custody, then use that phase rather than the old stamp to finish.
+**OPEN.** (2026-12-23, reviews F9 and R14) The import final check compares the active member with its original stamp, and a pending return compares every still-private member with its preview stamp. Once private refresh is admitted, renewal between initialization and import completion, or between a stopped return and its rerun, can wedge recovery. Record private initialization completion before activating custody; on return, accept a renewed active object only after rechecking its slot, owner and single-link custody under the source exclusions. Both changes wait for the refresh-admission round because the boxed gate is closed today.
+
+**Problem (End the first-loop host return with private rollback)** · `prob:superlooplane:end-first-loop-host-return`
+
+**OPEN.** The temporary first-loop return is an exception under (`[ORCHESTRATION-rule:environment:private-credential-custody]`), not a permanent route. The release that installs a private rollback removes the host-return command and its first-move bound for every loop; a returned host source is then a custody finding. Keep the claim as historical evidence until a reviewed removal plan accounts for it.
+
+**Problem (Host-wide Claude cutover ledger)** · `prob:superlooplane:claude-cutover-ledger`
+
+**OPEN.** (2026-12-23, review O1) The single first-move claim proves which loop took the exception but does not record every later import, return or reopening. A host-wide owner ledger of these events would give operations one ordered cutover history. Add it with a custody and migration design after the first-loop route has been exercised; the claim remains the enforcement source in this release.
 
 **Problem (Unify provider move journals and settle routine)** · `prob:superlooplane:unify-claude-pool-journals`
 
 **OPEN.** (2026-12-23, review O2 and O3) Placement, initialization and switching still have separate journals and recovery code. A single provider move journal and shared settle routine would centralize stamp checks and normal versus interrupted revision handling. The current review repairs reuse the placement reader and separate normal completion from recovery at the call site; replacing all records during this corrective slice would widen the tested custody surface. Unify them before the records gain deployed users, with restart tests for every phase.
+
+**Problem (Share the host import and return member walk)** · `prob:superlooplane:share-claude-host-member-walk`
+
+**OPEN.** (2026-12-23, review O3) Import and return both inspect source, staging and destination by stamp. Import hands placement and initialization to the loop entry, while return changes ownership and lands each member in the registered host home inside the mapped namespace. A shared walk should make those different authority steps explicit, with restart tests for both directions; extracting only the path loop now would hide the custody difference without reducing risk.
