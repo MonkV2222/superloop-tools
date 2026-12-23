@@ -41,6 +41,154 @@ pub fn retire_private_claude_pool_member(member: &str) -> Result<Value, LaneErro
     pool_placement::retire(member)
 }
 
+/// Establish the first selected member after a reviewed pool import.
+/// # Errors
+/// Refuses an occupied active slot, changed member, or incomplete import custody.
+pub fn initialize_private_claude_pool(member: &str) -> Result<Value, LaneError> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| failure("credential-path", "entered HOME is absent"))?;
+    let (_guard, _) = entered_claude_home(&home)?;
+    initialize_private_claude_pool_at(&home, member)
+}
+
+#[derive(Deserialize, Serialize)]
+struct ClaudePoolInitialization {
+    schema: u32,
+    member: String,
+    phase: String,
+    stamp: FileStamp,
+}
+
+#[allow(clippy::too_many_lines)]
+fn initialize_private_claude_pool_at(home: &Path, member: &str) -> Result<Value, LaneError> {
+    if !valid_pool_member(member) {
+        return Err(failure("pool-initialize", "member label invalid"));
+    }
+    let source = home.join("lanes/claude");
+    let uid = owner_identity().0;
+    let directory = open_dir(&source, uid, uid, 0o700)?;
+    let _source_lock = lock_with(&directory, FlockArg::LockExclusive)?;
+    let _intent_lock = lock_pool_intent(&directory, false)?;
+    if pool_placement::unsettled(&source)? {
+        return Err(failure("pool-initialize", "member placement is pending"));
+    }
+    let saved: Option<ClaudePoolInitialization> = match read_pool_record(&source, ".pool-init.json")
+    {
+        Ok(record) => Some(record),
+        Err(error) if error.kind == "pool-uninitialized" => None,
+        Err(error) => return Err(error),
+    };
+    let slot = pool_member_slot(member);
+    let mut record = if let Some(record) = saved {
+        if record.schema != 1
+            || record.member != member
+            || !matches!(record.phase.as_str(), "pending" | "complete")
+        {
+            return Err(failure("pool-initialize", "initialization journal differs"));
+        }
+        if record.phase == "complete" {
+            read_pool_selection(&source)?;
+            read_pool_intent(&source)?;
+            if !pool_slot_exists(&directory, ".credentials.json")? {
+                return Err(failure(
+                    "pool-initialize-recovery",
+                    "active member is absent",
+                ));
+            }
+            if !private_pool_enabled(&source)? {
+                atomic_file(
+                    &home.join("lanes"),
+                    ".claude-private-active",
+                    b"pool\n",
+                    uid,
+                    uid,
+                    0o700,
+                    None,
+                )?;
+            }
+            return Ok(json!({"outcome":"already-initialized","initial_member":member}));
+        }
+        record
+    } else {
+        for name in [
+            ".pool-selection.json",
+            ".pool-intent.json",
+            ".signin-pool-active",
+            ".credentials.json",
+        ] {
+            if fs::symlink_metadata(source.join(name)).is_ok() {
+                return Err(failure("pool-initialize", "initial selection is occupied"));
+            }
+        }
+        let stamp = pool_slot_stamp(&directory, &slot)?
+            .ok_or_else(|| failure("pool-initialize", "selected resting member absent"))?;
+        let record = ClaudePoolInitialization {
+            schema: 1,
+            member: member.to_owned(),
+            phase: "pending".to_owned(),
+            stamp,
+        };
+        write_pool_record(&source, ".pool-init.json", &record)?;
+        record
+    };
+    let at_rest = pool_slot_stamp(&directory, &slot)?;
+    let active = pool_slot_stamp(&directory, ".credentials.json")?;
+    if (at_rest == Some(record.stamp)) == (active == Some(record.stamp))
+        || at_rest.is_some_and(|stamp| stamp != record.stamp)
+        || active.is_some_and(|stamp| stamp != record.stamp)
+    {
+        return Err(failure(
+            "pool-initialize-recovery",
+            "selected member placement is ambiguous",
+        ));
+    }
+    if at_rest.is_some() {
+        move_pool_slot(&directory, &slot, ".credentials.json")?;
+    }
+    atomic_file(
+        &source,
+        ".signin-pool-active",
+        format!("{member}\n").as_bytes(),
+        uid,
+        uid,
+        0o700,
+        None,
+    )?;
+    write_pool_record(
+        &source,
+        ".pool-selection.json",
+        &ClaudePoolSelection {
+            schema: 1,
+            generation: 0,
+            active: member.to_owned(),
+        },
+    )?;
+    write_pool_record(
+        &source,
+        ".pool-intent.json",
+        &ClaudePoolIntent {
+            schema: 1,
+            revision: 0,
+            desired: None,
+        },
+    )?;
+    "complete".clone_into(&mut record.phase);
+    write_pool_record(&source, ".pool-init.json", &record)?;
+    atomic_file(
+        &home.join("lanes"),
+        ".claude-private-active",
+        b"pool\n",
+        uid,
+        uid,
+        0o700,
+        None,
+    )?;
+    Ok(
+        json!({"outcome":"initialized","active":member,"selection_generation":0,"request_revision":0}),
+    )
+}
+
 const AUTH_HOST: &str = "auth.openai.com";
 pub(crate) const AUTH_ENDPOINT: &str = "https://auth.openai.com/oauth/token";
 #[cfg(test)]
@@ -4951,6 +5099,82 @@ mod tests {
                 .ino(),
             inode
         );
+    }
+
+    /// # Panics
+    /// Panics if initial private selection copies the reviewed resting object.
+    /// ´test:unit:claude-pool-import-initializes-selected-object´
+    #[test]
+    fn claude_pool_import_initializes_selected_object() {
+        use std::os::unix::fs::MetadataExt as _;
+        let root = claude_fixture_root();
+        let source = prepare_private_claude_source_at(root.path()).expect("source");
+        let stage = source.join(".pool-staging");
+        let uid = owner_identity().0;
+        atomic_file(&stage, "a", b"synthetic-a", uid, uid, 0o700, None).expect("stage");
+        let inode = fs::metadata(stage.join("a")).expect("staged").ino();
+        pool_placement::run(&source, "place", "a").expect("resting");
+        initialize_private_claude_pool_at(root.path(), "a").expect("initialize");
+        assert_eq!(
+            fs::metadata(source.join(".credentials.json"))
+                .expect("active")
+                .ino(),
+            inode
+        );
+        assert_eq!(read_pool_selection(&source).expect("selection").active, "a");
+        assert_eq!(read_pool_intent(&source).expect("intent").revision, 0);
+        assert!(private_pool_enabled(&source).expect("cutover marker"));
+        assert_eq!(
+            initialize_private_claude_pool_at(root.path(), "a").expect("repeat")["outcome"],
+            "already-initialized"
+        );
+    }
+
+    /// # Panics
+    /// Panics if a stop after the initial rename cannot resume with the same object.
+    /// ´test:unit:claude-pool-import-initialization-restarts-after-rename´
+    #[test]
+    fn claude_pool_import_initialization_restarts_after_rename() {
+        use std::os::unix::fs::MetadataExt as _;
+        let root = claude_fixture_root();
+        let source = prepare_private_claude_source_at(root.path()).expect("source");
+        let uid = owner_identity().0;
+        atomic_file(
+            &source.join(".pool-staging"),
+            "a",
+            b"synthetic-a",
+            uid,
+            uid,
+            0o700,
+            None,
+        )
+        .expect("stage");
+        pool_placement::run(&source, "place", "a").expect("resting");
+        let directory = open_dir(&source, uid, uid, 0o700).expect("source dir");
+        let stamp = pool_slot_stamp(&directory, ".credentials.json.pool-a")
+            .expect("stamp")
+            .expect("member");
+        write_pool_record(
+            &source,
+            ".pool-init.json",
+            &ClaudePoolInitialization {
+                schema: 1,
+                member: "a".to_owned(),
+                phase: "pending".to_owned(),
+                stamp,
+            },
+        )
+        .expect("journal");
+        move_pool_slot(&directory, ".credentials.json.pool-a", ".credentials.json")
+            .expect("simulate rename");
+        initialize_private_claude_pool_at(root.path(), "a").expect("resume");
+        assert_eq!(
+            fs::metadata(source.join(".credentials.json"))
+                .expect("active")
+                .ino(),
+            stamp.inode
+        );
+        assert!(private_pool_enabled(&source).expect("cutover"));
     }
 
     /// # Panics

@@ -22,6 +22,7 @@ pub(super) struct Options {
     pub reconcile: bool,
     pub nodes: Option<Vec<String>>,
     pub move_from: Option<PathBuf>,
+    pub pool_inventory: Option<PathBuf>,
 }
 
 fn options(args: &[String], check: bool) -> Result<Options> {
@@ -39,7 +40,8 @@ fn options(args: &[String], check: bool) -> Result<Options> {
                     return Err("claude-home-arguments: duplicate flag".into());
                 }
             }
-            "--backend" | "--nodes" | "--expect-digest" | "--move-from" | "--charter" => {
+            "--backend" | "--nodes" | "--expect-digest" | "--move-from" | "--pool-inventory"
+            | "--charter" => {
                 let value = words.next().ok_or("claude-home-arguments: missing value")?;
                 if values.insert(word.as_str(), value.clone()).is_some() {
                     return Err("claude-home-arguments: duplicate option".into());
@@ -83,6 +85,12 @@ fn options(args: &[String], check: bool) -> Result<Options> {
         .filter(|path| path.is_absolute())
         .ok_or("claude-home-arguments: absolute HOME required")?;
     let move_from = values.remove("--move-from").map(PathBuf::from);
+    let pool_inventory = values.remove("--pool-inventory").map(PathBuf::from);
+    if pool_inventory.is_some()
+        && (move_from.is_some() || nodes.is_some() || flags.contains("--reconcile"))
+    {
+        return Err("claude-home-arguments: pool import excludes move, reconcile and nodes".into());
+    }
     if move_from.is_some() && (nodes.is_some() || flags.contains("--reconcile")) {
         return Err("claude-home-arguments: move excludes reconcile and nodes".into());
     }
@@ -101,6 +109,7 @@ fn options(args: &[String], check: bool) -> Result<Options> {
         reconcile: flags.contains("--reconcile"),
         nodes,
         move_from,
+        pool_inventory,
     })
 }
 
@@ -681,6 +690,9 @@ fn refuse_mismatched_copy(home: Option<&Directory>, charter: &Path) -> Result<()
 #[allow(clippy::too_many_lines)]
 pub(super) fn run(args: &[String], check: bool) -> Result<String> {
     let options = options(args, check)?;
+    if let Some(inventory) = &options.pool_inventory {
+        return super::claude_pool_import::run(&options, inventory);
+    }
     if let Some(source) = &options.move_from {
         return super::claude_move::run(&options, source);
     }
