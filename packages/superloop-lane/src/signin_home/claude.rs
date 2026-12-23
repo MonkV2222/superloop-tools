@@ -24,8 +24,10 @@ pub(super) struct Options {
     pub move_from: Option<PathBuf>,
     pub pool_inventory: Option<PathBuf>,
     pub pool_rollback_bound: Option<PathBuf>,
+    pub reopen: bool,
 }
 
+#[allow(clippy::too_many_lines)]
 fn options(args: &[String], check: bool) -> Result<Options> {
     if check {
         return Err("claude-home-arguments: use prepare-signin-home --dry-run".into());
@@ -36,7 +38,7 @@ fn options(args: &[String], check: bool) -> Result<Options> {
     let mut words = args.iter();
     while let Some(word) = words.next() {
         match word.as_str() {
-            "--reconcile" | "--dry-run" => {
+            "--reconcile" | "--dry-run" | "--reopen" => {
                 if !flags.insert(word.as_str()) {
                     return Err("claude-home-arguments: duplicate flag".into());
                 }
@@ -93,6 +95,10 @@ fn options(args: &[String], check: bool) -> Result<Options> {
     let move_from = values.remove("--move-from").map(PathBuf::from);
     let pool_inventory = values.remove("--pool-inventory").map(PathBuf::from);
     let pool_rollback_bound = values.remove("--pool-rollback-bound").map(PathBuf::from);
+    if flags.contains("--reopen") && (pool_rollback_bound.is_none() || dry_run || digest.is_none())
+    {
+        return Err("claude-home-arguments: --reopen requires rollback and digest".into());
+    }
     if pool_rollback_bound.is_some()
         && (pool_inventory.is_some()
             || move_from.is_some()
@@ -126,6 +132,7 @@ fn options(args: &[String], check: bool) -> Result<Options> {
         move_from,
         pool_inventory,
         pool_rollback_bound,
+        reopen: flags.contains("--reopen"),
     })
 }
 

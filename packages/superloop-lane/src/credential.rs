@@ -1686,11 +1686,16 @@ fn inspect_claude_lease_at(home: &Path) -> Result<Value, LaneError> {
     drop(lock);
     drop(guard);
     if private_pool_enabled(&source)? {
-        let selection = private_claude_pool_state_at(home)?;
-        report["selection"] = json!({"active":selection["active"],
-            "selection_generation":selection["selection_generation"],
-            "request_revision":selection["request_revision"],
-            "desired":selection["desired"],"journal":selection["journal"]});
+        report["selection"] = match private_claude_pool_state_at(home) {
+            Ok(selection) if selection["selection"]["error"].is_string() => {
+                selection["selection"].clone()
+            }
+            Ok(selection) => json!({"active":selection["active"],
+                "selection_generation":selection["selection_generation"],
+                "request_revision":selection["request_revision"],
+                "desired":selection["desired"],"journal":selection["journal"]}),
+            Err(error) => json!({"error":error.kind}),
+        };
     }
     Ok(report)
 }
@@ -2295,16 +2300,15 @@ fn private_claude_pool_state_at(home: &Path) -> Result<Value, LaneError> {
     let selection = read_pool_selection_record(&source)?;
     let marker = read_pool_marker(&source)?;
     let journal = read_pool_journal(&source)?;
-    if marker != selection.active
+    let mut selection_error = if marker != selection.active
         && journal
             .as_ref()
             .is_none_or(|entry| entry.phase != "pending")
     {
-        return Err(failure(
-            "pool-reconcile-required",
-            "selection marker and record differ",
-        ));
-    }
+        Some("pool-reconcile-required")
+    } else {
+        None
+    };
     let intent = read_pool_intent(&source)?;
     let pending = journal
         .as_ref()
@@ -2317,7 +2321,7 @@ fn private_claude_pool_state_at(home: &Path) -> Result<Value, LaneError> {
             "blocker":intent.blocker,"journal":{"phase":"pending"}}));
     }
     if !pending && active_stamp.is_none() {
-        return Err(failure("pool-state", "settled active source is absent"));
+        selection_error = Some("pool-state-active-absent");
     }
     let active_member = if pending {
         journal.as_ref().and_then(|entry| match active_stamp {
@@ -2329,10 +2333,7 @@ fn private_claude_pool_state_at(home: &Path) -> Result<Value, LaneError> {
         active_stamp.map(|_| selection.active.as_str())
     };
     if active_stamp.is_some() && active_member.is_none() {
-        return Err(failure(
-            "pool-state",
-            "active file identity is unrecognized",
-        ));
+        selection_error = Some("pool-state-active-unrecognized");
     }
     let roster = match pool_roster(&source, &directory, active_member, pending) {
         Ok(roster) => roster,
@@ -2347,7 +2348,10 @@ fn private_claude_pool_state_at(home: &Path) -> Result<Value, LaneError> {
                 "blocker":intent.blocker,
                 "journal":{"phase":"pending"}}));
         }
-        Err(error) => return Err(error),
+        Err(error) => {
+            selection_error = Some(error.kind);
+            Vec::new()
+        }
     };
     let journal_view = journal.as_ref().map(|record| {
         json!({"phase":record.phase,"previous":record.previous,"target":record.target,
@@ -2356,12 +2360,14 @@ fn private_claude_pool_state_at(home: &Path) -> Result<Value, LaneError> {
             "settled_at_unix_ms":record.settled_at_unix_ms,
             "last_reconciliation":record.reconciliation})
     });
-    Ok(
-        json!({"active":selection.active,"selection_generation":selection.generation,
+    let mut report = json!({"active":selection.active,"selection_generation":selection.generation,
         "request_revision":intent.revision,"desired":intent.desired,
         "blocker":intent.blocker,
-        "marker":marker,"journal":journal_view,"members":roster}),
-    )
+        "marker":marker,"journal":journal_view,"members":roster});
+    if let Some(error) = selection_error {
+        report["selection"] = json!({"error":error});
+    }
+    Ok(report)
 }
 
 /// Reconcile the recorded interrupted switch under the source exclusions.
@@ -2751,6 +2757,13 @@ fn publish_private_claude_source_at(
     budget: u64,
 ) -> Result<Value, LaneError> {
     let (_guard, _home_dir) = entered_claude_home(home)?;
+    let source = home.join("lanes/claude");
+    let source_dir = open_dir(&source, owner_identity().0, owner_identity().0, 0o700)?;
+    let source_lock = lock_with(&source_dir, FlockArg::LockShared)?;
+    let intent_lock = try_lock_pool_intent(&source_dir)?;
+    guard_pool_return(&source)?;
+    drop(intent_lock);
+    drop(source_lock);
     verify_private_claude_program(home)?;
     let tier = home.join("lanes");
     let owner = owner_identity().0;
@@ -5595,6 +5608,21 @@ mod tests {
         assert_eq!(report["members"].as_array().expect("members").len(), 2);
         assert!(!report.to_string().contains("member-a"));
         assert!(!report.to_string().contains("member-b"));
+    }
+
+    /// # Panics
+    /// Panics if an unsettled selection hides the lease or the visible roster.
+    /// ´test:unit:claude-pool-observation-keeps-partial-state´
+    #[test]
+    fn claude_pool_observation_keeps_partial_state() {
+        let (root, source) = pool_fixture();
+        fs::remove_file(source.join(".credentials.json")).expect("remove active fixture");
+        let pool = private_claude_pool_state_at(root.path()).expect("partial pool state");
+        assert_eq!(pool["selection"]["error"], "pool-state-active-absent");
+        assert_eq!(pool["members"].as_array().expect("roster").len(), 1);
+        let lease = inspect_claude_lease_at(root.path()).expect("lease state");
+        assert_eq!(lease["state"], "absent");
+        assert_eq!(lease["selection"]["error"], "pool-state-active-absent");
     }
 
     /// # Panics

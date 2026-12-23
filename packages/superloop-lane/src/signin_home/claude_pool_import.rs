@@ -10,7 +10,7 @@ use nix::sys::stat::fstat;
 use nix::unistd::{Gid, Uid, fchown};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Write as _;
 use std::os::fd::{AsFd as _, OwnedFd};
@@ -87,12 +87,120 @@ struct Journal {
     preview_digest: String,
     inventory: Inventory,
     stamps: Vec<Stamp>,
+    prior_readings: PriorReadings,
     host_home: PathBuf,
     private_home: PathBuf,
     host_identity: DirectoryIdentity,
     private_identity: DirectoryIdentity,
     source_identity: DirectoryIdentity,
     staging_identity: DirectoryIdentity,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PriorReadings {
+    flat: Option<serde_json::Value>,
+    members: BTreeMap<String, serde_json::Value>,
+}
+
+fn checked_reading(path: &Path) -> Result<Option<serde_json::Value>> {
+    let Some(meta) = metadata(path)? else {
+        return Ok(None);
+    };
+    if !meta.is_file()
+        || meta.uid() != Uid::effective().as_raw()
+        || meta.mode() & 0o7777 != 0o600
+        || meta.nlink() != 1
+        || meta.len() > 65_536
+    {
+        return Err("claude-pool-import-reading: custody or size unsafe".into());
+    }
+    let bytes = fs::read(path).map_err(|_| "claude-pool-import-reading: unreadable")?;
+    let reading: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|_| "claude-pool-import-reading: invalid JSON")?;
+    Ok(Some(reading))
+}
+
+fn capture_prior_readings(host: &Path, inventory: &Inventory) -> Result<PriorReadings> {
+    let flat = checked_reading(&host.join("lane-pool.json"))?;
+    let mut members = BTreeMap::new();
+    for row in &inventory.members {
+        let reading = if row.member == inventory.active {
+            flat.as_ref().and_then(|value| {
+                if value["schema"] == 2 {
+                    value["members"].get(&row.member).cloned()
+                } else {
+                    Some(value.clone())
+                }
+            })
+        } else if let Some(prior) = &row.prior_reading_member {
+            checked_reading(&host.join(format!("lane-pool.json.pool-{prior}")))?
+        } else {
+            None
+        };
+        if let Some(reading) =
+            reading.filter(|value| value["status"].is_string() && value["observed_at"].is_u64())
+        {
+            members.insert(row.member.clone(), reading);
+        }
+    }
+    Ok(PriorReadings { flat, members })
+}
+
+fn write_host_reading(path: &Path, value: &serde_json::Value) -> Result<()> {
+    let parent = path
+        .parent()
+        .ok_or("claude-pool-import-reading: parent absent")?;
+    if let Some(meta) = metadata(path)?
+        && (!meta.is_file()
+            || meta.uid() != Uid::effective().as_raw()
+            || meta.mode() & 0o7777 != 0o600
+            || meta.nlink() != 1)
+    {
+        return Err("claude-pool-import-reading: destination custody unsafe".into());
+    }
+    let mut temporary = tempfile::Builder::new()
+        .prefix(".lane-pool.next.")
+        .tempfile_in(parent)
+        .map_err(|_| "claude-pool-import-reading: stage failed")?;
+    serde_json::to_writer(&mut temporary, value)
+        .map_err(|_| "claude-pool-import-reading: encode failed")?;
+    temporary
+        .as_file()
+        .sync_all()
+        .map_err(|_| "claude-pool-import-reading: sync failed")?;
+    temporary
+        .persist(path)
+        .map_err(|_| "claude-pool-import-reading: publish failed")?;
+    File::open(parent)
+        .and_then(|file| file.sync_all())
+        .map_err(|_| "claude-pool-import-reading: directory sync failed".into())
+}
+
+fn publish_import_readings(host: &Path, journal: &Journal) -> Result<()> {
+    let mut members = serde_json::Map::new();
+    for (member, prior) in &journal.prior_readings.members {
+        let mut reading = prior.clone();
+        reading["member"] = json!(member);
+        reading["selection_generation"] = json!(0);
+        reading["dispatch_started_unix_ms"] = json!(
+            prior["observed_at"]
+                .as_u64()
+                .unwrap_or(0)
+                .saturating_mul(1_000)
+        );
+        members.insert(member.clone(), reading);
+    }
+    let mut value = json!({"schema":2,"members":members,
+        "import_digest":journal.preview_digest});
+    if let Some(flat) = &journal.prior_readings.flat {
+        value["legacy"] = if flat["schema"] == 2 {
+            flat["legacy"].clone()
+        } else {
+            flat.clone()
+        };
+    }
+    write_host_reading(&host.join("lane-pool.json"), &value)
 }
 
 fn metadata(path: &Path) -> Result<Option<fs::Metadata>> {
@@ -146,11 +254,13 @@ fn inventory(path: &Path) -> Result<Inventory> {
         if !valid_label(&row.member)
             || !labels.insert(&row.member)
             || !names.insert(&row.source_name)
-            || !(row.source_name == ".credentials.json"
-                || row
-                    .source_name
+            || (if row.member == value.active {
+                row.source_name != ".credentials.json"
+            } else {
+                !row.source_name
                     .strip_prefix(".credentials.json.pool-")
-                    .is_some_and(valid_label))
+                    .is_some_and(valid_label)
+            })
             || row
                 .prior_reading_member
                 .as_deref()
@@ -171,7 +281,7 @@ fn read_journal(host: &Path) -> Result<Option<Journal>> {
         || meta.uid() != Uid::effective().as_raw()
         || meta.mode() & 0o7777 != 0o600
         || meta.nlink() != 1
-        || meta.len() > 32_768
+        || meta.len() > 8 * 1024 * 1024
     {
         return Err("claude-pool-import-journal: unsafe".into());
     }
@@ -226,7 +336,7 @@ fn preview(
     private: &Path,
     inventory: &Inventory,
     uid: u32,
-) -> Result<(String, Vec<Stamp>)> {
+) -> Result<(String, Vec<Stamp>, PriorReadings)> {
     let mut listed = BTreeSet::new();
     for entry in
         fs::read_dir(host).map_err(|_| "claude-pool-import-layout: host home unreadable")?
@@ -326,13 +436,15 @@ fn preview(
     {
         return Err("claude-pool-import-custody: source or staging is unsafe".into());
     }
+    let prior_readings = capture_prior_readings(host, inventory)?;
     let plan = json!({"schema":1,"inventory":inventory,"host":host,"private":private,
         "host_device":host_meta.dev(),"host_inode":host_meta.ino(),
         "private_device":private_meta.dev(),"private_inode":private_meta.ino(),
         "source_device":source_meta.dev(),"source_inode":source_meta.ino(),
         "staging_device":stage_meta.dev(),"staging_inode":stage_meta.ino(),
-        "loop_uid":uid,"loop_gid":private_meta.gid(),"stamps":stamps});
-    Ok((digest(plan.to_string().as_bytes()), stamps))
+        "loop_uid":uid,"loop_gid":private_meta.gid(),"stamps":stamps,
+        "prior_readings":prior_readings});
+    Ok((digest(plan.to_string().as_bytes()), stamps, prior_readings))
 }
 
 fn pinned_dir(parent: &impl std::os::fd::AsFd, relative: &Path) -> Result<OwnedFd> {
@@ -482,7 +594,7 @@ fn apply(
         }
         saved
     } else {
-        let (actual, stamps) = preview(host, private, &roster, uid)?;
+        let (actual, stamps, prior_readings) = preview(host, private, &roster, uid)?;
         if actual != expected {
             return Err("claude-pool-import-digest: repeat --dry-run".into());
         }
@@ -492,6 +604,7 @@ fn apply(
             preview_digest: actual,
             inventory: roster,
             stamps,
+            prior_readings,
             host_home: host.to_path_buf(),
             private_home: private.to_path_buf(),
             host_identity: identities[0],
@@ -702,6 +815,7 @@ fn apply(
     if metadata(&private.join("lanes/.claude-private-active"))?.is_none() {
         return Err("claude-pool-import-recovery: private custody is not active".into());
     }
+    publish_import_readings(host, &journal)?;
     record_first_move(
         owner,
         loop_name
@@ -899,7 +1013,7 @@ pub fn private_entry(args: &[String]) -> Result<String> {
         return Err("claude-pool-import-custody: private home identity is unsafe".into());
     }
     if dry_run {
-        let (preview_digest, _) = preview(&host, &private, &roster, uid)?;
+        let (preview_digest, _, _) = preview(&host, &private, &roster, uid)?;
         return Ok(
             json!({"outcome":"preview","digest":preview_digest,"members":roster.members,
             "active":roster.active,"host":host,"private":private})
@@ -1003,12 +1117,92 @@ struct RollbackJournal {
     digest: String,
     bound: RollbackBound,
     stamps: Vec<Stamp>,
+    members: Vec<String>,
+    destinations: Vec<PathBuf>,
+    placements: Vec<String>,
+    privately_enrolled: Vec<String>,
+    return_readings: BTreeMap<String, serde_json::Value>,
     private_selected: String,
     destination: PathBuf,
     host_identity: DirectoryIdentity,
     private_identity: DirectoryIdentity,
     source_identity: DirectoryIdentity,
     target_identity: Option<DirectoryIdentity>,
+}
+
+fn capture_return_readings(
+    host: &Path,
+    imported: &Journal,
+) -> Result<BTreeMap<String, serde_json::Value>> {
+    let mut readings = imported.prior_readings.members.clone();
+    if let Some(current) = checked_reading(&host.join("lane-pool.json"))?
+        && current["schema"] == 2
+    {
+        for row in &imported.inventory.members {
+            if let Some(value) = current["members"].get(&row.member)
+                && value["member"] == row.member
+                && value["observed_at"].is_u64()
+                && value["status"].is_string()
+            {
+                readings.insert(row.member.clone(), value.clone());
+            }
+        }
+    }
+    Ok(readings)
+}
+
+fn restore_host_readings(host: &Path, imported: &Journal, record: &RollbackJournal) -> Result<()> {
+    for row in &imported.inventory.members {
+        let value = record
+            .return_readings
+            .get(&row.member)
+            .cloned()
+            .unwrap_or_else(|| json!({"status":"unavailable","observed_at":0}));
+        let path = if row.member == record.bound.restore_active {
+            host.join("lane-pool.json")
+        } else {
+            host.join(format!(
+                "lane-pool.json.pool-{}",
+                row.prior_reading_member.as_deref().unwrap_or(&row.member)
+            ))
+        };
+        write_host_reading(&path, &value)?;
+    }
+    Ok(())
+}
+
+fn retired_host_name(stamp: Stamp, offset: u32) -> Result<String> {
+    // The verified member mtime supplies a stable UTC set-aside name across
+    // preview, apply and restarts; wall-clock naming would change the digest.
+    let instant = i128::from(stamp.modified_seconds) * 1_000_000_000
+        + i128::from(stamp.modified_nanoseconds)
+        + i128::from(offset);
+    let seconds = i64::try_from(instant.div_euclid(1_000_000_000))
+        .map_err(|_| "claude-pool-rollback-clock: out of range")?;
+    let days = seconds.div_euclid(86_400);
+    let day_seconds = seconds.rem_euclid(86_400);
+    // Civil date from the UTC epoch day, using the 400-year Gregorian cycle.
+    let era_day = days + 719_468;
+    let era = era_day.div_euclid(146_097);
+    let day_of_era = era_day - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let mut year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = month_index + if month_index < 10 { 3 } else { -9 };
+    year += i64::from(month <= 2);
+    Ok(format!(
+        ".credentials.json.retired-{:04}{:02}{:02}T{:02}{:02}{:02}.{:09}Z",
+        year,
+        month,
+        day,
+        day_seconds / 3_600,
+        day_seconds / 60 % 60,
+        day_seconds % 60,
+        instant.rem_euclid(1_000_000_000)
+    ))
 }
 
 #[derive(Deserialize, Serialize)]
@@ -1150,7 +1344,7 @@ fn rollback_record(host: &Path) -> Result<Option<RollbackJournal>> {
         || meta.uid() != Uid::effective().as_raw()
         || meta.mode() & 0o7777 != 0o600
         || meta.nlink() != 1
-        || meta.len() > 32768
+        || meta.len() > 8 * 1024 * 1024
     {
         return Err("claude-pool-rollback-journal: custody unsafe".into());
     }
@@ -1158,7 +1352,7 @@ fn rollback_record(host: &Path) -> Result<Option<RollbackJournal>> {
         &fs::read(path).map_err(|_| "claude-pool-rollback-journal: unreadable")?,
     )
     .map_err(|_| "claude-pool-rollback-journal: invalid")?;
-    if record.schema != 1 || !matches!(record.phase.as_str(), "pending" | "complete") {
+    if record.schema != 1 || !matches!(record.phase.as_str(), "pending" | "complete" | "reopened") {
         return Err("claude-pool-rollback-journal: invalid".into());
     }
     Ok(Some(record))
@@ -1171,6 +1365,24 @@ pub fn refuse_pending_return(host: &Path) -> Result<()> {
     if rollback_record(host)?.is_some_and(|record| record.phase == "pending") {
         return Err(
             "claude-pool-return-pending: finish the recorded pool return with its digest".into(),
+        );
+    }
+    Ok(())
+}
+
+/// Keep the old host driver from replacing member readings after a private import.
+/// # Errors
+/// Refuses a pending import or a completed import without its matching return.
+pub fn refuse_host_after_import(host: &Path) -> Result<()> {
+    let Some(imported) = read_journal(host)? else {
+        return Ok(());
+    };
+    let returned = rollback_record(host)?.is_some_and(|record| {
+        record.phase == "complete" && record.bound.import_digest == imported.preview_digest
+    });
+    if imported.phase != "complete" || !returned {
+        return Err(
+            "claude-pool-import-private: finish import or use the private launch route".into(),
         );
     }
     Ok(())
@@ -1242,6 +1454,10 @@ fn rollback_preview(
     loop_name: &str,
     bound_path: &Path,
 ) -> Result<(String, RollbackJournal)> {
+    // A shared import/return member walk is possible, but import delegates
+    // placement to the entered provider while return changes mapped ownership
+    // here. Keep the custody steps visible until the shared-walk backlog item
+    // can cover both directions with restart tests.
     let host = owner.join(".config/loops").join(loop_name).join("claude");
     let private = owner.join(".var/loops").join(loop_name).join("private");
     let source = private.join("lanes/claude");
@@ -1320,7 +1536,10 @@ fn rollback_preview(
         return Err("claude-pool-rollback-cross-device: source and destination differ".into());
     }
     let mut stamps = Vec::new();
-    for row in &imported.inventory.members {
+    let mut members = Vec::new();
+    let mut destinations = Vec::new();
+    let mut placements = Vec::new();
+    for (index, row) in imported.inventory.members.iter().enumerate() {
         let slot = private_slot(&source, &selected, &row.member);
         let retired = source.join(".pool-retired").join(&row.member);
         let live = regular(
@@ -1335,18 +1554,81 @@ fn rollback_preview(
                 .ok_or("claude-pool-rollback-custody: private home absent")?
                 .uid(),
         )?;
-        if live.is_some() == retired_stamp.is_some()
-            || metadata(&destination.join(&row.source_name))?.is_some()
-        {
+        if live.is_some() == retired_stamp.is_some() {
             return Err("claude-pool-rollback-copy-or-missing: member ambiguous".into());
         }
+        let target = if retired_stamp.is_some() {
+            destination.join(retired_host_name(
+                retired_stamp
+                    .ok_or("claude-pool-rollback-copy-or-missing: retired member absent")?,
+                u32::try_from(index)
+                    .map_err(|_| "claude-pool-rollback-roster: too many members")?,
+            )?)
+        } else {
+            destination.join(&row.source_name)
+        };
+        if metadata(&target)?.is_some() {
+            return Err("claude-pool-rollback-collision: destination occupied".into());
+        }
+        placements.push(if retired_stamp.is_some() {
+            "retired".to_owned()
+        } else if selected == row.member {
+            "active".to_owned()
+        } else {
+            "resting".to_owned()
+        });
+        destinations.push(target);
+        members.push(row.member.clone());
         stamps.push(
             live.or(retired_stamp)
                 .ok_or("claude-pool-rollback-copy-or-missing: member absent")?,
         );
     }
+    let imported_labels: BTreeSet<_> = imported
+        .inventory
+        .members
+        .iter()
+        .map(|row| row.member.as_str())
+        .collect();
+    let mut privately_enrolled = BTreeSet::new();
+    if !imported_labels.contains(selected.as_str()) {
+        privately_enrolled.insert(selected.clone());
+    }
+    for directory in [&source, &source.join(".pool-retired")] {
+        for entry in fs::read_dir(directory)
+            .map_err(|_| "claude-pool-rollback-roster: private directory unreadable")?
+        {
+            let entry =
+                entry.map_err(|_| "claude-pool-rollback-roster: private entry unreadable")?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let label = if directory == &source {
+                name.strip_prefix(".credentials.json.pool-")
+            } else {
+                Some(name.as_ref())
+            };
+            if let Some(label) =
+                label.filter(|label| valid_label(label) && !imported_labels.contains(label))
+            {
+                privately_enrolled.insert(label.to_owned());
+            }
+        }
+    }
+    let privately_enrolled: Vec<_> = privately_enrolled.into_iter().collect();
+    if imported
+        .inventory
+        .members
+        .iter()
+        .zip(&placements)
+        .any(|(row, placement)| row.member == bound.restore_active && placement == "retired")
+    {
+        return Err("claude-pool-rollback-active: restored active member is retired".into());
+    }
+    let return_readings = capture_return_readings(&host, &imported)?;
     let plan = json!({"schema":1,"bound":bound,"import_digest":imported.preview_digest,
         "destination":destination,"selected":selected,"stamps":stamps,
+        "members":members,"destinations":destinations,"placements":placements,
+        "privately_enrolled":privately_enrolled,"return_readings":return_readings,
         "private":private,"host":host,
         "host_identity":[host_meta.dev(),host_meta.ino()],
         "private_identity":[private_meta.dev(),private_meta.ino()],
@@ -1361,6 +1643,11 @@ fn rollback_preview(
             digest: plan_digest,
             bound,
             stamps,
+            members,
+            destinations,
+            placements,
+            privately_enrolled,
+            return_readings,
             private_selected: selected,
             destination,
             host_identity: DirectoryIdentity {
@@ -1413,15 +1700,14 @@ fn rollback_apply(
         return Err("claude-pool-rollback-import: import unsettled".into());
     }
     let bound = rollback_bound(bound_path, owner, loop_name, &imported)?;
-    let mut record = if let Some(record) = rollback_record(&host)? {
-        if record.digest != expected
-            || record.bound != bound
-            || record.stamps.len() != imported.inventory.members.len()
-        {
-            return Err("claude-pool-rollback-journal: request differs".into());
-        }
-        record
-    } else {
+    let saved = rollback_record(&host)?;
+    let fresh = saved
+        .as_ref()
+        .is_none_or(|record| record.phase == "reopened")
+        || saved.as_ref().is_some_and(|record| {
+            record.phase == "complete" && record.bound.import_digest != imported.preview_digest
+        });
+    let mut record = if fresh {
         let (actual, record) = rollback_preview(owner, loop_name, bound_path)?;
         if actual != expected {
             return Err("claude-pool-rollback-digest: repeat --dry-run".into());
@@ -1430,6 +1716,19 @@ fn rollback_apply(
         save_rollback(&host, &record)?;
         stop_after("rollback-journal")?;
         record
+    } else if let Some(record) = saved {
+        if record.digest != expected
+            || record.bound != bound
+            || record.stamps.len() != imported.inventory.members.len()
+            || record.members.len() != record.stamps.len()
+            || record.destinations.len() != record.stamps.len()
+            || record.placements.len() != record.stamps.len()
+        {
+            return Err("claude-pool-rollback-journal: request differs".into());
+        }
+        record
+    } else {
+        return Err("claude-pool-rollback-journal: absent after preview".into());
     };
     if record.phase == "complete" {
         clear_returning(&source, uid, loop_name, expected)?;
@@ -1450,6 +1749,29 @@ fn rollback_apply(
         }
     }
     let marker = private.join("lanes/.claude-private-active");
+    // Validate the entire recorded walk before closing the private gate. A
+    // failed preflight leaves the loop usable and gives operations a chance to
+    // correct a changed or missing member before repeating this digest.
+    for (index, row) in imported.inventory.members.iter().enumerate() {
+        let paths = [
+            private_slot(&source, &record.private_selected, &row.member),
+            source.join(".pool-retired").join(&row.member),
+            source.join(".pool-staging").join(&row.member),
+            record.destinations[index].clone(),
+        ];
+        let present = paths
+            .iter()
+            .map(|path| observed(path, 0, uid))
+            .collect::<Result<Vec<_>>>()?;
+        if present.iter().filter(|place| place.is_some()).count() != 1 {
+            return Err(
+                "claude-pool-rollback-copy-or-missing: member ambiguous before gate".into(),
+            );
+        }
+        if present.iter().flatten().next().map(|value| value.0) != Some(record.stamps[index]) {
+            return Err("claude-pool-rollback-recovery: member changed before gate".into());
+        }
+    }
     if let Some(meta) = metadata(&marker)? {
         if !meta.is_file()
             || meta.uid() != uid
@@ -1495,14 +1817,27 @@ fn rollback_apply(
         save_rollback(&host, &record)?;
     }
     stop_after("rollback-directory")?;
-    for (row, wanted) in imported.inventory.members.iter().zip(&record.stamps) {
+    for (index, ((row, wanted), target_path)) in imported
+        .inventory
+        .members
+        .iter()
+        .zip(&record.stamps)
+        .zip(&record.destinations)
+        .enumerate()
+    {
+        if record.members.get(index) != Some(&row.member) {
+            return Err("claude-pool-rollback-journal: member order changed".into());
+        }
+        if target_path.parent() != Some(record.destination.as_path()) {
+            return Err("claude-pool-rollback-journal: destination escaped".into());
+        }
         let live = private_slot(&source, &record.private_selected, &row.member);
         let retired = source.join(".pool-retired").join(&row.member);
         let from_live = observed(&live, 0, uid)?;
         let from_retired = observed(&retired, 0, uid)?;
         let staged = source.join(".pool-staging").join(&row.member);
         let from_stage = observed(&staged, 0, uid)?;
-        let returned = observed(&record.destination.join(&row.source_name), 0, uid)?;
+        let returned = observed(target_path, 0, uid)?;
         if [
             from_live.is_some(),
             from_retired.is_some(),
@@ -1595,7 +1930,9 @@ fn rollback_apply(
                 &stage_fd,
                 row.member.as_str(),
                 &*target.file,
-                row.source_name.as_str(),
+                target_path
+                    .file_name()
+                    .ok_or("claude-pool-rollback-layout: destination name absent")?,
                 RenameFlags::RENAME_NOREPLACE,
             )
             .map_err(|error| match error {
@@ -1612,6 +1949,8 @@ fn rollback_apply(
             stop_after("rollback-rename")?;
         }
     }
+    restore_host_readings(&host, &imported, &record)?;
+    stop_after("rollback-readings")?;
     let marker_path = record.destination.join(".signin-pool-active");
     if metadata(&marker_path)?.is_none() {
         let mut marker_file = tempfile::Builder::new()
@@ -1648,6 +1987,93 @@ fn rollback_apply(
     .to_string())
 }
 
+fn rollback_reopen(
+    owner: &Path,
+    loop_name: &str,
+    bound_path: &Path,
+    expected: &str,
+) -> Result<String> {
+    let host = owner.join(".config/loops").join(loop_name).join("claude");
+    let private = owner.join(".var/loops").join(loop_name).join("private");
+    let source = private.join("lanes/claude");
+    let home_meta =
+        metadata(&private)?.ok_or("claude-pool-rollback-reopen: private home absent")?;
+    let uid = home_meta.uid();
+    let gid = home_meta.gid();
+    let owner_fd = super::claude_fs::Directory::open(owner, owner, false)?;
+    let source_fd = pinned_dir(
+        &*owner_fd.file,
+        &Path::new(".var/loops")
+            .join(loop_name)
+            .join("private/lanes/claude"),
+    )?;
+    let _source_lock = locked_file(&source_fd, ".refresh.lock", uid)?;
+    let _intent_lock = locked_file(&source_fd, ".pool-intent.lock", uid)?;
+    let imported = read_journal(&host)?.ok_or("claude-pool-rollback-reopen: import absent")?;
+    rollback_bound(bound_path, owner, loop_name, &imported)?;
+    let mut record = rollback_record(&host)?.ok_or("claude-pool-rollback-reopen: return absent")?;
+    if record.digest != expected || !matches!(record.phase.as_str(), "pending" | "reopened") {
+        return Err("claude-pool-rollback-reopen: pending digest required".into());
+    }
+    if record.phase == "pending" {
+        let returning = returning_record(&source, uid)?
+            .ok_or("claude-pool-rollback-reopen: private return record absent")?;
+        if returning.digest != expected || returning.loop_name != loop_name {
+            return Err("claude-pool-rollback-reopen: private return record differs".into());
+        }
+        if record.destinations.len() != imported.inventory.members.len() {
+            return Err("claude-pool-rollback-reopen: member count differs".into());
+        }
+        for (row, target) in imported.inventory.members.iter().zip(&record.destinations) {
+            if target.parent() != Some(record.destination.as_path()) {
+                return Err("claude-pool-rollback-reopen: destination escaped".into());
+            }
+            let live = private_slot(&source, &record.private_selected, &row.member);
+            let retired = source.join(".pool-retired").join(&row.member);
+            let live = observed(&live, uid, uid)?;
+            let retired = observed(&retired, uid, uid)?;
+            if live.is_some() == retired.is_some()
+                || metadata(&source.join(".pool-staging").join(&row.member))?.is_some()
+                || metadata(target)?.is_some()
+            {
+                return Err(
+                    "claude-pool-rollback-reopen: a member has moved; finish the return".into(),
+                );
+            }
+        }
+        let marker = private.join("lanes/.claude-private-active");
+        if metadata(&marker)?.is_none() {
+            let lanes = private.join("lanes");
+            let mut staged = tempfile::Builder::new()
+                .prefix(".claude-private-active.next.")
+                .tempfile_in(&lanes)
+                .map_err(|_| "claude-pool-rollback-reopen: marker stage failed")?;
+            fchown(
+                staged.as_file(),
+                Some(Uid::from_raw(uid)),
+                Some(Gid::from_raw(gid)),
+            )
+            .map_err(|_| "claude-pool-rollback-reopen: marker ownership failed")?;
+            staged
+                .write_all(b"active\n")
+                .and_then(|()| staged.as_file().sync_all())
+                .map_err(|_| "claude-pool-rollback-reopen: marker write failed")?;
+            staged
+                .persist_noclobber(&marker)
+                .map_err(|_| "claude-pool-rollback-reopen: marker occupied")?;
+            File::open(&lanes)
+                .and_then(|file| file.sync_all())
+                .map_err(|_| "claude-pool-rollback-reopen: marker sync failed")?;
+        } else {
+            regular(&marker, uid)?.ok_or("claude-pool-rollback-reopen: marker absent")?;
+        }
+        "reopened".clone_into(&mut record.phase);
+        save_rollback(&host, &record)?;
+    }
+    clear_returning(&source, uid, loop_name, expected)?;
+    Ok(json!({"outcome":"reopened","digest":expected}).to_string())
+}
+
 pub(super) fn rollback_run(options: &Options, bound_path: &Path) -> Result<String> {
     if !bound_path.is_absolute() {
         return Err("claude-pool-rollback-bound: absolute path required".into());
@@ -1671,7 +2097,14 @@ pub(super) fn rollback_run(options: &Options, bound_path: &Path) -> Result<Strin
         .arg(&options.owner)
         .arg(&options.name)
         .arg(bound_path);
-    if options.dry_run {
+    if options.reopen {
+        command.arg("--reopen").arg(
+            options
+                .digest
+                .as_deref()
+                .ok_or("claude-pool-rollback-reopen: digest absent")?,
+        );
+    } else if options.dry_run {
         command.arg("--dry-run");
     } else {
         command.arg("--expect-digest").arg(
@@ -1712,8 +2145,21 @@ pub fn rollback_private_entry(args: &[String]) -> Result<String> {
     match tail {
         [flag] if flag == "--dry-run" => {
             let (digest, record) = rollback_preview(owner, loop_name, bound_path)?;
+            let members: Vec<_> = record
+                .members
+                .iter()
+                .enumerate()
+                .map(|(index, member)| {
+                    json!({
+                        "member": member,
+                        "private_placement": record.placements[index],
+                        "destination": record.destinations[index],
+                    })
+                })
+                .collect();
             Ok(json!({"outcome":"preview","digest":digest,
-                "active":record.bound.restore_active,"destination":record.destination})
+                "active":record.bound.restore_active,"destination":record.destination,
+                "members":members,"privately_enrolled":record.privately_enrolled})
             .to_string())
         }
         [flag, expected]
@@ -1722,6 +2168,13 @@ pub fn rollback_private_entry(args: &[String]) -> Result<String> {
                 && expected.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
         {
             rollback_apply(owner, loop_name, bound_path, expected)
+        }
+        [flag, expected]
+            if flag == "--reopen"
+                && expected.len() == 64
+                && expected.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+        {
+            rollback_reopen(owner, loop_name, bound_path, expected)
         }
         _ => Err("claude-pool-rollback-arguments: preview or digest required".into()),
     }
@@ -1767,16 +2220,43 @@ mod tests {
     }
 
     /// # Panics
+    /// Panics if the reviewed active label can name a resting host file.
+    /// ´test:unit:claude-pool-import-active-row-names-host-active-file´
+    #[test]
+    fn claude_pool_import_active_row_names_host_active_file() {
+        let (root, _host, _private, mut roster) = fixture();
+        let path = root.path().join("inventory.json");
+        roster.members[0].source_name = ".credentials.json.pool-a".to_owned();
+        fs::write(&path, serde_json::to_vec(&roster).expect("inventory JSON"))
+            .expect("inventory file");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("inventory mode");
+        assert!(inventory(&path).is_err());
+    }
+
+    /// # Panics
     /// Panics if metadata changes do not change the preview digest or a duplicate is admitted.
     /// ´test:unit:claude-pool-import-preview-binds-member-and-refuses-copy´
     #[test]
     fn claude_pool_import_preview_binds_member_and_refuses_copy() {
         let (_root, host, private, inventory) = fixture();
         let uid = Uid::effective().as_raw();
-        let (before, _) = preview(&host, &private, &inventory, uid).expect("preview");
+        let (before, _, _) = preview(&host, &private, &inventory, uid).expect("preview");
         fs::write(host.join(".credentials.json"), b"changed-synthetic-member").expect("change");
-        let (after, _) = preview(&host, &private, &inventory, uid).expect("new preview");
+        let (after, _, _) = preview(&host, &private, &inventory, uid).expect("new preview");
         assert_ne!(before, after);
+        fs::write(
+            host.join("lane-pool.json"),
+            b"{\"status\":\"rejected\",\"observed_at\":1}",
+        )
+        .expect("prior reading");
+        fs::set_permissions(
+            host.join("lane-pool.json"),
+            fs::Permissions::from_mode(0o600),
+        )
+        .expect("reading mode");
+        let (with_reading, _, _) =
+            preview(&host, &private, &inventory, uid).expect("reading preview");
+        assert_ne!(after, with_reading);
         fs::write(private.join("lanes/claude/.pool-staging/a"), b"duplicate")
             .expect("copy fixture");
         assert_eq!(

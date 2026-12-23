@@ -188,11 +188,7 @@ fn join_pool_readings(snapshot: &mut serde_json::Value, host: &Path) -> Result<(
             .as_str()
             .ok_or("private member label absent")?
             .to_owned();
-        let reading = lane_lifecycle::pool_member_observation(&path, &label).or_else(|| {
-            (unique_legacy == Some(label.as_str()))
-                .then(|| lane_lifecycle::pool_legacy_observation(&path))
-                .flatten()
-        });
+        let reading = lane_lifecycle::pool_member_observation(&path, &label);
         row["reading"] = reading.unwrap_or_else(|| serde_json::json!({"state":"absent"}));
         if let Some((_, prior)) = associations.iter().find(|(member, _)| member == &label) {
             row["prior_reading_member"] = serde_json::json!(prior);

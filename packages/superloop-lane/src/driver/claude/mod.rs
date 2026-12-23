@@ -216,17 +216,6 @@ impl Backend for ClaudeBackend {
         self.pool_selection.lock().ok()?.clone()
     }
 
-    fn pool_legacy_association(&self, member: &str) -> bool {
-        if !self.private_custody {
-            return false;
-        }
-        let Some(home) = self.home.as_deref() else {
-            return false;
-        };
-        let associations = crate::signin_home::claude_pool_import::prior_reading_associations(home)
-            .unwrap_or_default();
-        associations.len() == 1 && associations[0].0 == member
-    }
     fn isolate_process_group(&self) -> bool {
         self.private_custody
     }
@@ -672,12 +661,17 @@ where
         home::resolve(&arguments).map_err(|error| ClaudeUsageError::Home(error, budget))?;
     crate::signin_home::claude_pool_import::refuse_pending_return(&home)
         .map_err(|error| ClaudeUsageError::Home(error, budget))?;
+    let private_custody =
+        std::env::var_os("LANE_CLAUDE_CUSTODY").as_deref() == Some(std::ffi::OsStr::new("private"));
+    if !private_custody {
+        crate::signin_home::claude_pool_import::refuse_host_after_import(&home)
+            .map_err(|error| ClaudeUsageError::Home(error, budget))?;
+    }
     let backend = ClaudeBackend {
         home: Some(home),
         loop_name,
         private_home,
-        private_custody: std::env::var_os("LANE_CLAUDE_CUSTODY").as_deref()
-            == Some(std::ffi::OsStr::new("private")),
+        private_custody,
         workspace: Mutex::default(),
         charter_digest: Mutex::default(),
         pool_selection: Mutex::default(),

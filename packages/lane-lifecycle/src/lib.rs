@@ -7495,6 +7495,7 @@ mod tests {
 
     /// # Panics
     /// Panics if a later rejection from an overlapping run loses its member slot.
+    /// ´claim:lanelifecycle:late-member-rejection-holds´
     /// ´test:unit:claude-member-later-rejection-holds-until-later-observation´
     #[test]
     fn claude_member_later_rejection_holds_until_later_observation() {
