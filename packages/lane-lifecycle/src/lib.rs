@@ -6900,6 +6900,7 @@ mod tests {
     /// A selected private member's capped reading names a pool refusal in the whole report.
     /// # Panics
     /// Panics only if the synthetic reading or report cannot be written or read.
+    /// ´claim:lifecycle:private-pool-refusal-has-one-report-cause´
     /// ´test:unit:private-pool-refusal-has-one-report-cause´
     #[test]
     fn private_pool_refusal_has_one_report_cause() {
@@ -6912,7 +6913,7 @@ mod tests {
                 Some(OsString::from("/usr/bin/true"))
             }
             fn command(&self, _config: &Config, _run_dir: &Path) -> Result<Command, String> {
-                Err("private pool refusal reached command construction".into())
+                Ok(Command::new("/usr/bin/true"))
             }
             fn pool_selection_required(&self) -> bool {
                 true
