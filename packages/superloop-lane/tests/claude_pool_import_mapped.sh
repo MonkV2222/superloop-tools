@@ -54,4 +54,45 @@ for stage in journal chown rename place init digest; do
   fi
   printf 'IMPORT-RESTART stage=%s result=pass\n' "$stage"
 done
+root="$work/claude-pool-import-$$-raced"
+owner="$root/owner"
+host="$owner/.config/loops/alpha/claude"
+private="$owner/.var/loops/alpha/private"
+source="$private/lanes/claude"
+mkdir -p "$host" "$source/.pool-staging" "$source/.pool-retired"
+chmod 711 "$owner" "$owner/.var" "$owner/.var/loops" "$owner/.var/loops/alpha"
+chmod 700 "$host" "$private" "$private/lanes" "$source" "$source/.pool-staging" "$source/.pool-retired"
+printf 'original\n' > "$host/.credentials.json"
+printf 'replacement\n' > "$host/other"
+chmod 600 "$host/.credentials.json" "$host/other"
+original=$(stat -c '%d:%i' "$host/.credentials.json")
+replacement=$(stat -c '%d:%i' "$host/other")
+: > "$source/.refresh.lock"
+: > "$source/.pool-intent.lock"
+chmod 600 "$source/.refresh.lock" "$source/.pool-intent.lock"
+chown -R "$mapped_uid:$mapped_uid" "$private"
+printf '{"schema":1,"active":"a","members":[{"member":"a","source_name":".credentials.json","former_host_path":"%s","prior_reading_member":null}]}' "$host/.credentials.json" > "$owner/inventory.json"
+chmod 600 "$owner/inventory.json"
+digest=$($bin _pool-import-private "$owner" alpha "$owner/inventory.json" --dry-run | jq -r .digest)
+SUPERLOOP_POOL_IMPORT_TEST_PAUSE="$root/ready" "$bin" _pool-import-private "$owner" alpha "$owner/inventory.json" --expect-digest "$digest" > "$root/raced.out" 2>&1 &
+pid=$!
+attempt=0
+while test ! -f "$root/ready"; do
+  attempt=$((attempt + 1))
+  if test "$attempt" -ge 500; then kill "$pid"; printf 'pause unavailable\n'; exit 1; fi
+  sleep 0.01
+done
+mv -T "$host/.credentials.json" "$host/original"
+mv -T "$host/other" "$host/.credentials.json"
+: > "$root/ready.go"
+if wait "$pid"; then printf 'raced name accepted\n'; exit 1; fi
+grep -q 'claude-pool-import-raced' "$root/raced.out"
+test "$(stat -c '%d:%i:%u' "$host/.credentials.json")" = "$replacement:0"
+test "$(stat -c '%d:%i:%u' "$host/original")" = "$original:0"
+test ! -e "$source/.pool-staging/a"
+mv -T "$host/.credentials.json" "$host/other"
+mv -T "$host/original" "$host/.credentials.json"
+test "$(stat -c '%d:%i' "$host/.credentials.json")" = "$original"
+test "$(stat -c '%d:%i' "$host/other")" = "$replacement"
+printf 'IMPORT-RACE result=pass\n'
 printf 'RUN-REPORT exit=0\n'

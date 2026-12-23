@@ -381,6 +381,23 @@ fn observed(path: &Path, owner: u32, loop_uid: u32) -> Result<Option<(Stamp, u32
 
 fn stop_after(stage: &str) -> Result<()> {
     #[cfg(debug_assertions)]
+    if stage == "pre-rename"
+        && let Some(path) = std::env::var_os("SUPERLOOP_POOL_IMPORT_TEST_PAUSE")
+    {
+        let ready = PathBuf::from(path);
+        let go = ready.with_extension("go");
+        fs::write(&ready, b"ready").map_err(|_| "claude-pool-import-test-pause: ready")?;
+        for _ in 0..500 {
+            if go.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if !go.exists() {
+            return Err("claude-pool-import-test-pause: timed out".into());
+        }
+    }
+    #[cfg(debug_assertions)]
     if std::env::var("SUPERLOOP_POOL_IMPORT_STOP_AFTER").as_deref() == Ok(stage) {
         return Err(format!("claude-pool-import-test-stop: {stage}"));
     }
@@ -539,7 +556,7 @@ fn apply(
         let staged = source.join(".pool-staging").join(&row.member);
         let resting = source.join(format!(".credentials.json.pool-{}", row.member));
         let from = observed(&origin, 0, uid)?;
-        let middle = observed(&staged, uid, uid)?;
+        let middle = observed(&staged, 0, uid)?;
         let to = observed(&resting, uid, uid)?;
         let selected = if row.member == journal.inventory.active {
             observed(&source.join(".credentials.json"), uid, uid)?
@@ -592,9 +609,7 @@ fn apply(
             {
                 return Err("claude-pool-import-recovery: source changed".into());
             }
-            fchown(&fd, Some(Uid::from_raw(uid)), Some(Gid::from_raw(gid)))
-                .map_err(|_| "claude-pool-import-custody: mapped ownership unsupported")?;
-            stop_after("chown")?;
+            stop_after("pre-rename")?;
             renameat2(
                 &host_fd,
                 row.source_name.as_str(),
@@ -624,6 +639,44 @@ fn apply(
             )
             .sync_all()
             .map_err(|_| "claude-pool-import-sync: staging directory")?;
+        }
+        if from.is_some() || middle.is_some() {
+            let held = openat2(
+                &stage_fd,
+                row.member.as_str(),
+                OpenHow::new()
+                    .flags(OFlag::O_RDONLY | OFlag::O_CLOEXEC)
+                    .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS),
+            )
+            .map_err(|_| "claude-pool-import-raced: staged member unavailable")?;
+            let stat =
+                fstat(&held).map_err(|_| "claude-pool-import-raced: staged member changed")?;
+            if stat.st_dev != wanted.device
+                || stat.st_ino != wanted.inode
+                || stat.st_size < 0
+                || stat.st_size.cast_unsigned() != wanted.size
+                || stat.st_mtime != wanted.modified_seconds
+                || stat.st_mtime_nsec != wanted.modified_nanoseconds
+                || stat.st_mode & 0o7777 != 0o600
+                || stat.st_nlink != 1
+            {
+                renameat2(
+                    &stage_fd,
+                    row.member.as_str(),
+                    &host_fd,
+                    row.source_name.as_str(),
+                    RenameFlags::RENAME_NOREPLACE,
+                )
+                .map_err(
+                    |_| "claude-pool-import-raced: source slot occupied; restore staged member",
+                )?;
+                return Err("claude-pool-import-raced: host name changed before move".into());
+            }
+            if stat.st_uid == 0 {
+                fchown(&held, Some(Uid::from_raw(uid)), Some(Gid::from_raw(gid)))
+                    .map_err(|_| "claude-pool-import-custody: mapped ownership unsupported")?;
+                stop_after("chown")?;
+            }
         }
     }
     drop(intent_lock);
@@ -695,6 +748,30 @@ pub(super) fn run(options: &Options, inventory_path: &Path) -> Result<String> {
     if !inventory_path.is_absolute() {
         return Err("claude-pool-import-inventory: absolute path required".into());
     }
+    let roster = inventory(inventory_path)?;
+    let mut homes = roster
+        .members
+        .iter()
+        .filter_map(|row| row.former_host_path.parent())
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    homes.push(
+        options
+            .owner
+            .join(".config/loops")
+            .join(&options.name)
+            .join("claude")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    homes.sort();
+    homes.dedup();
+    #[cfg(debug_assertions)]
+    let proc_root = std::env::var_os("SUPERLOOP_CLAUDE_MOVE_TEST_PROC")
+        .map_or_else(|| PathBuf::from("/proc"), PathBuf::from);
+    #[cfg(not(debug_assertions))]
+    let proc_root = PathBuf::from("/proc");
+    super::claude_scan::scan(&proc_root, &homes)?;
     let executable =
         std::env::current_exe().map_err(|_| "claude-pool-import-program: unavailable")?;
     let mut command = Command::new("/usr/bin/podman");
@@ -1167,6 +1244,7 @@ fn rollback_apply(
             .map_err(|_| "claude-pool-rollback-destination: sync failed")?;
     }
     let target = super::claude_fs::Directory::open(owner, &record.destination, false)?;
+    let stage_fd = pinned_dir(&source_fd, Path::new(".pool-staging"))?;
     let target_meta =
         metadata(&record.destination)?.ok_or("claude-pool-rollback-destination: absent")?;
     if !target_meta.is_dir() || target_meta.uid() != 0 || target_meta.mode() & 0o7777 != 0o700 {
@@ -1190,10 +1268,13 @@ fn rollback_apply(
         let retired = source.join(".pool-retired").join(&row.member);
         let from_live = observed(&live, 0, uid)?;
         let from_retired = observed(&retired, 0, uid)?;
+        let staged = source.join(".pool-staging").join(&row.member);
+        let from_stage = observed(&staged, 0, uid)?;
         let returned = observed(&row.former_host_path, 0, uid)?;
         if [
             from_live.is_some(),
             from_retired.is_some(),
+            from_stage.is_some(),
             returned.is_some(),
         ]
         .into_iter()
@@ -1205,6 +1286,7 @@ fn rollback_apply(
         }
         let actual = from_live
             .or(from_retired)
+            .or(from_stage)
             .or(returned)
             .ok_or("claude-pool-rollback-copy-or-missing: member absent")?
             .0;
@@ -1212,22 +1294,37 @@ fn rollback_apply(
             return Err("claude-pool-rollback-recovery: member identity changed".into());
         }
         if returned.is_none() {
-            let origin = if from_live.is_some() { &live } else { &retired };
-            let origin_parent = origin
-                .parent()
-                .ok_or("claude-pool-rollback-layout: source parent absent")?;
-            let origin_name = origin
-                .file_name()
-                .ok_or("claude-pool-rollback-layout: source name absent")?;
             let retired_fd = pinned_dir(&source_fd, Path::new(".pool-retired"))?;
             let origin_fd = if from_live.is_some() {
                 &source_fd
             } else {
                 &retired_fd
             };
+            let origin = if from_live.is_some() { &live } else { &retired };
+            let origin_name = origin
+                .file_name()
+                .ok_or("claude-pool-rollback-layout: source name absent")?;
+            if from_stage.is_none() {
+                stop_after("rollback-pre-rename")?;
+                renameat2(
+                    origin_fd,
+                    Path::new(origin_name),
+                    &stage_fd,
+                    row.member.as_str(),
+                    RenameFlags::RENAME_NOREPLACE,
+                )
+                .map_err(|error| match error {
+                    Errno::EXDEV => {
+                        "claude-pool-rollback-cross-device: staging rename unsupported".to_owned()
+                    }
+                    Errno::EEXIST => "claude-pool-rollback-collision: staging occupied".to_owned(),
+                    _ => "claude-pool-rollback-recovery: staging rename failed".to_owned(),
+                })?;
+                stop_after("rollback-stage")?;
+            }
             let held = openat2(
-                origin_fd,
-                Path::new(origin_name),
+                &stage_fd,
+                row.member.as_str(),
                 OpenHow::new()
                     .flags(OFlag::O_RDONLY | OFlag::O_CLOEXEC)
                     .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS),
@@ -1237,18 +1334,34 @@ fn rollback_apply(
                 fstat(&held).map_err(|_| "claude-pool-rollback-custody: cannot stat member")?;
             if stat.st_dev != wanted.device
                 || stat.st_ino != wanted.inode
+                || stat.st_size < 0
+                || stat.st_size.cast_unsigned() != wanted.size
+                || stat.st_mtime != wanted.modified_seconds
+                || stat.st_mtime_nsec != wanted.modified_nanoseconds
                 || stat.st_nlink != 1
                 || stat.st_mode & 0o7777 != 0o600
                 || stat.st_mode & libc::S_IFMT != libc::S_IFREG
             {
-                return Err("claude-pool-rollback-custody: member changed".into());
+                if from_stage.is_none() {
+                    renameat2(
+                        &stage_fd,
+                        row.member.as_str(),
+                        origin_fd,
+                        Path::new(origin_name),
+                        RenameFlags::RENAME_NOREPLACE,
+                    )
+                    .map_err(|_| "claude-pool-rollback-raced: original slot occupied; restore staged member")?;
+                }
+                return Err("claude-pool-rollback-raced: member changed before move".into());
             }
-            fchown(&held, Some(Uid::from_raw(0)), Some(Gid::from_raw(0)))
-                .map_err(|_| "claude-pool-rollback-custody: mapped ownership unsupported")?;
-            stop_after("rollback-chown")?;
+            if stat.st_uid == uid {
+                fchown(&held, Some(Uid::from_raw(0)), Some(Gid::from_raw(0)))
+                    .map_err(|_| "claude-pool-rollback-custody: mapped ownership unsupported")?;
+                stop_after("rollback-chown")?;
+            }
             renameat2(
-                origin_fd,
-                Path::new(origin_name),
+                &stage_fd,
+                row.member.as_str(),
                 &*target.file,
                 row.source_name.as_str(),
                 RenameFlags::RENAME_NOREPLACE,
@@ -1258,7 +1371,7 @@ fn rollback_apply(
                 Errno::EEXIST => "claude-pool-rollback-collision: former slot occupied".to_owned(),
                 _ => "claude-pool-rollback-recovery: rename failed".to_owned(),
             })?;
-            File::open(origin_parent)
+            File::open(source.join(".pool-staging"))
                 .and_then(|file| file.sync_all())
                 .map_err(|_| "claude-pool-rollback-sync: private source failed")?;
             File::open(&record.destination)

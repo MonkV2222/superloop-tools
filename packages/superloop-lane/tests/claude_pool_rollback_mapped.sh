@@ -4,7 +4,7 @@ set -eu
 bin="${SUPERLOOP_TEST_BINARY:?bind the built superloop-lane binary}"
 work="${TMPDIR:?use a private test directory}"
 mapped_uid="${SUPERLOOP_TEST_POOL_UID:?bind the mapped loop uid}"
-for stage in rollback-journal rollback-gate rollback-directory rollback-chown rollback-rename rollback-marker private-active; do
+for stage in rollback-journal rollback-gate rollback-directory rollback-stage rollback-chown rollback-rename rollback-marker private-active; do
   root="$work/claude-pool-rollback-$$-$stage"
   owner="$root/owner"
   host="$owner/.config/loops/alpha/claude"
