@@ -524,7 +524,7 @@ fn read_ref(
                     .take(129)
                     .read_to_string(&mut value)
                     .map_err(|error| refused("checkpoint-ref", &ref_path, error))?;
-                Ok(value)
+                Ok::<String, LaneError>(value)
             })
             .transpose()?
     } else {

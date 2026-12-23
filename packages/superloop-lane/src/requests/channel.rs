@@ -102,7 +102,7 @@ fn common_id(loop_name: &str, source: &str) -> String {
 }
 
 pub(super) fn source(row: &Request) -> Result<RequestRecord, LaneError> {
-    RequestRecord::decode(row.body["record"].clone())
+    Ok(RequestRecord::decode(row.body["record"].clone())?)
 }
 
 fn check_source(record: &RequestRecord, saved: &RequestRecord) -> Result<(), LaneError> {
@@ -184,7 +184,7 @@ pub(super) fn project(
             value["effect"]["ending"]["final_write"] = final_write;
         }
     }
-    RequestRecord::decode(value)
+    Ok(RequestRecord::decode(value)?)
 }
 
 fn imported(record: &RequestRecord, loop_name: &str) -> Result<Request, LaneError> {
@@ -607,7 +607,7 @@ impl Store {
     pub(super) fn collection_legacy_review(&self, id: &str) -> Result<RequestRecord, LaneError> {
         let result =
             self.collection_command("review", None, Some(&self.collection_id(id)), false)?;
-        RequestRecord::decode(result["body"]["record"].clone())
+        Ok(RequestRecord::decode(result["body"]["record"].clone())?)
     }
 
     pub(super) fn collection_legacy_adjudicate(
@@ -619,7 +619,7 @@ impl Store {
     ) -> Result<RequestRecord, LaneError> {
         let document = json!({"schema":1,"id":self.collection_id(id),"review_id":review,"decision":{"answer":{"outcome":outcome},"reason":reason}});
         let result = self.collection_command("adjudicate", Some(&document), None, false)?;
-        RequestRecord::decode(result["body"]["record"].clone())
+        Ok(RequestRecord::decode(result["body"]["record"].clone())?)
     }
 
     fn bound_client(&self) -> Result<Option<Client>, LaneError> {

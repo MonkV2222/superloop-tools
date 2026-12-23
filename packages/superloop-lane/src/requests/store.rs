@@ -2752,7 +2752,7 @@ impl Store {
         if let Some(record) = self.channel_record_effect(id, &effect)? {
             return Ok(record);
         }
-        self.change_one_locked(id, false, |request| request.record_effect(effect))
+        self.change_one_locked(id, false, |request| Ok(request.record_effect(effect)?))
             .map(|(request, _)| request)
     }
 
@@ -2794,7 +2794,7 @@ impl Store {
                 fallback
             });
             if view.channel_record_effect(id, &effect)?.is_none() {
-                view.change_one_locked(id, false, |row| row.record_effect(effect))?;
+                view.change_one_locked(id, false, |row| Ok(row.record_effect(effect)?))?;
             }
         }
         let (record, _) = view.change_one_locked(id, false, |row| {
@@ -2839,7 +2839,7 @@ impl Store {
                             changed.map_or_else(
                                 || {
                                     view.change_one_locked(record.id(), false, |row| {
-                                        row.record_effect(effect)
+                                        Ok(row.record_effect(effect)?)
                                     })
                                     .map(|(row, _)| row)
                                 },
@@ -3118,7 +3118,7 @@ impl Store {
     }
 
     fn publish_waiting_locked(&self, id: &str) -> Result<RequestRecord, LaneError> {
-        self.publish_locked(id, RequestRecord::publish_waiting)
+        self.publish_locked(id, |row| Ok(row.publish_waiting()?))
     }
 
     fn publish_locked(
@@ -3154,12 +3154,9 @@ impl Store {
                 "fixture observed write failure",
             ));
         }
-        self.change_one(
-            "publish_observed",
-            id,
-            false,
-            RequestRecord::publish_observed,
-        )
+        self.change_one("publish_observed", id, false, |row| {
+            Ok(row.publish_observed()?)
+        })
         .map(|(request, _)| request)
     }
 
@@ -3487,7 +3484,9 @@ impl Store {
                 Some("mark") if object.len() == 3 && object.contains_key("reason") => {
                     request
                         .mark(decision["reason"].as_str().unwrap_or_default())
-                        .map_err(|error| problem("requests-batch-refusal", error.line()))?;
+                        .map_err(|error| {
+                            problem("requests-batch-refusal", LaneError::from(error).line())
+                        })?;
                 }
                 Some("adjudicate")
                     if object.len() == 4
@@ -3501,7 +3500,9 @@ impl Store {
                             adjudicator,
                             at,
                         )
-                        .map_err(|error| problem("requests-batch-refusal", error.line()))?;
+                        .map_err(|error| {
+                            problem("requests-batch-refusal", LaneError::from(error).line())
+                        })?;
                 }
                 _ => return Err(problem("requests-batch-refusal", "decision shape differs")),
             }
@@ -3538,7 +3539,7 @@ impl Store {
                 now_nanos(),
                 STAGE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
             );
-            request.review(&review_id, at)
+            Ok(request.review(&review_id, at)?)
         })
         .map(|(request, _)| request)
     }
@@ -3584,7 +3585,7 @@ impl Store {
                 .map(|record| (record, Vec::new()));
         }
         self.change_one_locked(id, true, |request| {
-            request.adjudicate(review_id, treatment, reason, adjudicator, at)
+            Ok(request.adjudicate(review_id, treatment, reason, adjudicator, at)?)
         })
     }
 
@@ -3825,9 +3826,9 @@ impl Store {
                     record.value()["mode"].as_str().unwrap_or_default(),
                     &record.value()["would_do"]["decision"],
                 ) {
-                    RequestRecord::publish_observed
+                    |row: &mut RequestRecord| Ok(row.publish_observed()?)
                 } else {
-                    RequestRecord::publish_waiting
+                    |row: &mut RequestRecord| Ok(row.publish_waiting()?)
                 };
                 if let Err(error) = view.publish_locked(record.id(), publish) {
                     crate::door::post_reply_event(record.id(), "recovery-publication", error.kind);

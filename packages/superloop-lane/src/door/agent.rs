@@ -5,6 +5,7 @@ use execute_command::rubric::DoorInput;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+pub(crate) use execute_command::door_record::valid_runner_fields;
 use serde_json::{Value, json};
 
 /// Time reserved for termination, reaping and private-directory removal.
@@ -62,42 +63,6 @@ impl RunnerExit {
 }
 
 /// Validate runner diagnostics, including the first stderr line; absence means unrecorded.
-pub(crate) fn valid_runner_fields(value: &Value) -> bool {
-    let exit = &value["agent_runner_exit"];
-    let valid_exit = exit.is_null()
-        || exit.as_object().is_some_and(|object| {
-            object.len() == 1
-                && (object
-                    .get("code")
-                    .and_then(Value::as_u64)
-                    .is_some_and(|n| n <= 255)
-                    || object
-                        .get("signal")
-                        .and_then(Value::as_u64)
-                        .is_some_and(|n| (1..=64).contains(&n)))
-        });
-    valid_exit
-        && if value["agent_status"].is_string() {
-            value.get("agent_runner_first_line").is_none_or(|line| {
-                line.as_str().is_some_and(|line| {
-                    line.len() <= STDERR_FIRST_LINE_BYTES
-                        && !line.contains(['\n', '\r'])
-                        && (value["agent_status"] != "verdict" || line.is_empty())
-                })
-            })
-        } else {
-            value.get("agent_runner_first_line").is_none()
-        }
-        && value.get("agent_runner_stderr_tail").is_none_or(|tail| {
-            matches!(
-                value["agent_status"].as_str(),
-                Some("failure" | "timeout" | "invalid-output")
-            ) && tail
-                .as_str()
-                .is_some_and(|text| text.len() <= STDERR_TAIL_BYTES)
-        })
-        && (value["agent_status"] != "verdict" || exit.is_null() || exit == &json!({"code":0}))
-}
 
 #[derive(Default)]
 struct StderrTail {

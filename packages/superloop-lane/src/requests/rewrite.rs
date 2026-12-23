@@ -85,7 +85,7 @@ pub(super) fn convert_record(before: &Value) -> Result<RequestRecord, LaneError>
     if row["effect"]["ending"].get("wall_clock").is_none() {
         row["effect"]["ending"]["wall_clock"] = json!("unobserved");
     }
-    RequestRecord::decode(row)
+    Ok(RequestRecord::decode(row)?)
 }
 
 fn convert(before: &Value, custody: &str) -> Result<Value, LaneError> {

@@ -14,6 +14,7 @@ pkg_execute_command_rust = files(
   'src/triage.rs',
   'src/escalation.rs',
   'src/record.rs',
+  'src/door_record.rs',
   'src/learning.rs',
   'src/process.rs',
   'tests/shapes.rs',

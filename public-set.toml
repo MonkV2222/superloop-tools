@@ -310,6 +310,9 @@ pattern = "packages/execute-command/src/checks/hygiene.rs"
 pattern = "packages/execute-command/src/checks/hygiene_parity.rs"
 
 [[include.rows]]
+pattern = "packages/execute-command/src/door_record.rs"
+
+[[include.rows]]
 pattern = "packages/execute-command/src/escalation.rs"
 
 [[include.rows]]

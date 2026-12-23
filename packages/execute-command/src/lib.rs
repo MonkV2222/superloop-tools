@@ -6,6 +6,7 @@
 extern crate self as execute_command;
 
 pub mod checks;
+pub mod door_record;
 pub mod escalation;
 pub mod learning;
 pub mod policy;
