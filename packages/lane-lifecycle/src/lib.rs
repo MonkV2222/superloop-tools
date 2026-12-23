@@ -5631,6 +5631,9 @@ fn merge_pool_observation(
     }
     let mut reading: serde_json::Value = serde_json::from_slice(bytes)?;
     let prior = &document["members"][member];
+    // A sequence assigned under lane-pool.lock would order equal-time observations
+    // exactly. Keep the existing timestamp and dispatch tie-breaker here because
+    // adding a sequence changes the persisted reading schema and its old readers.
     let prior_time = prior["observed_at"].as_u64();
     let observed_time = reading["observed_at"].as_u64();
     let prior_order = prior["dispatch_started_unix_ms"].as_u64();

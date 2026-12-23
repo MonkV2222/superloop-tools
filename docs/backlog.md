@@ -5060,6 +5060,14 @@ Subagent attachment looks the spawning call up by identifier, first occurrence w
 
 **OPEN.** (2026-12-23, review O1) The single first-move claim proves which loop took the exception but does not record every later import, return or reopening. A host-wide owner ledger of these events would give operations one ordered cutover history. Add it with a custody and migration design after the first-loop route has been exercised; the claim remains the enforcement source in this release.
 
+**Problem (Reset a completed Claude pool return)** · `prob:superlooplane:claude-return-reset`
+
+**OPEN.** A completed return leaves the import journal and private selection, intent and initialization records. A second move therefore refuses a new digest. Design a reviewed reset that archives the settled records under their existing custody and locks, proves that every imported member is back on the host and that no return is pending, then permits another import. Record the reset in the host-wide cutover ledger when that ledger exists.
+
+**Problem (Private run readings during host return)** · `prob:superlooplane:claude-return-reading-race`
+
+**OPEN.** A private run already live when return begins can finish after the host readings are restored and publish a schema-two reading into the returned host home. Credential custody is unaffected, but the legacy reader then sees the flat reading as unavailable. Define the host run-evidence owner and a checked live-run refusal or writer suppression under its lock; the source-only process scan cannot prove that a private run is absent.
+
 **Problem (Unify provider move journals and settle routine)** · `prob:superlooplane:unify-claude-pool-journals`
 
 **OPEN.** (2026-12-23, review O2 and O3) Placement, initialization and switching still have separate journals and recovery code. A single provider move journal and shared settle routine would centralize stamp checks and normal versus interrupted revision handling. The current review repairs reuse the placement reader and separate normal completion from recovery at the call site; replacing all records during this corrective slice would widen the tested custody surface. Unify them before the records gain deployed users, with restart tests for every phase.

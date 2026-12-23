@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+- Known limit: after a completed first-loop pool return, a second import is unsupported. The settled host import journal and private pool records require a reviewed reset before another move.
+
 ## [0.30.0] - 2026-12-22
 
 ### Added
