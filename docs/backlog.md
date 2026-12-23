@@ -5033,3 +5033,25 @@ the desktop package's read-only fixture compares a snapshot that includes file m
 **OPEN.** Carried from ``entry:desktop:chat-export-rust-program``, whose tenth reader round over tools main 26cdd91 left these non-blocking findings; none is landed.
 
 Subagent attachment looks the spawning call up by identifier, first occurrence winning (``packages/superloop-chat-export/src/agents.rs``, lines 150 to 180 at tools main 3c0f1a13), so two malformed calls sharing one identifier can take the same thread link; a library call below the command line's floor can cut a leading multibyte character to nothing without its count; and the conservation check does not prove nearest-first pairing for repeated identifiers.
+
+### Claude pool follow-ups · `sec:toolsbacklog:claude-pool-follow-ups`
+
+**Problem (Pending placement should defer selection)** · `prob:superlooplane:pending-placement-defers-selection`
+
+**OPEN.** (2026-12-23, review F4) A pending place or retire still refuses an authority read even when the active source is untouched. After the boxed gate opens, defer the queued selection and report the member and the matching place or retire remedy, while preserving the active source check.
+
+**Problem (Exercise snapshot needs the pool selection check)** · `prob:superlooplane:exercise-snapshot-checks-pool-selection`
+
+**OPEN.** (2026-12-23, review F7) The exercise snapshot can read the active source without joining the pool settlement check. The Claude boxed gate currently makes that path unreachable; before opening it, route the snapshot through the same selected-authority check.
+
+**Problem (Expired lease release needs independent liveness)** · `prob:superlooplane:expired-lease-checks-liveness`
+
+**OPEN.** (2026-12-23, review F8) Expiry alone releases a provider lease. Before the boxed gate opens, check the holder independently so a live long call cannot be displaced merely because its deadline passed.
+
+**Problem (Import completion should tolerate later renewal)** · `prob:superlooplane:import-completion-records-initialization`
+
+**OPEN.** (2026-12-23, review F9) The import final check compares the active member with its original stamp. Once refresh is admitted, renewal between initialization and the host journal completion could wedge a rerun. Record the private initialization completion in the import journal before activating custody, then use that phase rather than the old stamp to finish.
+
+**Problem (Unify provider move journals and settle routine)** · `prob:superlooplane:unify-claude-pool-journals`
+
+**OPEN.** (2026-12-23, review O2 and O3) Placement, initialization and switching still have separate journals and recovery code. A single provider move journal and shared settle routine would centralize stamp checks and normal versus interrupted revision handling. The current review repairs reuse the placement reader and separate normal completion from recovery at the call site; replacing all records during this corrective slice would widen the tested custody surface. Unify them before the records gain deployed users, with restart tests for every phase.
