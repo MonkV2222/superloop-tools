@@ -6,12 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-23
+
 ### Fixed
 
 - A failed client process without a terminal turn event reports its observed status only after known causes (attempt wall, rate limit, capacity, driver signal and parent loss); stderr evidence is named when published.
 
 ### Compatibility
 
+- Install the matching lane and entry binaries together before using Claude pool commands. A reviewed one-time import moves each member's renewable source into loop-private custody; selection and member usage readings then govern dispatch. A completed first-loop return moves that pool back to its registered host home. A second import requires a reviewed reset.
 - A signal ending without a turn result now uses `cause=client-ended-without-turn-result client_status=signal-N` instead of `cause=child-signal-N`.
 - The pre-custody GnuPG bridge refuses signing when its registered directory is absent, naming that directory and the default home; create the registered directory at mode 0700 and establish a fresh key there (`[ORCHESTRATION-alg:signing:establish-a-loop-signing-key]`), or carry only its signing subkey with owner authorization (`[ORCHESTRATION-alg:signing:migrate-loops-under-one-identity]`), setting aside the default directory only after a signature verifies.
 
@@ -1680,7 +1683,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `superloop-claude-hook` and `permission-triage-hook` for handling harness events and command permissions.
 - GPL-3.0-or-later code and CC0-1.0 documents, with no backwards compatibility before 1.0.
 
-[Unreleased]: https://github.com/coraxloop/superloop-tools/compare/v0.30.1...HEAD
+[Unreleased]: https://github.com/coraxloop/superloop-tools/compare/v0.31.0...HEAD
+[0.31.0]: https://github.com/coraxloop/superloop-tools/compare/v0.30.1...v0.31.0
 [0.30.1]: https://github.com/coraxloop/superloop-tools/compare/v0.30.0...v0.30.1
 [0.30.0]: https://github.com/coraxloop/superloop-tools/compare/v0.29.0...v0.30.0
 [0.29.0]: https://github.com/coraxloop/superloop-tools/compare/v0.28.0...v0.29.0
