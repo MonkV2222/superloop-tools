@@ -5050,19 +5050,19 @@ Subagent attachment looks the spawning call up by identifier, first occurrence w
 
 **Problem (Pending placement should defer selection)** · `prob:superlooplane:pending-placement-defers-selection`
 
-**OPEN.** (2026-12-23, review F4) A pending place or retire still refuses an authority read even when the active source is untouched. After the boxed gate opens, defer the queued selection and report the member and the matching place or retire remedy, while preserving the active source check.
+**OPEN.** (2026-12-23, pool authority reading) A pending place or retire still refuses an authority read even when the active source is untouched. After the boxed gate opens, defer the queued selection and report the member and the matching place or retire remedy, while preserving the active source check.
 
 **Problem (Exercise snapshot needs the pool selection check)** · `prob:superlooplane:exercise-snapshot-checks-pool-selection`
 
-**OPEN.** (2026-12-23, review F7) The exercise snapshot can read the active source without joining the pool settlement check. The Claude boxed gate currently makes that path unreachable; before opening it, route the snapshot through the same selected-authority check.
+**OPEN.** (2026-12-23, pool authority reading) The exercise snapshot can read the active source without joining the pool settlement check. The Claude boxed gate currently makes that path unreachable; before opening it, route the snapshot through the same selected-authority check.
 
 **Problem (Expired lease release needs independent liveness)** · `prob:superlooplane:expired-lease-checks-liveness`
 
-**OPEN.** (2026-12-23, review F8) Expiry alone releases a provider lease. Before the boxed gate opens, check the holder independently so a live long call cannot be displaced merely because its deadline passed.
+**OPEN.** (2026-12-23, provider lease reading) Expiry alone releases a provider lease. Before the boxed gate opens, check the holder independently so a live long call cannot be displaced merely because its deadline passed.
 
 **Problem (Import and return completion should tolerate later renewal)** · `prob:superlooplane:import-completion-records-initialization`
 
-**OPEN.** (2026-12-23, reviews F9 and R14) The import final check compares the active member with its original stamp, and a pending return compares every still-private member with its preview stamp. Once private refresh is admitted, renewal between initialization and import completion, or between a stopped return and its rerun, can wedge recovery. Record private initialization completion before activating custody; on return, accept a renewed active object only after rechecking its slot, owner and single-link custody under the source exclusions. Both changes wait for the refresh-admission round because the boxed gate is closed today.
+**OPEN.** (2026-12-23, pool move reading) The import final check compares the active member with its original stamp, and a pending return compares every still-private member with its preview stamp. Once private refresh is admitted, renewal between initialization and import completion, or between a stopped return and its rerun, can wedge recovery. Record private initialization completion before activating custody; on return, accept a renewed active object only after rechecking its slot, owner and single-link custody under the source exclusions. Both changes wait for the refresh-admission round because the boxed gate is closed today.
 
 **Problem (End the first-loop host return with private rollback)** · `prob:superlooplane:end-first-loop-host-return`
 
@@ -5070,7 +5070,7 @@ Subagent attachment looks the spawning call up by identifier, first occurrence w
 
 **Problem (Host-wide Claude cutover ledger)** · `prob:superlooplane:claude-cutover-ledger`
 
-**OPEN.** (2026-12-23, review O1) The single first-move claim proves which loop took the exception but does not record every later import, return or reopening. A host-wide owner ledger of these events would give operations one ordered cutover history. Add it with a custody and migration design after the first-loop route has been exercised; the claim remains the enforcement source in this release.
+**OPEN.** (2026-12-23, pool move reading) The single first-move claim proves which loop took the exception but does not record every later import, return or reopening. A host-wide owner ledger of these events would give operations one ordered cutover history. Add it with a custody and migration design after the first-loop route has been exercised; the claim remains the enforcement source in this release.
 
 **Problem (Reset a completed Claude pool return)** · `prob:superlooplane:claude-return-reset`
 
@@ -5082,16 +5082,16 @@ Subagent attachment looks the spawning call up by identifier, first occurrence w
 
 **Problem (Unify provider move journals and settle routine)** · `prob:superlooplane:unify-claude-pool-journals`
 
-**OPEN.** (2026-12-23, review O2 and O3) Placement, initialization and switching still have separate journals and recovery code. A single provider move journal and shared settle routine would centralize stamp checks and normal versus interrupted revision handling. The current review repairs reuse the placement reader and separate normal completion from recovery at the call site; replacing all records during this corrective slice would widen the tested custody surface. Unify them before the records gain deployed users, with restart tests for every phase.
+**OPEN.** (2026-12-23, pool move reading) Placement, initialization and switching still have separate journals and recovery code. A single provider move journal and shared settle routine would centralize stamp checks and normal versus interrupted revision handling. The current implementation reuses the placement reader and separates normal completion from recovery at the call site; replacing all records together would widen the tested custody surface. Unify them before the records gain deployed users, with restart tests for every phase.
 
 **Problem (Share the host import and return member walk)** · `prob:superlooplane:share-claude-host-member-walk`
 
-**OPEN.** (2026-12-23, review O3) Import and return both inspect source, staging and destination by stamp. Import hands placement and initialization to the loop entry, while return changes ownership and lands each member in the registered host home inside the mapped namespace. A shared walk should make those different authority steps explicit, with restart tests for both directions; extracting only the path loop now would hide the custody difference without reducing risk.
+**OPEN.** (2026-12-23, pool move reading) Import and return both inspect source, staging and destination by stamp. Import hands placement and initialization to the loop entry, while return changes ownership and lands each member in the registered host home inside the mapped namespace. A shared walk should make those different authority steps explicit, with restart tests for both directions; extracting only the path loop now would hide the custody difference without reducing risk.
 
 **Problem (Reopen an unmoved returning Claude pool)** · `prob:superlooplane:reopen-clears-unmoved-return-without-journal`
 
-**OPEN.** (2026-12-23, merged-lane reading) A stop after writing the returning record but before the host journal leaves a return that `--reopen` cannot clear. A rerun recovers only by completing the return. When no member has moved and no host journal exists, let `--reopen` clear the returning record under the same custody checks; a moved member or a present journal must still take the return recovery path. Pin the stopped boundary and both reopen outcomes.
+**OPEN.** (2026-12-23, return path reading) A stop after writing the returning record but before the host journal leaves a return that `--reopen` cannot clear. A rerun recovers only by completing the return. When no member has moved and no host journal exists, let `--reopen` clear the returning record under the same custody checks; a moved member or a present journal must still take the return recovery path. Pin the stopped boundary and both reopen outcomes.
 
 **Problem (Retired Claude member leaves a host reading)** · `prob:superlooplane:retired-member-host-reading-remains`
 
-**OPEN.** (2026-12-23, merged-lane reading) After return, retiring a member leaves that member's old usage reading in the host home. Remove the retired member's reading under the pool-reading lock as part of the settled retire, while preserving every remaining member's reading and the return journal evidence. Test the returned-host case and a restart at the retirement boundary.
+**OPEN.** (2026-12-23, return path reading) After return, retiring a member leaves that member's old usage reading in the host home. Remove the retired member's reading under the pool-reading lock as part of the settled retire, while preserving every remaining member's reading and the return journal evidence. Test the returned-host case and a restart at the retirement boundary.
