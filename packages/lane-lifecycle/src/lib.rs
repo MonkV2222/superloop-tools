@@ -6905,29 +6905,68 @@ mod tests {
     fn private_pool_refusal_has_one_report_cause() {
         struct PrivatePoolBackend(PathBuf);
         impl Backend for PrivatePoolBackend {
-            fn name(&self) -> &'static str { "test-lane" }
-            fn program(&self) -> Option<OsString> { Some(OsString::from("/usr/bin/true")) }
+            fn name(&self) -> &'static str {
+                "test-lane"
+            }
+            fn program(&self) -> Option<OsString> {
+                Some(OsString::from("/usr/bin/true"))
+            }
             fn command(&self, _config: &Config, _run_dir: &Path) -> Result<Command, String> {
                 Ok(Command::new("/usr/bin/true"))
             }
-            fn pool_selection_required(&self) -> bool { true }
-            fn pool_selection(&self) -> Option<(String, u64)> { Some(("a".into(), 1)) }
-            fn thread_id(&self, _events: &[u8]) -> Option<String> { None }
-            fn last_message(&self, _events: &[u8]) -> Option<Vec<u8>> { None }
-            fn terminal_result(&self, _events: &[u8]) -> Option<TerminalResult> { None }
-            fn rate_limit_rejection(&self, _events: &[u8]) -> Option<RateLimitRejection> { None }
-            fn rate_limit_state(&self, _events: &[u8]) -> Option<RateLimitState> { None }
-            fn config_dir(&self) -> Option<PathBuf> { Some(self.0.clone()) }
-            fn lock_file(&self) -> &'static str { ".private-pool-test.lock" }
-            fn configure_pure(&self, _config: &mut Config, _run_dir: &Path) -> Result<(), Option<String>> { Ok(()) }
+            fn pool_selection_required(&self) -> bool {
+                true
+            }
+            fn pool_selection(&self) -> Option<(String, u64)> {
+                Some(("a".into(), 1))
+            }
+            fn thread_id(&self, _events: &[u8]) -> Option<String> {
+                None
+            }
+            fn last_message(&self, _events: &[u8]) -> Option<Vec<u8>> {
+                None
+            }
+            fn terminal_result(&self, _events: &[u8]) -> Option<TerminalResult> {
+                None
+            }
+            fn rate_limit_rejection(&self, _events: &[u8]) -> Option<RateLimitRejection> {
+                None
+            }
+            fn rate_limit_state(&self, _events: &[u8]) -> Option<RateLimitState> {
+                None
+            }
+            fn config_dir(&self) -> Option<PathBuf> {
+                Some(self.0.clone())
+            }
+            fn lock_file(&self) -> &'static str {
+                ".private-pool-test.lock"
+            }
+            fn configure_pure(
+                &self,
+                _config: &mut Config,
+                _run_dir: &Path,
+            ) -> Result<(), Option<String>> {
+                Ok(())
+            }
         }
         let fixture = FreshRunFixture::new("private-pool-refusal");
         let run_dir = fixture.0.join("dispatch");
         let now = super::epoch_seconds().expect("clock");
-        let state = RateLimitState::new("rejected".into(), Some("five_hour".into()), Some(1.0), Some(now + 3600));
+        let state = RateLimitState::new(
+            "rejected".into(),
+            Some("five_hour".into()),
+            Some(1.0),
+            Some(now + 3600),
+        );
         let reading = super::merge_pool_observation(
-            None, "a", 1, now, &super::pool_bytes(&state, now, "prior"),
-        ).expect("merge").expect("reading");
+            None,
+            "a",
+            1,
+            now,
+            &super::pool_bytes(&state, now, "prior"),
+        )
+        .expect("merge")
+        .expect("reading");
         fs::write(fixture.0.join(super::POOL_FILE), reading.to_string()).expect("pool record");
         let config = Config {
             budget: 60,
@@ -6949,10 +6988,13 @@ mod tests {
         let result = super::execute(&PrivatePoolBackend(fixture.0.clone()), &config, b"prompt");
         assert_eq!(result.status(), 2);
         let report = fs::read_to_string(run_dir.join("run-report.txt")).expect("report");
-        assert_eq!(report, format!(
-            "RUN-REPORT lane=dispatch exit=2 wall=0s budget=60s verdict=FAILED dir={} cause=pool-reading\n",
-            run_dir.display()
-        ));
+        assert_eq!(
+            report,
+            format!(
+                "RUN-REPORT lane=dispatch exit=2 wall=0s budget=60s verdict=FAILED dir={} cause=pool-reading\n",
+                run_dir.display()
+            )
+        );
     }
 
     /// # Panics
