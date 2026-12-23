@@ -6912,7 +6912,7 @@ mod tests {
                 Some(OsString::from("/usr/bin/true"))
             }
             fn command(&self, _config: &Config, _run_dir: &Path) -> Result<Command, String> {
-                Ok(Command::new("/usr/bin/true"))
+                Err("private pool refusal reached command construction".into())
             }
             fn pool_selection_required(&self) -> bool {
                 true
