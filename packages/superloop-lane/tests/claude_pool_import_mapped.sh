@@ -5,7 +5,42 @@ set -eu
 bin="${SUPERLOOP_TEST_BINARY:?bind the built superloop-lane binary}"
 work="${TMPDIR:?use a private test directory}"
 mapped_uid="${SUPERLOOP_TEST_POOL_UID:?bind the mapped loop uid}"
-for stage in journal chown rename place init digest; do
+entered_request() {
+  exec 3< "$bin"
+  /usr/bin/unshare -m --propagation private /bin/sh -c '/usr/bin/mount --bind "$1" /tmp && HOME=/tmp exec /usr/bin/setpriv --reuid="$2" --regid="$2" --clear-groups /proc/self/fd/3 _claude-provider "$3" alpha "$4"' entered-test "$private" "$mapped_uid" "$1" "$2"
+}
+apply_import() {
+  phase="$1"
+  count=0
+  while test "$count" -lt 8; do
+    count=$((count + 1))
+    result=$($bin _pool-import-private "$owner" alpha "$owner/inventory.json" --expect-digest "$digest") || return 1
+    next=$(printf '%s' "$result" | jq -r '.next // empty')
+    if test -z "$next"; then printf '%s\n' "$result"; return 0; fi
+    member=$(printf '%s' "$result" | jq -r .member)
+    case "$next" in
+      place) request=pool-place ;;
+      init) request=pool-init ;;
+      *) printf 'unknown import act\n'; return 1 ;;
+    esac
+    if test "$phase" = place-pending && test "$next" = place; then
+      if SUPERLOOP_POOL_PLACE_STOP_AFTER_RENAME=1 entered_request "$request" "$member" >/dev/null 2>&1; then
+        printf 'placement interruption was not reached\n'
+        return 1
+      fi
+      printf 'claude-pool-import-test-stop: place-pending\n'
+      return 1
+    fi
+    entered_request "$request" "$member" >/dev/null || return 1
+    if test "$phase" = "$next"; then
+      printf 'claude-pool-import-test-stop: %s\n' "$next"
+      return 1
+    fi
+  done
+  printf 'import did not settle\n'
+  return 1
+}
+for stage in journal chown rename place-pending place init digest; do
   root="$work/claude-pool-import-$$-$stage"
   owner="$root/owner"
   host="$owner/.config/loops/alpha/claude"
@@ -33,13 +68,13 @@ for stage in journal chown rename place init digest; do
     fi
     grep -q 'claude-pool-import-digest' "$root/stopped.out"
   else
-  if SUPERLOOP_POOL_IMPORT_STOP_AFTER="$stage" "$bin" _pool-import-private "$owner" alpha "$owner/inventory.json" --expect-digest "$digest" > "$root/stopped.out" 2>&1; then
+  if SUPERLOOP_POOL_IMPORT_STOP_AFTER="$stage" apply_import "$stage" > "$root/stopped.out" 2>&1; then
     printf 'unexpected success at %s\n' "$stage"
     exit 1
   fi
   grep -q 'claude-pool-import-test-stop' "$root/stopped.out"
   fi
-  "$bin" _pool-import-private "$owner" alpha "$owner/inventory.json" --expect-digest "$digest" > "$root/resumed.out"
+  apply_import resumed > "$root/resumed.out"
   jq -e '.outcome == "imported"' "$root/resumed.out" >/dev/null
   test ! -e "$host/.credentials.json"
   test ! -e "$host/.credentials.json.pool-b"

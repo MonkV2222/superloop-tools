@@ -1221,7 +1221,8 @@ dependency_ledger += ['''
 {"kind":"external-program","identity":"external:runtime-codex","selector":"CODEX_REAL_BIN","contract":"Configured or retained standalone Codex receives exact passthrough arguments","callers":["superloop-runtime"]}
 {"kind":"external-program","identity":"external:/usr/bin/setpriv","selector":"/usr/bin/setpriv","contract":"Drop to allocated subordinate actor or service identity for explicit mail provisioning and mapped rubric and request custody fixtures","callers":["loop-home","permission-triage","superloop","superloop-lane"]}
 {"kind":"external-program","identity":"external:/usr/bin/setfacl","selector":"/usr/bin/setfacl","contract":"Apply and revoke the selected entered step workspace ACL","callers":["superloop-lane"]}
-{"kind":"external-program","identity":"external:/usr/bin/chown","selector":"/usr/bin/chown","contract":"Assign mapped fixture ownership before pin bind tests","callers":["loop-home"]}
+{"kind":"external-program","identity":"external:/usr/bin/chown","selector":"/usr/bin/chown","contract":"Assign mapped fixture ownership before pin bind tests","callers":["loop-home","superloop-lane"]}
+{"kind":"external-program","identity":"external:/usr/bin/mount","selector":"/usr/bin/mount","contract":"Bind a synthetic private home for mapped Claude pool custody tests","callers":["superloop-lane"]}
 {"kind":"external-program","identity":"external:/usr/bin/getfacl","selector":"/usr/bin/getfacl","contract":"Inspect mapped fixture workspace ACLs","callers":["superloop-lane"]}
 {"kind":"external-program","identity":"external:podman","selector":"podman","contract":"Container inspect, start, create or exec operations are selected by this runtime adapter","callers":["superloop-runtime"]}
 {"kind":"external-program","identity":"external:id","selector":"id","contract":"Read the caller UID and GID for container identity mapping","callers":["cargo-clean","superloop-lane","superloop-runtime","superloop-steward"]}
@@ -1257,7 +1258,7 @@ dependency_ledger += ['''
 {"kind":"external-program","identity":"external:rustc","selector":"rustc","contract":"Record the compiler used by the completed gate or release consumer battery","callers":["gate-slot","superloop-pack"]}
 {"kind":"external-program","identity":"external:gate-command","selector":"positional gate argv","contract":"Execute the supplied gate argv inside the exclusively held slot and preserve its status","callers":["gate-slot"]}
 {"kind":"external-program","identity":"external:du","selector":"du","contract":"Measure target bytes before and after cleanup","callers":["cargo-clean"]}
-{"kind":"external-program","identity":"external:jq","selector":"jq","contract":"Read the Cargo target directory when jq is available","callers":["cargo-clean"]}
+{"kind":"external-program","identity":"external:jq","selector":"jq","contract":"Read JSON fixture results or the Cargo target directory","callers":["cargo-clean","superloop-lane"]}
 {"kind":"external-program","identity":"external:sed","selector":"sed","contract":"Retained target-directory parser when jq is unavailable","callers":["cargo-clean","lane-gateway","release-suite","superloop-correspondence","superloop-lane","superloop-steward"]}
 {"kind":"external-program","identity":"external:logger","selector":"CARGO_CLEAN_LOGGER","contract":"Publish cleanup classifications and duration evidence to the journal","callers":["cargo-clean","superloop-correspondence","superloop-steward"]}
 {"kind":"external-program","identity":"external:touch","selector":"touch","contract":"Prepare the next scan watermark","callers":["cargo-clean","release-suite","superloop-correspondence","superloop-lane","superloop-steward"]}

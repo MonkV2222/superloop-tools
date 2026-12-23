@@ -79,6 +79,10 @@ name = "driver_follow_subprocess_contract"
 path = "tests/driver_follow/subprocess_contract.rs"
 
 [[test]]
+name = "claude_pool_mapped"
+path = "tests/claude_pool_mapped.rs"
+
+[[test]]
 name = "native_creation_custody"
 harness = false
 

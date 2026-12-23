@@ -4,6 +4,10 @@ set -eu
 bin="${SUPERLOOP_TEST_BINARY:?bind the built superloop-lane binary}"
 work="${TMPDIR:?use a private test directory}"
 mapped_uid="${SUPERLOOP_TEST_POOL_UID:?bind the mapped loop uid}"
+entered_request() {
+  exec 3< "$bin"
+  /usr/bin/unshare -m --propagation private /bin/sh -c '/usr/bin/mount --bind "$1" /tmp && HOME=/tmp exec /usr/bin/setpriv --reuid="$2" --regid="$2" --clear-groups /proc/self/fd/3 _claude-provider "$3" alpha "$4"' entered-test "$private" "$mapped_uid" "$1" "$2"
+}
 for stage in rollback-journal rollback-gate rollback-directory rollback-stage rollback-chown rollback-rename rollback-marker private-active; do
   root="$work/claude-pool-rollback-$$-$stage"
   owner="$root/owner"
@@ -25,7 +29,21 @@ for stage in rollback-journal rollback-gate rollback-directory rollback-stage ro
   printf '{"schema":1,"active":"a","members":[{"member":"a","source_name":".credentials.json","former_host_path":"%s","prior_reading_member":"old-a"},{"member":"b","source_name":".credentials.json.pool-b","former_host_path":"%s","prior_reading_member":"old-b"}]}' "$old/.credentials.json" "$old/.credentials.json.pool-b" > "$owner/inventory.json"
   chmod 600 "$owner/inventory.json"
   import_digest=$($bin _pool-import-private "$owner" alpha "$owner/inventory.json" --dry-run | jq -r .digest)
-  "$bin" _pool-import-private "$owner" alpha "$owner/inventory.json" --expect-digest "$import_digest" > "$root/imported.out"
+  count=0
+  while test "$count" -lt 8; do
+    count=$((count + 1))
+    result=$($bin _pool-import-private "$owner" alpha "$owner/inventory.json" --expect-digest "$import_digest")
+    next=$(printf '%s' "$result" | jq -r '.next // empty')
+    if test -z "$next"; then printf '%s\n' "$result" > "$root/imported.out"; break; fi
+    member=$(printf '%s' "$result" | jq -r .member)
+    case "$next" in
+      place) request=pool-place ;;
+      init) request=pool-init ;;
+      *) printf 'unknown import act\n'; exit 1 ;;
+    esac
+    entered_request "$request" "$member" >/dev/null
+  done
+  test -f "$root/imported.out"
   if [ "$stage" = private-active ]; then
     mv "$source/.credentials.json" "$source/.credentials.json.pool-a"
     printf 'synthetic-private-c\n' > "$source/.credentials.json"
@@ -36,14 +54,20 @@ for stage in rollback-journal rollback-gate rollback-directory rollback-stage ro
     chown "$mapped_uid:$mapped_uid" "$source/.signin-pool-active" "$source/.pool-selection.json"
     chmod 600 "$source/.signin-pool-active" "$source/.pool-selection.json"
   fi
-  printf '{"schema":1,"first_loop":false,"loop_name":"alpha","import_digest":"%s","restore_active":"a","reason":"synthetic refusal"}' "$import_digest" > "$owner/rollback-bound.json"
+  printf '{"schema":1,"first_loop":false,"private_rollback_installed":false,"loop_name":"alpha","import_digest":"%s","restore_active":"a","reason":"synthetic refusal"}' "$import_digest" > "$owner/rollback-bound.json"
   chmod 600 "$owner/rollback-bound.json"
   if "$bin" _pool-rollback-private "$owner" alpha "$owner/rollback-bound.json" --dry-run > "$root/bound-refusal.out" 2>&1; then
     printf 'first-loop bound was not enforced\n'
     exit 1
   fi
   grep -q 'claude-pool-rollback-first-loop-bound' "$root/bound-refusal.out"
-  printf '{"schema":1,"first_loop":true,"loop_name":"alpha","import_digest":"%s","restore_active":"a","reason":"synthetic first-loop trial"}' "$import_digest" > "$owner/rollback-bound.json"
+  printf '{"schema":1,"first_loop":true,"private_rollback_installed":true,"loop_name":"alpha","import_digest":"%s","restore_active":"a","reason":"synthetic installed rollback"}' "$import_digest" > "$owner/rollback-bound.json"
+  if "$bin" _pool-rollback-private "$owner" alpha "$owner/rollback-bound.json" --dry-run > "$root/installed-refusal.out" 2>&1; then
+    printf 'installed private rollback bound was accepted\n'
+    exit 1
+  fi
+  grep -q 'claude-pool-rollback-first-loop-bound' "$root/installed-refusal.out"
+  printf '{"schema":1,"first_loop":true,"private_rollback_installed":false,"loop_name":"alpha","import_digest":"%s","restore_active":"a","reason":"synthetic first-loop trial"}' "$import_digest" > "$owner/rollback-bound.json"
   chmod 600 "$owner/rollback-bound.json"
   rollback_digest=$($bin _pool-rollback-private "$owner" alpha "$owner/rollback-bound.json" --dry-run | jq -r .digest)
   if "$bin" _pool-rollback-private "$owner" alpha "$owner/rollback-bound.json" --expect-digest 0000000000000000000000000000000000000000000000000000000000000000 > "$root/digest-refusal.out" 2>&1; then

@@ -2845,6 +2845,9 @@ pattern = "packages/superloop-lane/tests/census_entry.rs"
 pattern = "packages/superloop-lane/tests/claude_pool_import_mapped.sh"
 
 [[include.rows]]
+pattern = "packages/superloop-lane/tests/claude_pool_mapped.rs"
+
+[[include.rows]]
 pattern = "packages/superloop-lane/tests/claude_pool_rollback_mapped.sh"
 
 [[include.rows]]

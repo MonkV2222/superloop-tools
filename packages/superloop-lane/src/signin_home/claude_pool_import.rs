@@ -5,10 +5,7 @@ use super::{
     claude::{Options, digest},
 };
 use nix::errno::Errno;
-use nix::fcntl::{
-    FcntlArg, FdFlag, Flock, FlockArg, OFlag, OpenHow, RenameFlags, ResolveFlag, fcntl, openat2,
-    renameat2,
-};
+use nix::fcntl::{Flock, FlockArg, OFlag, OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
 use nix::sys::stat::fstat;
 use nix::unistd::{Gid, Uid, fchown};
 use serde::{Deserialize, Serialize};
@@ -16,7 +13,7 @@ use serde_json::json;
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::Write as _;
-use std::os::fd::{AsFd as _, AsRawFd as _, OwnedFd};
+use std::os::fd::{AsFd as _, OwnedFd};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -243,14 +240,19 @@ fn preview(
             listed.insert(name.to_owned());
         }
     }
-    if listed
-        != inventory
-            .members
-            .iter()
-            .map(|row| row.source_name.clone())
-            .collect()
-    {
-        return Err("claude-pool-import-layout: unknown or missing host member".into());
+    let expected = inventory
+        .members
+        .iter()
+        .map(|row| row.source_name.clone())
+        .collect::<BTreeSet<_>>();
+    if listed != expected {
+        let unexpected = listed.difference(&expected).collect::<Vec<_>>();
+        let missing = expected.difference(&listed).collect::<Vec<_>>();
+        return Err(format!(
+            "claude-pool-import-layout: unexpected={} missing={}",
+            json!(unexpected),
+            json!(missing)
+        ));
     }
     let source = private.join("lanes/claude");
     for entry in
@@ -361,7 +363,7 @@ fn locked_file(parent: &OwnedFd, name: &str, uid: u32) -> Result<Flock<File>> {
     {
         return Err("claude-pool-import-lock: custody unsafe".into());
     }
-    Flock::lock(File::from(fd), FlockArg::LockExclusive)
+    Flock::lock(File::from(fd), FlockArg::LockExclusiveNonblock)
         .map_err(|_| "claude-pool-import-lock: busy".into())
 }
 
@@ -402,46 +404,6 @@ fn stop_after(stage: &str) -> Result<()> {
         return Err(format!("claude-pool-import-test-stop: {stage}"));
     }
     let _ = stage;
-    Ok(())
-}
-
-fn run_as_loop(private: &Path, uid: u32, gid: u32, word: &str, member: &str) -> Result<()> {
-    let image =
-        File::open(std::env::current_exe().map_err(|_| "claude-pool-import-program: absent")?)
-            .map_err(|_| "claude-pool-import-program: cannot pin executable")?;
-    let flags = FdFlag::from_bits_truncate(
-        fcntl(&image, FcntlArg::F_GETFD)
-            .map_err(|_| "claude-pool-import-program: descriptor flags unavailable")?,
-    );
-    fcntl(&image, FcntlArg::F_SETFD(flags & !FdFlag::FD_CLOEXEC))
-        .map_err(|_| "claude-pool-import-program: descriptor cannot be handed off")?;
-    let output = Command::new("/usr/bin/unshare")
-        .args([
-            "-m",
-            "--propagation",
-            "private",
-            "/bin/sh",
-            "-c",
-            "/usr/bin/mount --bind \"$1\" /tmp && exec /usr/bin/setpriv --reuid=\"$2\" --regid=\"$3\" --clear-groups /proc/self/fd/\"$4\" \"$5\" \"$6\"",
-            "pool-import-child",
-        ])
-        .arg(private)
-        .args([uid.to_string(), gid.to_string(), image.as_raw_fd().to_string()])
-        .args([word, member])
-        .env_clear()
-        .env("HOME", "/tmp")
-        .env("PATH", "/usr/bin:/bin")
-        .env("LANG", "C.UTF-8")
-        .output()
-        .map_err(|_| "claude-pool-import-entry: mapped child unavailable")?;
-    fcntl(&image, FcntlArg::F_SETFD(flags))
-        .map_err(|_| "claude-pool-import-program: descriptor cannot be restored")?;
-    if !output.status.success() {
-        return Err(format!(
-            "claude-pool-import-entry: private provider refused: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
     Ok(())
 }
 
@@ -681,10 +643,13 @@ fn apply(
     }
     drop(intent_lock);
     drop(source_lock);
+    let pending_place = crate::credential::pending_pool_place_member(&source, uid)
+        .map_err(|_| "claude-pool-import-placement: pending record is unsafe")?;
     for row in &journal.inventory.members {
-        if metadata(&source.join(".pool-staging").join(&row.member))?.is_some() {
-            run_as_loop(private, uid, gid, "_pool-import-place", &row.member)?;
-            stop_after("place")?;
+        if metadata(&source.join(".pool-staging").join(&row.member))?.is_some()
+            || pending_place.as_deref() == Some(row.member.as_str())
+        {
+            return Ok(json!({"next":"place","member":row.member}).to_string());
         }
     }
     let source_lock = locked_file(&source_fd, ".refresh.lock", uid)?;
@@ -712,14 +677,9 @@ fn apply(
     }
     drop(intent_lock);
     drop(source_lock);
-    run_as_loop(
-        private,
-        uid,
-        gid,
-        "_pool-import-init",
-        &journal.inventory.active,
-    )?;
-    stop_after("init")?;
+    if metadata(&private.join("lanes/.claude-private-active"))?.is_none() {
+        return Ok(json!({"next":"init","member":journal.inventory.active}).to_string());
+    }
     let _source_lock = locked_file(&source_fd, ".refresh.lock", uid)?;
     let _intent_lock = locked_file(&source_fd, ".pool-intent.lock", uid)?;
     if observed(&source.join(".credentials.json"), uid, uid)?.map(|value| value.0)
@@ -744,6 +704,7 @@ fn apply(
     )
 }
 
+#[allow(clippy::too_many_lines)]
 pub(super) fn run(options: &Options, inventory_path: &Path) -> Result<String> {
     if !inventory_path.is_absolute() {
         return Err("claude-pool-import-inventory: absolute path required".into());
@@ -772,10 +733,11 @@ pub(super) fn run(options: &Options, inventory_path: &Path) -> Result<String> {
     #[cfg(not(debug_assertions))]
     let proc_root = PathBuf::from("/proc");
     super::claude_scan::scan(&proc_root, &homes)?;
+    crate::pinned::owner_executable(Path::new("/usr/bin/podman"), Uid::effective().as_raw())
+        .map_err(|_| "claude-pool-import-program: podman pin refused")?;
     let executable =
         std::env::current_exe().map_err(|_| "claude-pool-import-program: unavailable")?;
-    let mut command = Command::new("/usr/bin/podman");
-    command.args([
+    let words = [
         "unshare",
         executable
             .to_str()
@@ -789,25 +751,79 @@ pub(super) fn run(options: &Options, inventory_path: &Path) -> Result<String> {
         inventory_path
             .to_str()
             .ok_or("claude-pool-import-inventory: path encoding")?,
-    ]);
-    if options.dry_run {
-        command.arg("--dry-run");
-    } else {
-        command.args([
-            "--expect-digest",
-            options
-                .digest
-                .as_deref()
-                .ok_or("claude-pool-import-digest: absent")?,
-        ]);
+    ];
+    // The mapped namespace stages and changes ownership only. Placement and
+    // initialization cross through the registered loop entry, which owns the
+    // loop identity, protected driver binding, and private HOME.
+    for _ in 0..=roster.members.len() + 2 {
+        let mut command = Command::new("/usr/bin/podman");
+        command.args(words);
+        if options.dry_run {
+            command.arg("--dry-run");
+        } else {
+            command.args([
+                "--expect-digest",
+                options
+                    .digest
+                    .as_deref()
+                    .ok_or("claude-pool-import-digest: absent")?,
+            ]);
+        }
+        let output = command
+            .output()
+            .map_err(|_| "claude-pool-import-namespace: unavailable")?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+        }
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .map_err(|_| "claude-pool-import-report: invalid JSON")?;
+        let Some(next) = report["next"].as_str() else {
+            return String::from_utf8(output.stdout)
+                .map_err(|_| "claude-pool-import-report: invalid UTF-8".into());
+        };
+        if !matches!(next, "place" | "init") {
+            return Err("claude-pool-import-report: invalid next act".into());
+        }
+        let member = report["member"]
+            .as_str()
+            .filter(|member| valid_label(member))
+            .ok_or("claude-pool-import-report: member absent")?;
+        let settings = crate::settings::Settings::read(
+            &options
+                .owner
+                .join(".config/loops")
+                .join(&options.name)
+                .join("workers.toml"),
+        )
+        .map_err(|_| "claude-pool-import-entry: settings unavailable")?;
+        let entry = settings
+            .entry_bin
+            .as_deref()
+            .ok_or("claude-pool-import-entry: entry absent")?;
+        let driver = settings
+            .driver_argv
+            .first()
+            .ok_or("claude-pool-import-entry: driver absent")?;
+        crate::pinned::owner_executable(entry, Uid::effective().as_raw())
+            .map_err(|_| "claude-pool-import-entry: entry pin refused")?;
+        crate::pinned::owner_executable(Path::new(driver), Uid::effective().as_raw())
+            .map_err(|_| "claude-pool-import-entry: driver pin refused")?;
+        crate::credential::boxed_claude_entry_call(
+            entry,
+            &options.name,
+            Path::new(driver),
+            if next == "place" {
+                "pool-place"
+            } else {
+                "pool-init"
+            },
+            &["--member".to_owned(), member.to_owned()],
+            std::time::Instant::now() + std::time::Duration::from_secs(30),
+        )
+        .map_err(|_| "claude-pool-import-entry: private provider refused")?;
+        stop_after(next)?;
     }
-    let output = command
-        .output()
-        .map_err(|_| "claude-pool-import-namespace: unavailable")?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
-    }
-    String::from_utf8(output.stdout).map_err(|_| "claude-pool-import-report: invalid UTF-8".into())
+    Err("claude-pool-import-recovery: entry acts did not settle".into())
 }
 
 /// Run the checked mapped-namespace side of pool import.
@@ -879,6 +895,7 @@ pub fn private_entry(args: &[String]) -> Result<String> {
 struct RollbackBound {
     schema: u32,
     first_loop: bool,
+    private_rollback_installed: bool,
     loop_name: String,
     import_digest: String,
     restore_active: String,
@@ -918,6 +935,7 @@ fn rollback_bound(path: &Path, loop_name: &str, imported: &Journal) -> Result<Ro
     .map_err(|_| "claude-pool-rollback-bound: invalid")?;
     if bound.schema != 1
         || !bound.first_loop
+        || bound.private_rollback_installed
         || bound.loop_name != loop_name
         || bound.import_digest != imported.preview_digest
         || bound.restore_active != imported.inventory.active
@@ -1553,7 +1571,7 @@ mod tests {
         fs::write(host.join(".credentials.json.pool-unknown"), b"unreviewed").expect("unknown");
         assert_eq!(
             preview(&host, &private, &reviewed, uid).expect_err("unknown"),
-            "claude-pool-import-layout: unknown or missing host member"
+            "claude-pool-import-layout: unexpected=[\".credentials.json.pool-unknown\"] missing=[]"
         );
         reviewed.members.push(reviewed.members[0].clone());
         let path = root.path().join("inventory.json");

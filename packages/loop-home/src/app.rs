@@ -22,7 +22,7 @@ use crate::verify::{
 };
 use crate::{CommandSpec, LoopError, LoopRecord, Runner, load_registry, registry_path};
 
-const USAGE: &str = "usage: superloop [--json] {enter <name> [--] <cmd> [args...]|driver-host LOOP --backend {codex|claude|agy} [--host-settings ABSOLUTE_PATH] -- ARGS...|driver-launch LOOP RUN --driver-bin PATH --run-dir DIR --backend {codex|claude} -- ARGS...|driver-credential LOOP --driver-bin PATH --request {prepare|inspect|state|publish|issue|ack|lease-state|pool-state|pool-switch|pool-reconcile}|provision <name>|migrate-cache <name> {--dry-run|--expect-digest HEX}|run-bridge gpg|ssh <name> [--] [args...]|verify <name>|show <name>}";
+const USAGE: &str = "usage: superloop [--json] {enter <name> [--] <cmd> [args...]|driver-host LOOP --backend {codex|claude|agy} [--host-settings ABSOLUTE_PATH] -- ARGS...|driver-launch LOOP RUN --driver-bin PATH --run-dir DIR --backend {codex|claude} -- ARGS...|driver-credential LOOP --driver-bin PATH --request {prepare|inspect|state|publish|issue|ack|lease-state|pool-state|pool-switch|pool-reconcile|pool-place|pool-init|pool-retire}|provision <name>|migrate-cache <name> {--dry-run|--expect-digest HEX}|run-bridge gpg|ssh <name> [--] [args...]|verify <name>|show <name>}";
 static NEXT_REPORT: AtomicU64 = AtomicU64::new(0);
 
 type CredentialPublication = (String, PathBuf, String, u64);
@@ -362,7 +362,7 @@ fn parse_driver_launch(arguments: &[String]) -> Result<Action, LoopError> {
 fn parse_driver_credential(arguments: &[String]) -> Result<Action, LoopError> {
     let [name, flag, driver_bin, request_flag, request, tail @ ..] = arguments else {
         return Err(LoopError::refusal(
-            "driver-credential requires LOOP --driver-bin PATH --request prepare|inspect|state|publish|issue|ack|lease-state|pool-state|pool-switch|pool-reconcile",
+            "driver-credential requires LOOP --driver-bin PATH --request prepare|inspect|state|publish|issue|ack|lease-state|pool-state|pool-switch|pool-reconcile|pool-place|pool-init|pool-retire",
         ));
     };
     if flag != "--driver-bin"
@@ -380,6 +380,7 @@ fn parse_driver_credential(arguments: &[String]) -> Result<Action, LoopError> {
                 | "pool-switch"
                 | "pool-reconcile"
                 | "pool-place"
+                | "pool-init"
                 | "pool-retire"
         )
     {
@@ -422,7 +423,7 @@ fn parse_driver_credential(arguments: &[String]) -> Result<Action, LoopError> {
                 .map_err(|_| LoopError::refusal("pool-reconcile generation is invalid"))?;
             (None, None, None, vec![generation.to_string()])
         }
-        "pool-place" | "pool-retire" => {
+        "pool-place" | "pool-init" | "pool-retire" => {
             let [member_flag, member] = tail else {
                 return Err(LoopError::refusal("pool member form is invalid"));
             };
