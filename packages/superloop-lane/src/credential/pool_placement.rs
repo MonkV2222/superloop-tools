@@ -296,10 +296,17 @@ pub(super) fn run(source: &Path, action: &str, member: &str) -> Result<Value, La
                 phase: "pending".to_owned(),
                 stamp,
             },
-        )?;
+        )
+        .map_err(super::uncertain_after_record)?;
     }
     if before.is_some() {
-        move_member(from, source_name, to, target_name).map_err(super::uncertain_after_record)?;
+        move_member(from, source_name, to, target_name).map_err(|error| {
+            if error.kind == "pool-placement-collision" {
+                error
+            } else {
+                super::uncertain_after_record(error)
+            }
+        })?;
     }
     #[cfg(debug_assertions)]
     if action == "place" && std::env::var_os("SUPERLOOP_POOL_PLACE_STOP_AFTER_RENAME").is_some() {

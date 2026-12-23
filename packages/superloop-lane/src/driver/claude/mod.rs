@@ -112,9 +112,9 @@ impl ClaudeBackend {
         if path != expected {
             return Err("claude-custody-publish: destination differs from run binding".into());
         }
-        let member = report["authority"]["member"]
-            .as_str()
-            .ok_or("claude-custody-publish: member absent")?;
+        let member = report["authority"]["member"].as_str().ok_or(
+            "claude-pool-member-absent: complete pool import before private Claude publication",
+        )?;
         let generation = report["authority"]["selection_generation"]
             .as_u64()
             .ok_or("claude-custody-publish: generation absent")?;

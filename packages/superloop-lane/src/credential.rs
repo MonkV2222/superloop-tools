@@ -2417,6 +2417,7 @@ pub fn record_private_claude_pool_switch(
     record_private_claude_pool_switch_at(&home, member, expected_revision)
 }
 
+#[allow(clippy::too_many_lines)]
 fn record_private_claude_pool_switch_at(
     home: &Path,
     member: &str,
@@ -2513,7 +2514,11 @@ fn record_private_claude_pool_switch_at(
     let applied_own_request = applied.as_ref().is_some_and(|result| {
         result["consumed_revision"] == next.revision && result["decision"] == "completed"
     });
-    Ok(json!({"changed":true,"request_revision":next.revision,
+    let reported_revision = applied
+        .as_ref()
+        .and_then(|result| result["request_revision"].as_u64())
+        .unwrap_or(next.revision);
+    Ok(json!({"changed":true,"request_revision":reported_revision,
         "selection_generation":generation,"active":active,
         "desired":next.desired,"state":if applied_own_request {"applied"}
             else if applied.as_ref().is_some_and(|result| result["act"] == "pool-switch-deferred") {
@@ -3581,6 +3586,15 @@ pub(crate) fn boxed_claude_entry_call(
     let output = bounded_pipe(&mut command, b"", deadline, &|| false, 65_536)
         .map_err(|kind| failure("credential-lease-entry", kind))?;
     if !output.status.success() {
+        if let Ok(report) = serde_json::from_slice::<Value>(&output.stdout)
+            && let (Some(kind), Some(detail)) =
+                (report["error"].as_str(), report["detail"].as_str())
+        {
+            return Err(failure(
+                "credential-lease-entry",
+                format!("{kind}: {detail}"),
+            ));
+        }
         return Err(failure(
             "credential-lease-entry",
             format!("private provider refused {request}"),
@@ -5737,6 +5751,47 @@ mod tests {
         apply_pool_locked(&source, &directory).expect("next authority switches back");
         assert_eq!(read_pool_selection(&source).expect("previous").active, "a");
         assert_eq!(read_pool_intent(&source).expect("intent").revision, 2);
+    }
+
+    /// # Panics
+    /// Panics if a recording reply hides the revision advanced by reconciliation.
+    /// ´test:unit:claude-pool-record-reports-reconciled-revision´
+    #[test]
+    fn claude_pool_record_reports_reconciled_revision() {
+        let (root, source) = pool_fixture();
+        let uid = owner_identity().0;
+        let directory = open_dir(&source, uid, uid, 0o700).expect("source");
+        {
+            let _source_lock = lock_with(&directory, FlockArg::LockExclusive).expect("source lock");
+            let identity = fstat(&directory).expect("identity");
+            let journal = ClaudePoolJournal {
+                schema: 1,
+                phase: "pending".to_owned(),
+                previous: "a".to_owned(),
+                target: "b".to_owned(),
+                generation: 0,
+                revision: 1,
+                directory_device: identity.st_dev,
+                directory_inode: identity.st_ino,
+                previous_stamp: pool_slot_stamp(&directory, ".credentials.json")
+                    .expect("previous stamp")
+                    .expect("previous"),
+                target_stamp: pool_slot_stamp(&directory, ".credentials.json.pool-b")
+                    .expect("target stamp")
+                    .expect("target"),
+                started_at_unix_ms: now_milliseconds().expect("clock"),
+                settled_at_unix_ms: None,
+                reconciliation: None,
+            };
+            write_pool_record(&source, ".pool-switch.json", &journal).expect("journal");
+            move_pool_slot(&directory, ".credentials.json", ".credentials.json.pool-a")
+                .expect("interrupted move");
+        }
+        let reply = record_private_claude_pool_switch_at(root.path(), "a", 1)
+            .expect("record and reconcile");
+        assert_eq!(reply["request_revision"], 3);
+        assert_eq!(reply["application"]["request_revision"], 3);
+        assert_eq!(read_pool_intent(&source).expect("intent").revision, 3);
     }
 
     /// # Panics

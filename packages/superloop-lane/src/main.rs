@@ -832,22 +832,6 @@ fn run(args: &[String]) -> Result<i32, LaneError> {
             .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
         return Ok(0);
     }
-    if let [word, member] = args
-        && word == "_pool-import-place"
-    {
-        let report = superloop_lane::credential::place_private_claude_pool_member(member)?;
-        writeln!(io::stdout().lock(), "{report}")
-            .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
-        return Ok(0);
-    }
-    if let [word, member] = args
-        && word == "_pool-import-init"
-    {
-        let report = superloop_lane::credential::initialize_private_claude_pool(member)?;
-        writeln!(io::stdout().lock(), "{report}")
-            .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
-        return Ok(0);
-    }
     if args
         .first()
         .is_some_and(|value| value == "_install-private")
@@ -1175,7 +1159,7 @@ fn claude_provider_error_report(
         } else {
             serde_json::json!(false)
         };
-        Some(serde_json::json!({"changed":changed,"error":error.kind}))
+        Some(serde_json::json!({"changed":changed,"error":error.kind,"detail":error.detail}))
     } else {
         None
     };
@@ -1281,7 +1265,10 @@ mod tests {
             let clean = super::LaneError::operation(kind, "synthetic clean refusal");
             let (status, report) = super::claude_provider_error_report(&clean, true);
             assert_eq!(status, 1);
-            assert_eq!(report.expect("clean pool refusal")["changed"], false);
+            let report = report.expect("clean pool refusal");
+            assert_eq!(report["changed"], false);
+            assert_eq!(report["error"], kind);
+            assert_eq!(report["detail"], "synthetic clean refusal");
         }
         let after = super::LaneError {
             status: 3,

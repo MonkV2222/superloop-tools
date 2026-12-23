@@ -161,8 +161,19 @@ pub fn pool_state(owner_home: &Path, loop_name: &str) -> Result<serde_json::Valu
     registry
         .row(loop_name, owner_home)
         .map_err(|error| error.to_string())?;
-    let mut snapshot = private_claude_request(owner_home, loop_name, "pool-state")?
-        .ok_or("private pool state absent")?;
+    let lease = private_claude_request(owner_home, loop_name, "lease-state")
+        .unwrap_or_else(|error| Some(serde_json::json!({"state":"unavailable","error":error})));
+    let mut snapshot = match private_claude_request(owner_home, loop_name, "pool-state") {
+        Ok(Some(snapshot)) => snapshot,
+        Ok(None) => serde_json::json!({"state":"unavailable",
+            "observation":{"error":"private-pool-absent"}}),
+        Err(error) => serde_json::json!({"state":"unavailable",
+            "observation":{"error":error}}),
+    };
+    snapshot["lease"] = lease.unwrap_or_else(|| serde_json::json!({"state":"absent"}));
+    if snapshot["state"] == "unavailable" {
+        return Ok(snapshot);
+    }
     let host = owner_home
         .join(".config/loops")
         .join(loop_name)
