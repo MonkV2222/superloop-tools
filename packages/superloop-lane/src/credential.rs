@@ -27,6 +27,13 @@ use crate::error::LaneError;
 
 mod pool_placement;
 
+pub(crate) fn pending_pool_place_member(
+    source: &Path,
+    uid: u32,
+) -> Result<Option<String>, LaneError> {
+    pool_placement::pending_place_member(source, uid)
+}
+
 /// Move an already private staged Claude member into the resting roster.
 /// # Errors
 /// Refuses unsafe custody or a collision.
@@ -171,6 +178,7 @@ fn initialize_private_claude_pool_at(home: &Path, member: &str) -> Result<Value,
             schema: 1,
             revision: 0,
             desired: None,
+            blocker: None,
         },
     )?;
     "complete".clone_into(&mut record.phase);
@@ -257,7 +265,18 @@ const MAX_EVIDENCE_BYTES: u64 = 65_536;
 pub const REFRESH_HOST: &str = AUTH_HOST;
 
 fn failure(kind: &'static str, detail: impl Into<String>) -> LaneError {
-    LaneError::input(kind, detail.into())
+    if kind.starts_with("pool-") {
+        LaneError::operation(kind, detail.into())
+    } else {
+        LaneError::input(kind, detail.into())
+    }
+}
+
+fn uncertain_after_record(mut error: LaneError) -> LaneError {
+    if !matches!(error.kind, "pool-stale-generation" | "pool-no-interruption") {
+        error.status = 3;
+    }
+    error
 }
 
 pub(crate) fn sign_in_dir(owner_home: &Path, loop_name: &str) -> PathBuf {
@@ -1681,6 +1700,8 @@ struct ClaudePoolIntent {
     schema: u32,
     revision: u64,
     desired: Option<String>,
+    #[serde(default)]
+    blocker: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -1691,6 +1712,10 @@ struct ClaudePoolSelection {
     active: String,
 }
 
+// A single journal and settle routine for placement, initialization, and
+// switching would remove repeated recovery checks. This correction keeps the
+// existing records because replacing every phase at once widens the custody
+// surface being tested; see prob:superlooplane:unify-claude-pool-journals.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ClaudePoolJournal {
@@ -1718,23 +1743,20 @@ fn valid_pool_member(member: &str) -> bool {
 }
 
 fn private_pool_enabled(source: &Path) -> Result<bool, LaneError> {
-    use std::os::unix::fs::MetadataExt as _;
-    let tier = source
-        .parent()
-        .ok_or_else(|| failure("pool-state", "source has no parent"))?;
-    match fs::symlink_metadata(tier.join(".claude-private-active")) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(failure("pool-state", error.to_string())),
-        Ok(stat)
-            if stat.is_file()
-                && stat.uid() == owner_identity().0
-                && stat.mode() & 0o7777 == 0o600
-                && stat.nlink() == 1 =>
-        {
-            Ok(true)
+    for name in [
+        ".pool-init.json",
+        ".pool-selection.json",
+        ".pool-intent.json",
+        ".pool-switch.json",
+        ".signin-pool-active",
+    ] {
+        match fs::symlink_metadata(source.join(name)) {
+            Ok(_) => return Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(failure("pool-state", "pool marker cannot be inspected")),
         }
-        Ok(_) => Err(failure("pool-state", "private custody marker is unsafe")),
     }
+    Ok(false)
 }
 
 fn read_pool_record<T: serde::de::DeserializeOwned>(
@@ -1944,6 +1966,7 @@ fn reconcile_pool_locked(
     source: &Path,
     directory: &OwnedFd,
     expected_generation: Option<u64>,
+    interrupted: bool,
 ) -> Result<Value, LaneError> {
     let _intent_lock = lock_pool_intent(directory, false)?;
     let mut journal = read_pool_journal(source)?
@@ -2053,11 +2076,15 @@ fn reconcile_pool_locked(
     }
     let mut intent = read_pool_intent(source)?;
     let consumed = intent.revision == journal.revision;
-    intent.revision = intent
-        .revision
-        .max(journal.revision)
-        .checked_add(1)
-        .ok_or_else(|| failure("pool-reconcile", "request revision exhausted"))?;
+    // A normal completion consumes the request at its recorded revision.
+    // Only recovery from an interrupted move advances the request revision.
+    if interrupted {
+        intent.revision = intent
+            .revision
+            .max(journal.revision)
+            .checked_add(1)
+            .ok_or_else(|| failure("pool-reconcile", "request revision exhausted"))?;
+    }
     if consumed {
         intent.desired = None;
     }
@@ -2073,6 +2100,7 @@ fn reconcile_pool_locked(
         "request_revision":intent.revision}))
 }
 
+#[allow(clippy::too_many_lines)]
 fn apply_pool_locked(source: &Path, directory: &OwnedFd) -> Result<Option<Value>, LaneError> {
     if pool_placement::unsettled(source)? {
         return Err(failure(
@@ -2091,33 +2119,58 @@ fn apply_pool_locked(source: &Path, directory: &OwnedFd) -> Result<Option<Value>
                 failure("pool-reconcile", "lease prevents recorded reconciliation")
             }
         })?;
-        return reconcile_pool_locked(source, directory, None).map(Some);
+        return reconcile_pool_locked(source, directory, None, true)
+            .map(Some)
+            .map_err(uncertain_after_record);
     }
     let intent_lock = lock_pool_intent(directory, false)?;
     let selection = read_pool_selection(source)?;
-    let intent = read_pool_intent(source)?;
-    let Some(target) = intent.desired else {
+    let mut intent = read_pool_intent(source)?;
+    let Some(target) = intent.desired.clone() else {
         return Ok(None);
     };
     if target == selection.active {
+        let mut settled = intent;
+        settled.desired = None;
+        write_pool_record(source, ".pool-intent.json", &settled)?;
         return Ok(None);
     }
-    match exclude_claude_lease(source, now_milliseconds()?) {
-        Ok(()) => {}
-        Err(error) if error.kind == "credential-lease-live" => return Ok(None),
-        Err(error) => return Err(error),
+    let preflight = (|| {
+        exclude_claude_lease(source, now_milliseconds()?)?;
+        let old_slot = pool_member_slot(&selection.active);
+        let target_slot = pool_member_slot(&target);
+        if pool_slot_exists(directory, &old_slot)? {
+            return Err(failure("pool-switch", "outgoing resting slot is occupied"));
+        }
+        let previous_stamp = pool_slot_stamp(directory, ".credentials.json")?
+            .ok_or_else(|| failure("pool-switch", "active source is absent"))?;
+        let target_stamp = pool_slot_stamp(directory, &target_slot)?
+            .ok_or_else(|| failure("pool-switch", "target source is absent"))?;
+        let directory_stat = fstat(directory)
+            .map_err(|_| failure("pool-switch", "source directory identity cannot be read"))?;
+        Ok::<_, LaneError>((
+            old_slot,
+            target_slot,
+            previous_stamp,
+            target_stamp,
+            directory_stat,
+        ))
+    })();
+    let (old_slot, target_slot, previous_stamp, target_stamp, directory_stat) = match preflight {
+        Ok(checked) => checked,
+        Err(error) => {
+            let blocker = format!("{}: {}", error.kind, error.detail);
+            let mut deferred = intent;
+            deferred.blocker = Some(blocker.clone());
+            write_pool_record(source, ".pool-intent.json", &deferred)?;
+            return Ok(Some(json!({"act":"pool-switch-deferred","blocker":blocker,
+                "request_revision":deferred.revision})));
+        }
+    };
+    if intent.blocker.is_some() {
+        intent.blocker = None;
+        write_pool_record(source, ".pool-intent.json", &intent)?;
     }
-    let old_slot = pool_member_slot(&selection.active);
-    let target_slot = pool_member_slot(&target);
-    if pool_slot_exists(directory, &old_slot)? {
-        return Err(failure("pool-switch", "outgoing resting slot is occupied"));
-    }
-    let previous_stamp = pool_slot_stamp(directory, ".credentials.json")?
-        .ok_or_else(|| failure("pool-switch", "active source is absent"))?;
-    let target_stamp = pool_slot_stamp(directory, &target_slot)?
-        .ok_or_else(|| failure("pool-switch", "target source is absent"))?;
-    let directory_stat = fstat(directory)
-        .map_err(|_| failure("pool-switch", "source directory identity cannot be read"))?;
     let journal = ClaudePoolJournal {
         schema: 1,
         phase: "pending".to_owned(),
@@ -2135,28 +2188,43 @@ fn apply_pool_locked(source: &Path, directory: &OwnedFd) -> Result<Option<Value>
     };
     write_pool_record(source, ".pool-switch.json", &journal)?;
     drop(intent_lock);
-    move_pool_slot(directory, ".credentials.json", &old_slot)?;
-    move_pool_slot(directory, &target_slot, ".credentials.json")?;
-    let uid = owner_identity().0;
-    atomic_file(
-        source,
-        ".signin-pool-active",
-        format!("{}\n", journal.target).as_bytes(),
-        uid,
-        uid,
-        0o700,
-        None,
-    )
-    .map_err(|_| {
-        failure(
-            "pool-reconcile-required",
-            "selection marker publication is uncertain",
+    (|| {
+        move_pool_slot(directory, ".credentials.json", &old_slot)?;
+        move_pool_slot(directory, &target_slot, ".credentials.json")?;
+        let uid = owner_identity().0;
+        atomic_file(
+            source,
+            ".signin-pool-active",
+            format!("{}\n", journal.target).as_bytes(),
+            uid,
+            uid,
+            0o700,
+            None,
         )
-    })?;
-    reconcile_pool_locked(source, directory, None).map(Some)
+        .map_err(|_| {
+            failure(
+                "pool-reconcile-required",
+                "selection marker publication is uncertain",
+            )
+        })?;
+        reconcile_pool_locked(source, directory, None, false).map(Some)
+    })()
+    .map_err(uncertain_after_record)
 }
 
 fn lock_pool_intent(directory: &OwnedFd, create: bool) -> Result<Flock<File>, LaneError> {
+    lock_pool_intent_with(directory, create, FlockArg::LockExclusive)
+}
+
+fn try_lock_pool_intent(directory: &OwnedFd) -> Result<Flock<File>, LaneError> {
+    lock_pool_intent_with(directory, false, FlockArg::LockExclusiveNonblock)
+}
+
+fn lock_pool_intent_with(
+    directory: &OwnedFd,
+    create: bool,
+    mode: FlockArg,
+) -> Result<Flock<File>, LaneError> {
     let opened = openat2(
         directory,
         ".pool-intent.lock",
@@ -2182,8 +2250,13 @@ fn lock_pool_intent(directory: &OwnedFd, create: bool) -> Result<Flock<File>, La
     {
         return Err(failure("pool-lock", "intent lock custody is unsafe"));
     }
-    Flock::lock(File::from(opened), FlockArg::LockExclusive)
-        .map_err(|_| failure("pool-lock", "intent lock failed"))
+    Flock::lock(File::from(opened), mode).map_err(|_| {
+        if matches!(mode, FlockArg::LockExclusiveNonblock) {
+            failure("pool-lock-busy", "intent lock is busy")
+        } else {
+            failure("pool-lock", "intent lock failed")
+        }
+    })
 }
 
 /// Read value-free private pool selection and intent state.
@@ -2201,7 +2274,7 @@ fn private_claude_pool_state_at(home: &Path) -> Result<Value, LaneError> {
     let (_guard, _) = entered_claude_home(home)?;
     let source = home.join("lanes/claude");
     let directory = open_dir(&source, owner_identity().0, owner_identity().0, 0o700)?;
-    let _intent_lock = lock_pool_intent(&directory, false)?;
+    let _intent_lock = try_lock_pool_intent(&directory)?;
     let selection = read_pool_selection_record(&source)?;
     let marker = read_pool_marker(&source)?;
     let journal = read_pool_journal(&source)?;
@@ -2220,6 +2293,12 @@ fn private_claude_pool_state_at(home: &Path) -> Result<Value, LaneError> {
         .as_ref()
         .is_some_and(|entry| entry.phase == "pending");
     let active_stamp = pool_slot_stamp(&directory, ".credentials.json")?;
+    if pending && active_stamp.is_none() {
+        return Ok(json!({"state":"busy","active":selection.active,
+            "selection_generation":selection.generation,
+            "request_revision":intent.revision,"desired":intent.desired,
+            "blocker":intent.blocker,"journal":{"phase":"pending"}}));
+    }
     if !pending && active_stamp.is_none() {
         return Err(failure("pool-state", "settled active source is absent"));
     }
@@ -2238,7 +2317,21 @@ fn private_claude_pool_state_at(home: &Path) -> Result<Value, LaneError> {
             "active file identity is unrecognized",
         ));
     }
-    let roster = pool_roster(&source, &directory, active_member, pending)?;
+    let roster = match pool_roster(&source, &directory, active_member, pending) {
+        Ok(roster) => roster,
+        Err(error)
+            if pending
+                && error.kind == "pool-member"
+                && error.detail == "member file is absent" =>
+        {
+            return Ok(json!({"state":"busy","active":selection.active,
+                "selection_generation":selection.generation,
+                "request_revision":intent.revision,"desired":intent.desired,
+                "blocker":intent.blocker,
+                "journal":{"phase":"pending"}}));
+        }
+        Err(error) => return Err(error),
+    };
     let journal_view = journal.as_ref().map(|record| {
         json!({"phase":record.phase,"previous":record.previous,"target":record.target,
             "generation":record.generation,"revision":record.revision,
@@ -2249,6 +2342,7 @@ fn private_claude_pool_state_at(home: &Path) -> Result<Value, LaneError> {
     Ok(
         json!({"active":selection.active,"selection_generation":selection.generation,
         "request_revision":intent.revision,"desired":intent.desired,
+        "blocker":intent.blocker,
         "marker":marker,"journal":journal_view,"members":roster}),
     )
 }
@@ -2273,7 +2367,13 @@ pub fn reconcile_private_claude_pool(expected_generation: u64) -> Result<Value, 
             failure("pool-reconcile", "lease prevents reconciliation")
         }
     })?;
-    reconcile_pool_locked(&source, &directory, Some(expected_generation))
+    reconcile_pool_locked(&source, &directory, Some(expected_generation), true).map_err(|error| {
+        if matches!(error.kind, "pool-stale-generation" | "pool-no-interruption") {
+            error
+        } else {
+            uncertain_after_record(error)
+        }
+    })
 }
 
 /// Record a desired Claude member without waiting on the source refresh lock.
@@ -2339,7 +2439,11 @@ fn record_private_claude_pool_switch_at(
         }
     }
     if intent.desired.as_deref() == Some(member)
-        || (intent.desired.is_none() && member == selection.active)
+        || (intent.desired.is_none()
+            && member == selection.active
+            && journal
+                .as_ref()
+                .is_none_or(|entry| entry.phase != "pending"))
     {
         return Ok(json!({"changed":false,"request_revision":intent.revision,
             "selection_generation":selection.generation,"active":selection.active,
@@ -2351,14 +2455,17 @@ fn record_private_claude_pool_switch_at(
             .revision
             .checked_add(1)
             .ok_or_else(|| failure("pool-revision", "request revision exhausted"))?,
-        desired: (member != selection.active).then(|| member.to_owned()),
+        desired: Some(member.to_owned()),
+        blocker: None,
     };
     write_pool_record(&source, ".pool-intent.json", &next)?;
     drop(intent_lock);
     let applied = match lock_with(&directory, FlockArg::LockExclusiveNonblock) {
-        Ok(_source_lock) => apply_pool_locked(&source, &directory)?,
+        Ok(_source_lock) => {
+            apply_pool_locked(&source, &directory).map_err(uncertain_after_record)?
+        }
         Err(error) if error.kind == "credential-lock-busy" => None,
-        Err(error) => return Err(error),
+        Err(error) => return Err(uncertain_after_record(error)),
     };
     let active = applied.as_ref().map_or_else(
         || json!(selection.active),
@@ -2366,20 +2473,27 @@ fn record_private_claude_pool_switch_at(
             if result["decision"] == "completed" {
                 result["target"].clone()
             } else {
-                result["previous"].clone()
+                json!(selection.active)
             }
         },
     );
     let generation = applied.as_ref().map_or_else(
         || json!(selection.generation),
-        |result| result["selection_generation"].clone(),
+        |result| {
+            result["selection_generation"]
+                .as_u64()
+                .map_or_else(|| json!(selection.generation), |value| json!(value))
+        },
     );
     let applied_own_request = applied.as_ref().is_some_and(|result| {
         result["consumed_revision"] == next.revision && result["decision"] == "completed"
     });
     Ok(json!({"changed":true,"request_revision":next.revision,
         "selection_generation":generation,"active":active,
-        "desired":next.desired,"state":if applied_own_request {"applied"} else {"recorded"},
+        "desired":next.desired,"state":if applied_own_request {"applied"}
+            else if applied.as_ref().is_some_and(|result| result["act"] == "pool-switch-deferred") {
+                "deferred"
+            } else {"recorded"},
         "application":applied}))
 }
 
@@ -2572,7 +2686,17 @@ fn inspect_private_claude_source_at(home: &Path) -> Result<Value, LaneError> {
     }
     let authority = read_claude_source(&source)?;
     let due = authority.needs_refresh(now_seconds()?);
-    Ok(json!({"expires_at_ms":authority.expires_ms,"source":"loop-private","due":due}))
+    let blocker = if private_pool_enabled(&source)? {
+        read_pool_intent(&source)?.blocker
+    } else {
+        None
+    };
+    let mut report =
+        json!({"expires_at_ms":authority.expires_ms,"source":"loop-private","due":due});
+    if let Some(blocker) = blocker {
+        report["pool_switch_blocker"] = json!(blocker);
+    }
+    Ok(report)
 }
 
 /// Publish access-only Claude authority to one provider-selected execution
@@ -2600,6 +2724,7 @@ pub fn publish_private_claude_source(
     publish_private_claude_source_at(&home, run, purpose, budget)
 }
 
+#[allow(clippy::too_many_lines)]
 fn publish_private_claude_source_at(
     home: &Path,
     run: &str,
@@ -2689,7 +2814,11 @@ fn publish_private_claude_source_at(
             write_claude_run(&destination, owner, authority)?;
             let selected = if private_pool_enabled(&source)? {
                 let record = read_pool_selection(&source)?;
-                Some(json!({"member":record.active,"selection_generation":record.generation}))
+                let blocker = read_pool_intent(&source)?.blocker;
+                Some(
+                    json!({"member":record.active,"selection_generation":record.generation,
+                    "pool_switch_blocker":blocker}),
+                )
             } else {
                 None
             };
@@ -4974,6 +5103,7 @@ mod tests {
                 schema: 1,
                 revision: 1,
                 desired: Some("b".to_owned()),
+                blocker: None,
             },
         )
         .expect("intent");
@@ -5017,15 +5147,39 @@ mod tests {
         atomic_file(&stage, "b", b"duplicate", uid, uid, 0o700, None).expect("stage");
         assert_eq!(
             pool_placement::run(&source, "place", "b")
-                .expect_err("copy")
+                .expect_err("queued label")
                 .kind,
-            "pool-placement-copy"
+            "pool-placement-collision"
         );
         assert_eq!(
             pool_placement::run(&source, "retire", "a")
                 .expect_err("active")
                 .kind,
             "pool-retire-selected"
+        );
+        atomic_file(&stage, "a", b"duplicate active", uid, uid, 0o700, None)
+            .expect("stage active label");
+        assert_eq!(
+            pool_placement::run(&source, "place", "a")
+                .expect_err("active label collision")
+                .kind,
+            "pool-placement-collision"
+        );
+        atomic_file(
+            &source,
+            ".credentials.json.pool-c",
+            b"already resting",
+            uid,
+            uid,
+            0o700,
+            None,
+        )
+        .expect("resting label");
+        assert_eq!(
+            pool_placement::run(&source, "place", "c")
+                .expect_err("resting label collision")
+                .kind,
+            "pool-placement-collision"
         );
         assert_eq!(
             pool_placement::run(&source, "retire", "b")
@@ -5308,13 +5462,41 @@ mod tests {
         .expect("live lease");
         let directory = open_dir(&source, uid, uid, 0o700).expect("source");
         let _source_lock = lock_with(&directory, FlockArg::LockExclusive).expect("source lock");
-        assert!(
+        assert_eq!(
             apply_pool_locked(&source, &directory)
                 .expect("deferred")
-                .is_none()
+                .expect("blocker report")["act"],
+            "pool-switch-deferred"
         );
         assert_eq!(read_pool_selection(&source).expect("selection").active, "a");
         assert!(read_pool_journal(&source).expect("journal").is_none());
+    }
+
+    /// # Panics
+    /// Panics only if the synthetic missing target stops the settled source or loses its blocker.
+    /// ´test:unit:claude-pool-missing-target-defers-with-blocker´
+    #[test]
+    fn claude_pool_missing_target_defers_with_blocker() {
+        let (root, source) = pool_fixture();
+        fs::remove_file(source.join(".credentials.json.pool-b")).expect("remove target");
+        let uid = owner_identity().0;
+        let directory = open_dir(&source, uid, uid, 0o700).expect("source");
+        let source_lock = lock_with(&directory, FlockArg::LockExclusive).expect("source lock");
+        let act = apply_pool_locked(&source, &directory)
+            .expect("settled source stays usable")
+            .expect("deferred act");
+        assert_eq!(act["act"], "pool-switch-deferred");
+        assert!(
+            act["blocker"]
+                .as_str()
+                .expect("blocker")
+                .contains("target source is absent")
+        );
+        assert_eq!(read_pool_selection(&source).expect("selection").active, "a");
+        assert!(read_pool_journal(&source).expect("journal").is_none());
+        drop(source_lock);
+        let state = private_claude_pool_state_at(root.path()).expect("pool state");
+        assert_eq!(state["blocker"], act["blocker"]);
     }
 
     /// # Panics
@@ -5366,6 +5548,7 @@ mod tests {
                 schema: 1,
                 revision: 0,
                 desired: None,
+                blocker: None,
             },
         )
         .expect("initial intent");
@@ -5374,6 +5557,11 @@ mod tests {
         assert_eq!(report["state"], "applied");
         assert_eq!(report["active"], "b");
         assert_eq!(report["selection_generation"], 1);
+        assert_eq!(report["request_revision"], 1);
+        assert_eq!(
+            read_pool_intent(&source).expect("settled intent").revision,
+            1
+        );
         assert_eq!(read_pool_selection(&source).expect("selection").active, "b");
     }
 
@@ -5423,12 +5611,12 @@ mod tests {
         move_pool_slot(&directory, ".credentials.json", ".credentials.json.pool-a")
             .expect("first move");
         assert_eq!(
-            reconcile_pool_locked(&source, &directory, Some(2))
+            reconcile_pool_locked(&source, &directory, Some(2), true)
                 .expect_err("stale generation")
                 .kind,
             "pool-stale-generation"
         );
-        let result = reconcile_pool_locked(&source, &directory, Some(0)).expect("reconcile");
+        let result = reconcile_pool_locked(&source, &directory, Some(0), true).expect("reconcile");
         assert_eq!(result["decision"], "rolled-back");
         assert_eq!(read_pool_selection(&source).expect("selection").active, "a");
         assert_eq!(
@@ -5438,6 +5626,110 @@ mod tests {
         assert_eq!(
             fs::read(source.join(".credentials.json.pool-b")).expect("resting"),
             b"member-b"
+        );
+    }
+
+    /// # Panics
+    /// Panics only if a request recorded during the synthetic pending move is lost.
+    /// ´test:unit:claude-pool-previous-member-request-survives-pending-application´
+    #[test]
+    fn claude_pool_previous_member_request_survives_pending_application() {
+        let (root, source) = pool_fixture();
+        let uid = owner_identity().0;
+        let directory = open_dir(&source, uid, uid, 0o700).expect("source");
+        let _source_lock = lock_with(&directory, FlockArg::LockExclusive).expect("source lock");
+        let journal = ClaudePoolJournal {
+            schema: 1,
+            phase: "pending".to_owned(),
+            previous: "a".to_owned(),
+            target: "b".to_owned(),
+            generation: 0,
+            revision: 1,
+            directory_device: fstat(&directory).expect("identity").st_dev,
+            directory_inode: fstat(&directory).expect("identity").st_ino,
+            previous_stamp: pool_slot_stamp(&directory, ".credentials.json")
+                .expect("old stamp")
+                .expect("old"),
+            target_stamp: pool_slot_stamp(&directory, ".credentials.json.pool-b")
+                .expect("target stamp")
+                .expect("target"),
+            started_at_unix_ms: now_milliseconds().expect("clock"),
+            settled_at_unix_ms: None,
+            reconciliation: None,
+        };
+        write_pool_record(&source, ".pool-switch.json", &journal).expect("journal");
+        move_pool_slot(&directory, ".credentials.json", ".credentials.json.pool-a")
+            .expect("first move");
+        let busy = private_claude_pool_state_at(root.path()).expect("mid-switch state");
+        assert_eq!(busy["state"], "busy");
+        assert!(busy.get("members").is_none());
+        let recorded = record_private_claude_pool_switch_at(root.path(), "a", 1)
+            .expect("record previous while source lock is held");
+        assert_eq!(recorded["request_revision"], 2);
+        assert_eq!(
+            read_pool_intent(&source)
+                .expect("intent")
+                .desired
+                .as_deref(),
+            Some("a")
+        );
+        move_pool_slot(&directory, ".credentials.json.pool-b", ".credentials.json")
+            .expect("second move");
+        atomic_file(
+            &source,
+            ".signin-pool-active",
+            b"b\n",
+            uid,
+            uid,
+            0o700,
+            None,
+        )
+        .expect("target marker");
+        reconcile_pool_locked(&source, &directory, None, false).expect("normal completion");
+        assert_eq!(read_pool_selection(&source).expect("target").active, "b");
+        apply_pool_locked(&source, &directory).expect("next authority switches back");
+        assert_eq!(read_pool_selection(&source).expect("previous").active, "a");
+        assert_eq!(read_pool_intent(&source).expect("intent").revision, 2);
+    }
+
+    /// # Panics
+    /// Panics if a post-record reconciliation refusal is reported as clean.
+    /// ´test:unit:claude-pool-post-record-refusal-is-uncertain´
+    #[test]
+    fn claude_pool_post_record_refusal_is_uncertain() {
+        let (root, source) = pool_fixture();
+        let uid = owner_identity().0;
+        let directory = open_dir(&source, uid, uid, 0o700).expect("source");
+        let stat = fstat(&directory).expect("directory identity");
+        let wrong_previous = pool_slot_stamp(&directory, ".credentials.json.pool-b")
+            .expect("stamp")
+            .expect("resting");
+        write_pool_record(
+            &source,
+            ".pool-switch.json",
+            &ClaudePoolJournal {
+                schema: 1,
+                phase: "pending".to_owned(),
+                previous: "a".to_owned(),
+                target: "b".to_owned(),
+                generation: 0,
+                revision: 1,
+                directory_device: stat.st_dev,
+                directory_inode: stat.st_ino,
+                previous_stamp: wrong_previous,
+                target_stamp: wrong_previous,
+                started_at_unix_ms: now_milliseconds().expect("clock"),
+                settled_at_unix_ms: None,
+                reconciliation: None,
+            },
+        )
+        .expect("pending journal");
+        let refused = record_private_claude_pool_switch_at(root.path(), "a", 1)
+            .expect_err("reconciliation rejects mismatched stamp");
+        assert_eq!(refused.status, 3);
+        assert_eq!(
+            read_pool_intent(&source).expect("recorded intent").revision,
+            2
         );
     }
 
@@ -5539,7 +5831,7 @@ mod tests {
             None,
         )
         .expect("commit marker");
-        let result = reconcile_pool_locked(&source, &directory, Some(0)).expect("reconcile");
+        let result = reconcile_pool_locked(&source, &directory, Some(0), true).expect("reconcile");
         assert_eq!(result["decision"], "completed");
         assert_eq!(read_pool_selection(&source).expect("selection").active, "b");
         assert_eq!(
@@ -5921,6 +6213,21 @@ esac
             fs::Permissions::from_mode(0o600),
         )
         .expect("authority mode");
+        atomic_file(
+            &root.path().join("lanes"),
+            ".claude-private-active",
+            b"active\n",
+            owner_identity().0,
+            owner_identity().0,
+            0o700,
+            None,
+        )
+        .expect("legacy private marker");
+        assert!(!private_pool_enabled(&source).expect("single-source compatibility"));
+        assert_eq!(
+            inspect_private_claude_source_at(root.path()).expect("single-source authority read")["expires_at_ms"],
+            FAR_FUTURE_MS
+        );
         let uid = owner_identity().0;
         atomic_file(
             &source,
@@ -5949,6 +6256,7 @@ esac
                 schema: 1,
                 revision: 0,
                 desired: None,
+                blocker: None,
             },
         )
         .expect("initial intent");

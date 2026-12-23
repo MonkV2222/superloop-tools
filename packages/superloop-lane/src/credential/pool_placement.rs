@@ -42,13 +42,17 @@ fn check_area_layout(source: &Path, name: &str, area: &OwnedFd) -> Result<(), La
 }
 
 fn placement_record(source: &Path) -> Result<Option<Placement>, LaneError> {
+    placement_record_as(source, owner_identity().0)
+}
+
+fn placement_record_as(source: &Path, uid: u32) -> Result<Option<Placement>, LaneError> {
     let path = source.join(".pool-placement.json");
     let Some(bytes) = crate::pinned::read_private_optional(
         source
             .parent()
             .ok_or_else(|| failure("pool-placement", "source parent absent"))?,
         &path,
-        owner_identity().0,
+        uid,
         0o600,
         4096,
     )
@@ -70,6 +74,12 @@ fn placement_record(source: &Path) -> Result<Option<Placement>, LaneError> {
 
 pub(super) fn unsettled(source: &Path) -> Result<bool, LaneError> {
     Ok(placement_record(source)?.is_some_and(|record| record.phase == "pending"))
+}
+
+pub(super) fn pending_place_member(source: &Path, uid: u32) -> Result<Option<String>, LaneError> {
+    Ok(placement_record_as(source, uid)?
+        .filter(|record| record.phase == "pending" && record.action == "place")
+        .map(|record| record.member))
 }
 
 fn slot(area: &OwnedFd, name: &str) -> Result<Option<FileStamp>, LaneError> {
@@ -180,6 +190,20 @@ pub(super) fn run(source: &Path, action: &str, member: &str) -> Result<Value, La
     let retired = checked_area(source, ".pool-retired")?;
     check_area_layout(source, ".pool-staging", &staging)?;
     check_area_layout(source, ".pool-retired", &retired)?;
+    if action == "place"
+        && (selection
+            .as_ref()
+            .is_some_and(|selection| selection.active == member)
+            || intent
+                .as_ref()
+                .is_some_and(|intent| intent.desired.as_deref() == Some(member))
+            || slot(&retired, member)?.is_some())
+    {
+        return Err(failure(
+            "pool-placement-collision",
+            "label in use; choose an unused suffix",
+        ));
+    }
     let resting_name = pool_member_slot(member);
     let (from, source_name, to, target_name) = if action == "place" {
         (&staging, member, &directory, resting_name.as_str())
@@ -196,6 +220,22 @@ pub(super) fn run(source: &Path, action: &str, member: &str) -> Result<Value, La
         return Err(failure(
             "pool-placement-recovery",
             "another placement is pending",
+        ));
+    }
+    if action == "place"
+        && before.is_none()
+        && after.is_some()
+        && saved.as_ref().is_none_or(|record| {
+            record.phase != "pending"
+                && !(record.phase == "complete"
+                    && record.action == action
+                    && record.member == member
+                    && after == Some(record.stamp))
+        })
+    {
+        return Err(failure(
+            "pool-placement-collision",
+            "label in use; choose an unused suffix",
         ));
     }
     let stamp = if let Some(record) = saved.as_ref().filter(|record| record.phase == "pending") {
@@ -220,8 +260,16 @@ pub(super) fn run(source: &Path, action: &str, member: &str) -> Result<Value, La
     };
     if before.is_some() && after.is_some() {
         return Err(failure(
-            "pool-placement-copy",
-            "source and destination both contain a member",
+            if action == "retire" {
+                "pool-retire-collision"
+            } else {
+                "pool-placement-copy"
+            },
+            if action == "retire" {
+                "retired label is occupied"
+            } else {
+                "source and destination both contain a member"
+            },
         ));
     }
     if before.is_some_and(|actual| actual != stamp)
@@ -250,13 +298,24 @@ pub(super) fn run(source: &Path, action: &str, member: &str) -> Result<Value, La
         )?;
     }
     if before.is_some() {
-        move_member(from, source_name, to, target_name)?;
+        move_member(from, source_name, to, target_name).map_err(super::uncertain_after_record)?;
     }
-    if slot(to, target_name)? != Some(stamp) || slot(from, source_name)?.is_some() {
-        return Err(failure(
+    #[cfg(debug_assertions)]
+    if action == "place" && std::env::var_os("SUPERLOOP_POOL_PLACE_STOP_AFTER_RENAME").is_some() {
+        return Err(super::uncertain_after_record(failure(
+            "pool-placement-test-stop",
+            "after rename",
+        )));
+    }
+    if slot(to, target_name).map_err(super::uncertain_after_record)? != Some(stamp)
+        || slot(from, source_name)
+            .map_err(super::uncertain_after_record)?
+            .is_some()
+    {
+        return Err(super::uncertain_after_record(failure(
             "pool-placement-recovery",
             "moved member identity is uncertain",
-        ));
+        )));
     }
     write_pool_record(
         source,
@@ -268,7 +327,8 @@ pub(super) fn run(source: &Path, action: &str, member: &str) -> Result<Value, La
             phase: "complete".to_owned(),
             stamp,
         },
-    )?;
+    )
+    .map_err(super::uncertain_after_record)?;
     Ok(json!({"action":action,"member":member,"changed":true,"state":"complete"}))
 }
 

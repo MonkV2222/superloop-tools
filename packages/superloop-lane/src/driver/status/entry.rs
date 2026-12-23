@@ -172,6 +172,10 @@ pub fn pool_state(owner_home: &Path, loop_name: &str) -> Result<serde_json::Valu
 }
 
 fn join_pool_readings(snapshot: &mut serde_json::Value, host: &Path) -> Result<(), String> {
+    if snapshot["state"] == "busy" {
+        snapshot["observation"] = serde_json::json!("private-busy");
+        return Ok(());
+    }
     let path = host.join("lane-pool.json");
     let associations = crate::signin_home::claude_pool_import::prior_reading_associations(host)
         .unwrap_or_default();
@@ -276,6 +280,10 @@ mod tests {
         fs::write(host.path().join("lane-pool.json"), b"corrupt").expect("corrupt record");
         join_pool_readings(&mut snapshot, host.path()).expect("corrupt is unavailable");
         assert_eq!(snapshot["members"][0]["reading"]["state"], "absent");
+        let mut busy = serde_json::json!({"state":"busy","journal":{"phase":"pending"}});
+        join_pool_readings(&mut busy, host.path()).expect("private move is busy");
+        assert_eq!(busy["observation"], "private-busy");
+        assert!(busy.get("members").is_none());
     }
 
     /// # Panics

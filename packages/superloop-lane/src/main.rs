@@ -1070,6 +1070,9 @@ fn claude_provider_entry(raw: &[std::ffi::OsString]) -> std::process::ExitCode {
         [_, request, _loop_name, member] if request == "pool-place" => {
             superloop_lane::credential::place_private_claude_pool_member(&member.to_string_lossy())
         }
+        [_, request, _loop_name, member] if request == "pool-init" => {
+            superloop_lane::credential::initialize_private_claude_pool(&member.to_string_lossy())
+        }
         [_, request, _loop_name, member] if request == "pool-retire" => {
             superloop_lane::credential::retire_private_claude_pool_member(&member.to_string_lossy())
         }
@@ -1140,43 +1143,43 @@ fn claude_provider_entry(raw: &[std::ffi::OsString]) -> std::process::ExitCode {
                 std::process::ExitCode::from(1)
             }
         }
-        Err(error) => claude_provider_error(&error),
+        Err(error) => claude_provider_error(
+            &error,
+            raw.get(1)
+                .is_some_and(|request| request.to_string_lossy().starts_with("pool-")),
+        ),
     }
 }
 
-fn claude_provider_error(error: &LaneError) -> std::process::ExitCode {
-    let status = if error.kind.starts_with("pool-") {
-        if matches!(
-            error.kind,
-            "pool-stale-revision"
-                | "pool-stale-generation"
-                | "pool-uninitialized"
-                | "pool-member"
-                | "pool-no-interruption"
-                | "pool-reconcile-busy"
-                | "pool-revision"
-        ) {
-            1
-        } else {
-            3
-        }
+fn claude_provider_error(error: &LaneError, pool_request: bool) -> std::process::ExitCode {
+    let (status, report) = claude_provider_error_report(error, pool_request);
+    if let Some(report) = report {
+        let _written = writeln!(io::stdout().lock(), "{report}");
+    }
+    let _written = writeln!(io::stderr().lock(), "{error}");
+    std::process::ExitCode::from(status)
+}
+
+fn claude_provider_error_report(
+    error: &LaneError,
+    pool_request: bool,
+) -> (u8, Option<serde_json::Value>) {
+    let status = if pool_request {
+        if error.status == 3 { 3 } else { 1 }
     } else {
         error.status
     };
-    if error.kind.starts_with("pool-") {
+    let report = if pool_request {
         let changed = if status == 3 {
             serde_json::json!("unknown")
         } else {
             serde_json::json!(false)
         };
-        let _written = writeln!(
-            io::stdout().lock(),
-            "{}",
-            serde_json::json!({"changed":changed,"error":error.kind})
-        );
-    }
-    let _written = writeln!(io::stderr().lock(), "{error}");
-    std::process::ExitCode::from(status)
+        Some(serde_json::json!({"changed":changed,"error":error.kind}))
+    } else {
+        None
+    };
+    (status, report)
 }
 
 fn main() -> std::process::ExitCode {
@@ -1261,6 +1264,38 @@ fn refusal_line(error: &LaneError, wall_seconds: f64) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// # Panics
+    /// Panics only if the synthetic provider phase loses its refusal status or changed value.
+    /// ´test:unit:claude-pool-provider-refusals-report-mutation-phase´
+    #[test]
+    fn claude_pool_provider_refusals_report_mutation_phase() {
+        let before = super::LaneError::input("credential-path", "private home absent");
+        let (status, report) = super::claude_provider_error_report(&before, true);
+        assert_eq!(status, 1);
+        assert_eq!(report.expect("clean refusal")["changed"], false);
+        for kind in [
+            "pool-stale-generation",
+            "pool-no-interruption",
+            "pool-placement-collision",
+        ] {
+            let clean = super::LaneError::operation(kind, "synthetic clean refusal");
+            let (status, report) = super::claude_provider_error_report(&clean, true);
+            assert_eq!(status, 1);
+            assert_eq!(report.expect("clean pool refusal")["changed"], false);
+        }
+        let after = super::LaneError {
+            status: 3,
+            kind: "pool-reconcile-required",
+            detail: "journal uncertain".to_owned(),
+        };
+        let (status, report) = super::claude_provider_error_report(&after, true);
+        assert_eq!(status, 3);
+        assert_eq!(report.expect("uncertain refusal")["changed"], "unknown");
+        let (status, report) = super::claude_provider_error_report(&before, false);
+        assert_eq!(status, 2);
+        assert!(report.is_none());
+    }
+
     /// # Panics
     /// Panics if a gated Claude credential exercise reaches descriptor or owner-home access.
     /// ´test:unit:claude-credential-exercise-refuses-before-private-custody´
