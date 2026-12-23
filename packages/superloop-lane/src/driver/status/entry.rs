@@ -112,9 +112,10 @@ fn loop_for_run_at(
     Ok(Some((owner_home.to_path_buf(), loop_name)))
 }
 
-fn private_claude_lease(
+fn private_claude_request(
     owner_home: &Path,
     loop_name: &str,
+    request: &str,
 ) -> Result<Option<serde_json::Value>, String> {
     let settings = crate::settings::Settings::read(
         &owner_home
@@ -133,12 +134,73 @@ fn private_claude_lease(
         entry,
         loop_name,
         Path::new(driver),
-        "lease-state",
+        request,
         &[],
         deadline,
     )
     .map(Some)
     .map_err(|error| error.to_string())
+}
+
+fn private_claude_lease(
+    owner_home: &Path,
+    loop_name: &str,
+) -> Result<Option<serde_json::Value>, String> {
+    private_claude_request(owner_home, loop_name, "lease-state")
+}
+
+/// Compose the entered Claude roster with host-owned usage observations.
+/// # Errors
+/// Refuses an unregistered loop or an unavailable private entry.
+pub fn pool_state(owner_home: &Path, loop_name: &str) -> Result<serde_json::Value, String> {
+    let registry_file = loop_home::registry_path(
+        std::env::var_os("ENTER_LOOP_REGISTRY").as_deref(),
+        owner_home,
+    );
+    let registry = loop_home::load_registry(&registry_file).map_err(|error| error.to_string())?;
+    registry
+        .row(loop_name, owner_home)
+        .map_err(|error| error.to_string())?;
+    let mut snapshot = private_claude_request(owner_home, loop_name, "pool-state")?
+        .ok_or("private pool state absent")?;
+    let host = owner_home
+        .join(".config/loops")
+        .join(loop_name)
+        .join("claude");
+    join_pool_readings(&mut snapshot, &host)?;
+    Ok(snapshot)
+}
+
+fn join_pool_readings(snapshot: &mut serde_json::Value, host: &Path) -> Result<(), String> {
+    let path = host.join("lane-pool.json");
+    let associations = crate::signin_home::claude_pool_import::prior_reading_associations(host)
+        .unwrap_or_default();
+    let unique_legacy = (associations.len() == 1).then(|| associations[0].0.as_str());
+    let members = snapshot["members"]
+        .as_array_mut()
+        .ok_or("private roster invalid")?;
+    for row in members {
+        let label = row["member"]
+            .as_str()
+            .ok_or("private member label absent")?
+            .to_owned();
+        let reading = lane_lifecycle::pool_member_observation(&path, &label).or_else(|| {
+            (unique_legacy == Some(label.as_str()))
+                .then(|| lane_lifecycle::pool_legacy_observation(&path))
+                .flatten()
+        });
+        row["reading"] = reading.unwrap_or_else(|| serde_json::json!({"state":"absent"}));
+        if let Some((_, prior)) = associations.iter().find(|(member, _)| member == &label) {
+            row["prior_reading_member"] = serde_json::json!(prior);
+        }
+    }
+    if unique_legacy.is_none()
+        && let Some(legacy) = lane_lifecycle::pool_legacy_observation(&path)
+    {
+        snapshot["unassociated_legacy_reading"] = legacy;
+    }
+    snapshot["observation"] = serde_json::json!("host-reading-joined");
+    Ok(())
 }
 
 fn reported_private_lease(
@@ -194,6 +256,27 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::PermissionsExt as _;
+
+    /// # Panics
+    /// Panics only if the synthetic host record cannot be written or joined.
+    /// ´test:unit:claude-pool-state-joins-readings-and-keeps-absence-explicit´
+    #[test]
+    fn claude_pool_state_joins_readings_and_keeps_absence_explicit() {
+        let host = tempfile::tempdir().expect("host");
+        let record = serde_json::json!({"schema":2,"members":{"a":{
+            "member":"a","selection_generation":4,"status":"allowed",
+            "observed_at":200,"run_dir":"R","dispatch_started_unix_ms":1000}}});
+        fs::write(host.path().join("lane-pool.json"), record.to_string()).expect("record");
+        let mut snapshot = serde_json::json!({"active":"b","selection_generation":5,
+            "members":[{"member":"a","placement":"resting"},
+                {"member":"b","placement":"active"}]});
+        join_pool_readings(&mut snapshot, host.path()).expect("join");
+        assert_eq!(snapshot["members"][0]["reading"]["selection_generation"], 4);
+        assert_eq!(snapshot["members"][1]["reading"]["state"], "absent");
+        fs::write(host.path().join("lane-pool.json"), b"corrupt").expect("corrupt record");
+        join_pool_readings(&mut snapshot, host.path()).expect("corrupt is unavailable");
+        assert_eq!(snapshot["members"][0]["reading"]["state"], "absent");
+    }
 
     /// # Panics
     /// Panics if one registered run cannot show both its stale grant and lease.

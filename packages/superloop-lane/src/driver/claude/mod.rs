@@ -34,6 +34,7 @@ pub struct ClaudeBackend {
     private_custody: bool,
     workspace: Mutex<Option<workspace::WorkspaceGrant>>,
     charter_digest: Mutex<Option<String>>,
+    pool_selection: Mutex<Option<(String, u64)>>,
 }
 
 pub(crate) const SESSION_SETTINGS: &str = "{\"syncClaudeAiPlugins\":false,\"disableClaudeAiConnectors\":true,\"sandbox\":{\"enabled\":true,\"failIfUnavailable\":true}}\n";
@@ -111,6 +112,24 @@ impl ClaudeBackend {
         if path != expected {
             return Err("claude-custody-publish: destination differs from run binding".into());
         }
+        let member = report["authority"]["member"]
+            .as_str()
+            .ok_or("claude-custody-publish: member absent")?;
+        let generation = report["authority"]["selection_generation"]
+            .as_u64()
+            .ok_or("claude-custody-publish: generation absent")?;
+        *self
+            .pool_selection
+            .lock()
+            .map_err(|_| "claude-custody-publish: selection lock poisoned")? =
+            Some((member.to_owned(), generation));
+        lane_lifecycle::atomic_write(
+            &run_dir.join("claude-pool-selection.json"),
+            serde_json::json!({"member":member,"selection_generation":generation})
+                .to_string()
+                .as_bytes(),
+        )
+        .map_err(|error| format!("claude-custody-publish: selection evidence: {error}"))?;
         let digest = report["charter_sha256"]
             .as_str()
             .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
@@ -189,6 +208,25 @@ impl ClaudeUsageError {
 }
 
 impl Backend for ClaudeBackend {
+    fn pool_selection_required(&self) -> bool {
+        self.private_custody
+    }
+
+    fn pool_selection(&self) -> Option<(String, u64)> {
+        self.pool_selection.lock().ok()?.clone()
+    }
+
+    fn pool_legacy_association(&self, member: &str) -> bool {
+        if !self.private_custody {
+            return false;
+        }
+        let Some(home) = self.home.as_deref() else {
+            return false;
+        };
+        let associations = crate::signin_home::claude_pool_import::prior_reading_associations(home)
+            .unwrap_or_default();
+        associations.len() == 1 && associations[0].0 == member
+    }
     fn isolate_process_group(&self) -> bool {
         self.private_custody
     }
@@ -640,6 +678,7 @@ where
             == Some(std::ffi::OsStr::new("private")),
         workspace: Mutex::default(),
         charter_digest: Mutex::default(),
+        pool_selection: Mutex::default(),
     };
     let mut config = lane_lifecycle::parse_args(arguments).map_err(ClaudeUsageError::Shared)?;
     validate_resume(&backend, &mut config).map_err(ClaudeUsageError::Shared)?;

@@ -1651,18 +1651,28 @@ pub fn inspect_private_claude_lease() -> Result<Value, LaneError> {
 }
 
 fn inspect_claude_lease_at(home: &Path) -> Result<Value, LaneError> {
-    let (_guard, _) = entered_claude_home(home)?;
+    let (guard, _) = entered_claude_home(home)?;
     let source = home.join("lanes/claude");
     let owner = owner_identity().0;
     let directory = open_dir(&source, owner, owner, 0o700)?;
-    let _lock = lock_existing(&directory, FlockArg::LockShared)?;
-    match read_claude_lease(&source)? {
+    let lock = lock_existing(&directory, FlockArg::LockShared)?;
+    let mut report = match read_claude_lease(&source)? {
         Some(lease) => Ok(
             json!({"state":if lease.deadline_ms > now_milliseconds()? {"live"} else {"expired"},
             "run":lease.run,"deadline_ms":lease.deadline_ms}),
         ),
         None => Ok(json!({"state":"absent"})),
+    }?;
+    drop(lock);
+    drop(guard);
+    if private_pool_enabled(&source)? {
+        let selection = private_claude_pool_state_at(home)?;
+        report["selection"] = json!({"active":selection["active"],
+            "selection_generation":selection["selection_generation"],
+            "request_revision":selection["request_revision"],
+            "desired":selection["desired"],"journal":selection["journal"]});
     }
+    Ok(report)
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -2677,7 +2687,17 @@ fn publish_private_claude_source_at(
                 ));
             }
             write_claude_run(&destination, owner, authority)?;
-            Ok(json!({"expires_at_ms":authority.expires_ms}))
+            let selected = if private_pool_enabled(&source)? {
+                let record = read_pool_selection(&source)?;
+                Some(json!({"member":record.active,"selection_generation":record.generation}))
+            } else {
+                None
+            };
+            Ok(
+                json!({"expires_at_ms":authority.expires_ms,"selection":selected,
+                "member":selected.as_ref().map(|value| &value["member"]),
+                "selection_generation":selected.as_ref().map(|value| &value["selection_generation"])}),
+            )
         },
     )?;
     Ok(
@@ -3096,7 +3116,14 @@ fn issue_claude_lease_at(
         atomic_file(&source, CLAUDE_LEASE_FILE, &bytes, uid, uid, 0o700, None)?;
         let access_only: Value = serde_json::from_slice(&projection)
             .map_err(|_| failure("credential-publish", "projection cannot be encoded"))?;
-        Ok(json!({"lease_id":id,"run":run,"deadline_ms":deadline_ms,"authority":access_only}))
+        let selected = if private_pool_enabled(&source)? {
+            let record = read_pool_selection(&source)?;
+            Some(json!({"member":record.active,"selection_generation":record.generation}))
+        } else {
+            None
+        };
+        Ok(json!({"lease_id":id,"run":run,"deadline_ms":deadline_ms,
+            "authority":access_only,"selection":selected}))
     })
 }
 
@@ -5941,6 +5968,8 @@ esac
         fs::write(&program, reviewed_program).expect("restore reviewed program");
         let publication = publish_private_claude_source_at(root.path(), "run-1", "pure", 60)
             .expect("access-only publication");
+        assert_eq!(publication["authority"]["member"], "initial");
+        assert_eq!(publication["authority"]["selection_generation"], 0);
         let execution = PathBuf::from(publication["home"].as_str().expect("execution home"));
         assert_eq!(
             publication["charter_sha256"],

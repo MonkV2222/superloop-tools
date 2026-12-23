@@ -188,6 +188,24 @@ fn read_journal(host: &Path) -> Result<Option<Journal>> {
     Ok(Some(journal))
 }
 
+/// Return reviewed legacy reading labels without reading renewable authority.
+/// # Errors
+/// Refuses an unsafe or malformed import journal.
+pub fn prior_reading_associations(host: &Path) -> Result<Vec<(String, String)>> {
+    let Some(journal) = read_journal(host)? else {
+        return Ok(Vec::new());
+    };
+    if journal.phase != "complete" {
+        return Ok(Vec::new());
+    }
+    Ok(journal
+        .inventory
+        .members
+        .into_iter()
+        .filter_map(|row| row.prior_reading_member.map(|prior| (row.member, prior)))
+        .collect())
+}
+
 fn write_journal(host: &Path, journal: &Journal) -> Result<()> {
     let path = host.join(".pool-import.json");
     let bytes = serde_json::to_vec(journal).map_err(|_| "claude-pool-import-journal: encode")?;
