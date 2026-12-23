@@ -779,6 +779,581 @@ pub fn private_entry(args: &[String]) -> Result<String> {
     )
 }
 
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RollbackBound {
+    schema: u32,
+    first_loop: bool,
+    loop_name: String,
+    import_digest: String,
+    restore_active: String,
+    reason: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RollbackJournal {
+    schema: u32,
+    phase: String,
+    digest: String,
+    bound: RollbackBound,
+    stamps: Vec<Stamp>,
+    private_selected: String,
+    destination: PathBuf,
+    host_identity: DirectoryIdentity,
+    private_identity: DirectoryIdentity,
+    source_identity: DirectoryIdentity,
+    target_identity: Option<DirectoryIdentity>,
+}
+
+fn rollback_bound(path: &Path, loop_name: &str, imported: &Journal) -> Result<RollbackBound> {
+    let meta = metadata(path)?.ok_or("claude-pool-rollback-bound: absent")?;
+    if !path.is_absolute()
+        || !meta.is_file()
+        || meta.uid() != Uid::effective().as_raw()
+        || meta.mode() & 0o7777 != 0o600
+        || meta.nlink() != 1
+        || meta.len() > 4096
+    {
+        return Err("claude-pool-rollback-bound: custody unsafe".into());
+    }
+    let bound: RollbackBound = serde_json::from_slice(
+        &fs::read(path).map_err(|_| "claude-pool-rollback-bound: unreadable")?,
+    )
+    .map_err(|_| "claude-pool-rollback-bound: invalid")?;
+    if bound.schema != 1
+        || !bound.first_loop
+        || bound.loop_name != loop_name
+        || bound.import_digest != imported.preview_digest
+        || bound.restore_active != imported.inventory.active
+        || bound.reason.trim().is_empty()
+        || bound.reason.len() > 512
+    {
+        return Err("claude-pool-rollback-first-loop-bound: explicit original-active authorization required".into());
+    }
+    Ok(bound)
+}
+
+fn rollback_record(host: &Path) -> Result<Option<RollbackJournal>> {
+    let path = host.join(".pool-rollback.json");
+    let Some(meta) = metadata(&path)? else {
+        return Ok(None);
+    };
+    if !meta.is_file()
+        || meta.uid() != Uid::effective().as_raw()
+        || meta.mode() & 0o7777 != 0o600
+        || meta.nlink() != 1
+        || meta.len() > 32768
+    {
+        return Err("claude-pool-rollback-journal: custody unsafe".into());
+    }
+    let record: RollbackJournal = serde_json::from_slice(
+        &fs::read(path).map_err(|_| "claude-pool-rollback-journal: unreadable")?,
+    )
+    .map_err(|_| "claude-pool-rollback-journal: invalid")?;
+    if record.schema != 1 || !matches!(record.phase.as_str(), "pending" | "complete") {
+        return Err("claude-pool-rollback-journal: invalid".into());
+    }
+    Ok(Some(record))
+}
+
+fn save_rollback(host: &Path, record: &RollbackJournal) -> Result<()> {
+    let bytes = serde_json::to_vec(record).map_err(|_| "claude-pool-rollback-journal: encode")?;
+    let mut file = tempfile::Builder::new()
+        .prefix(".pool-rollback.next.")
+        .tempfile_in(host)
+        .map_err(|_| "claude-pool-rollback-journal: stage")?;
+    file.write_all(&bytes)
+        .and_then(|()| file.as_file().sync_all())
+        .map_err(|_| "claude-pool-rollback-journal: write")?;
+    file.persist(host.join(".pool-rollback.json"))
+        .map_err(|_| "claude-pool-rollback-journal: publish")?;
+    File::open(host)
+        .and_then(|file| file.sync_all())
+        .map_err(|_| "claude-pool-rollback-journal: sync".into())
+}
+
+fn private_selected(source: &Path, uid: u32) -> Result<String> {
+    let marker = source.join(".signin-pool-active");
+    regular(&marker, uid)?.ok_or("claude-pool-rollback-selection: marker absent")?;
+    let value = fs::read_to_string(marker)
+        .map_err(|_| "claude-pool-rollback-selection: marker unreadable")?;
+    let selected = value
+        .strip_suffix('\n')
+        .ok_or("claude-pool-rollback-selection: marker invalid")?;
+    if !valid_label(selected) {
+        return Err("claude-pool-rollback-selection: marker invalid".into());
+    }
+    Ok(selected.to_owned())
+}
+
+fn private_slot(source: &Path, selected: &str, member: &str) -> PathBuf {
+    if selected == member {
+        source.join(".credentials.json")
+    } else {
+        source.join(format!(".credentials.json.pool-{member}"))
+    }
+}
+
+fn rollback_destination(owner: &Path, loop_name: &str, imported: &Journal) -> Result<PathBuf> {
+    let old = owner.join(format!(".claude-{loop_name}"));
+    let current = owner.join(".config/loops").join(loop_name).join("claude");
+    let parent = imported
+        .inventory
+        .members
+        .first()
+        .and_then(|row| row.former_host_path.parent())
+        .ok_or("claude-pool-rollback-provenance: missing former home")?;
+    if parent != old && parent != current {
+        return Err("claude-pool-rollback-provenance: former home unsupported".into());
+    }
+    for row in &imported.inventory.members {
+        if row.former_host_path.parent() != Some(parent)
+            || row.former_host_path.file_name() != Some(row.source_name.as_ref())
+        {
+            return Err("claude-pool-rollback-provenance: member location differs".into());
+        }
+    }
+    Ok(parent.to_path_buf())
+}
+
+#[allow(clippy::too_many_lines)]
+fn rollback_preview(
+    owner: &Path,
+    loop_name: &str,
+    bound_path: &Path,
+) -> Result<(String, RollbackJournal)> {
+    let host = owner.join(".config/loops").join(loop_name).join("claude");
+    let private = owner.join(".var/loops").join(loop_name).join("private");
+    let source = private.join("lanes/claude");
+    let imported = read_journal(&host)?.ok_or("claude-pool-rollback-import: journal absent")?;
+    if imported.phase != "complete" {
+        return Err("claude-pool-rollback-import: import unsettled".into());
+    }
+    let bound = rollback_bound(bound_path, loop_name, &imported)?;
+    let destination = rollback_destination(owner, loop_name, &imported)?;
+    let selected = private_selected(
+        &source,
+        metadata(&private)?
+            .ok_or("claude-pool-rollback-custody: private home absent")?
+            .uid(),
+    )?;
+    let selection: serde_json::Value = serde_json::from_slice(
+        &fs::read(source.join(".pool-selection.json"))
+            .map_err(|_| "claude-pool-rollback-selection: record unreadable")?,
+    )
+    .map_err(|_| "claude-pool-rollback-selection: record invalid")?;
+    if selection["active"] != selected || selection["schema"] != 1 {
+        return Err("claude-pool-rollback-selection: marker and record differ".into());
+    }
+    if let Some(meta) = metadata(&source.join(".pool-switch.json"))? {
+        if !meta.is_file()
+            || meta.uid()
+                != metadata(&private)?
+                    .ok_or("claude-pool-rollback-custody: private home absent")?
+                    .uid()
+        {
+            return Err("claude-pool-rollback-selection: switch journal unsafe".into());
+        }
+        let switch: serde_json::Value = serde_json::from_slice(
+            &fs::read(source.join(".pool-switch.json"))
+                .map_err(|_| "claude-pool-rollback-selection: switch journal unreadable")?,
+        )
+        .map_err(|_| "claude-pool-rollback-selection: switch journal invalid")?;
+        if switch["phase"] == "pending" {
+            return Err("claude-pool-rollback-selection: switch unsettled".into());
+        }
+    }
+    let target_meta = metadata(&destination)?;
+    if let Some(meta) = &target_meta
+        && (!meta.is_dir()
+            || meta.uid() != Uid::effective().as_raw()
+            || meta.mode() & 0o7777 != 0o700)
+    {
+        return Err("claude-pool-rollback-custody: former home unsafe".into());
+    }
+    let private_meta =
+        metadata(&private)?.ok_or("claude-pool-rollback-custody: private home absent")?;
+    let host_meta = metadata(&host)?.ok_or("claude-pool-rollback-custody: host home absent")?;
+    let source_meta = metadata(&source)?.ok_or("claude-pool-rollback-custody: source absent")?;
+    let target_parent = destination
+        .parent()
+        .ok_or("claude-pool-rollback-destination: parent absent")?;
+    let parent_meta =
+        metadata(target_parent)?.ok_or("claude-pool-rollback-destination: parent absent")?;
+    if !parent_meta.is_dir()
+        || parent_meta.uid() != Uid::effective().as_raw()
+        || parent_meta.mode() & 0o7777 != 0o700
+    {
+        return Err("claude-pool-rollback-custody: destination parent unsafe".into());
+    }
+    if [
+        host_meta.dev(),
+        source_meta.dev(),
+        parent_meta.dev(),
+        target_meta
+            .as_ref()
+            .map_or_else(|| private_meta.dev(), fs::Metadata::dev),
+    ]
+    .into_iter()
+    .any(|device| device != private_meta.dev())
+    {
+        return Err("claude-pool-rollback-cross-device: source and destination differ".into());
+    }
+    let mut stamps = Vec::new();
+    for row in &imported.inventory.members {
+        let slot = private_slot(&source, &selected, &row.member);
+        let retired = source.join(".pool-retired").join(&row.member);
+        let live = regular(
+            &slot,
+            metadata(&private)?
+                .ok_or("claude-pool-rollback-custody: private home absent")?
+                .uid(),
+        )?;
+        let retired_stamp = regular(
+            &retired,
+            metadata(&private)?
+                .ok_or("claude-pool-rollback-custody: private home absent")?
+                .uid(),
+        )?;
+        if live.is_some() == retired_stamp.is_some() || metadata(&row.former_host_path)?.is_some() {
+            return Err("claude-pool-rollback-copy-or-missing: member ambiguous".into());
+        }
+        stamps.push(
+            live.or(retired_stamp)
+                .ok_or("claude-pool-rollback-copy-or-missing: member absent")?,
+        );
+    }
+    let plan = json!({"schema":1,"bound":bound,"import_digest":imported.preview_digest,
+        "destination":destination,"selected":selected,"stamps":stamps,
+        "private":private,"host":host,
+        "host_identity":[host_meta.dev(),host_meta.ino()],
+        "private_identity":[private_meta.dev(),private_meta.ino()],
+        "source_identity":[source_meta.dev(),source_meta.ino()],
+        "destination_identity":target_meta.as_ref().map(|meta| [meta.dev(),meta.ino()])});
+    let plan_digest = digest(plan.to_string().as_bytes());
+    Ok((
+        plan_digest.clone(),
+        RollbackJournal {
+            schema: 1,
+            phase: "pending".to_owned(),
+            digest: plan_digest,
+            bound,
+            stamps,
+            private_selected: selected,
+            destination,
+            host_identity: DirectoryIdentity {
+                device: host_meta.dev(),
+                inode: host_meta.ino(),
+            },
+            private_identity: DirectoryIdentity {
+                device: private_meta.dev(),
+                inode: private_meta.ino(),
+            },
+            source_identity: DirectoryIdentity {
+                device: source_meta.dev(),
+                inode: source_meta.ino(),
+            },
+            target_identity: target_meta.as_ref().map(|meta| DirectoryIdentity {
+                device: meta.dev(),
+                inode: meta.ino(),
+            }),
+        },
+    ))
+}
+
+#[allow(clippy::too_many_lines)]
+fn rollback_apply(
+    owner: &Path,
+    loop_name: &str,
+    bound_path: &Path,
+    expected: &str,
+) -> Result<String> {
+    let host = owner.join(".config/loops").join(loop_name).join("claude");
+    let private = owner.join(".var/loops").join(loop_name).join("private");
+    let source = private.join("lanes/claude");
+    let uid = metadata(&private)?
+        .ok_or("claude-pool-rollback-custody: private home absent")?
+        .uid();
+    let owner_fd = super::claude_fs::Directory::open(owner, owner, false)?;
+    let source_fd = pinned_dir(
+        &*owner_fd.file,
+        &Path::new(".var/loops")
+            .join(loop_name)
+            .join("private/lanes/claude"),
+    )?;
+    let source_lock = locked_file(&source_fd, ".refresh.lock", uid)?;
+    let intent_lock = locked_file(&source_fd, ".pool-intent.lock", uid)?;
+    let imported = read_journal(&host)?.ok_or("claude-pool-rollback-import: journal absent")?;
+    if imported.phase != "complete" {
+        return Err("claude-pool-rollback-import: import unsettled".into());
+    }
+    let bound = rollback_bound(bound_path, loop_name, &imported)?;
+    let mut record = if let Some(record) = rollback_record(&host)? {
+        if record.digest != expected
+            || record.bound != bound
+            || record.stamps.len() != imported.inventory.members.len()
+        {
+            return Err("claude-pool-rollback-journal: request differs".into());
+        }
+        record
+    } else {
+        let (actual, record) = rollback_preview(owner, loop_name, bound_path)?;
+        if actual != expected {
+            return Err("claude-pool-rollback-digest: repeat --dry-run".into());
+        }
+        save_rollback(&host, &record)?;
+        stop_after("rollback-journal")?;
+        record
+    };
+    if record.phase == "complete" {
+        return Ok(json!({"outcome":"unchanged","digest":record.digest}).to_string());
+    }
+    if record.destination != rollback_destination(owner, loop_name, &imported)? {
+        return Err("claude-pool-rollback-provenance: destination changed".into());
+    }
+    for (path, identity) in [
+        (&host, record.host_identity),
+        (&private, record.private_identity),
+        (&source, record.source_identity),
+    ] {
+        let meta = metadata(path)?.ok_or("claude-pool-rollback-recovery: directory absent")?;
+        if meta.dev() != identity.device || meta.ino() != identity.inode {
+            return Err("claude-pool-rollback-recovery: directory replaced".into());
+        }
+    }
+    let marker = private.join("lanes/.claude-private-active");
+    if let Some(meta) = metadata(&marker)? {
+        if !meta.is_file()
+            || meta.uid() != uid
+            || meta.mode() & 0o7777 != 0o600
+            || meta.nlink() != 1
+        {
+            return Err("claude-pool-rollback-marker: custody unsafe".into());
+        }
+        fs::remove_file(&marker)
+            .map_err(|_| "claude-pool-rollback-marker: cannot close private gate")?;
+        File::open(private.join("lanes"))
+            .and_then(|file| file.sync_all())
+            .map_err(|_| "claude-pool-rollback-marker: sync failed")?;
+        stop_after("rollback-gate")?;
+    }
+    if metadata(&record.destination)?.is_none() {
+        use std::os::unix::fs::DirBuilderExt as _;
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&record.destination)
+            .map_err(|_| "claude-pool-rollback-destination: cannot create former home")?;
+        File::open(owner)
+            .and_then(|file| file.sync_all())
+            .map_err(|_| "claude-pool-rollback-destination: sync failed")?;
+    }
+    let target = super::claude_fs::Directory::open(owner, &record.destination, false)?;
+    let target_meta =
+        metadata(&record.destination)?.ok_or("claude-pool-rollback-destination: absent")?;
+    if !target_meta.is_dir() || target_meta.uid() != 0 || target_meta.mode() & 0o7777 != 0o700 {
+        return Err("claude-pool-rollback-destination: custody unsafe".into());
+    }
+    let target_identity = DirectoryIdentity {
+        device: target_meta.dev(),
+        inode: target_meta.ino(),
+    };
+    if let Some(expected_identity) = record.target_identity {
+        if expected_identity != target_identity {
+            return Err("claude-pool-rollback-recovery: destination replaced".into());
+        }
+    } else {
+        record.target_identity = Some(target_identity);
+        save_rollback(&host, &record)?;
+    }
+    stop_after("rollback-directory")?;
+    for (row, wanted) in imported.inventory.members.iter().zip(&record.stamps) {
+        let live = private_slot(&source, &record.private_selected, &row.member);
+        let retired = source.join(".pool-retired").join(&row.member);
+        let from_live = observed(&live, 0, uid)?;
+        let from_retired = observed(&retired, 0, uid)?;
+        let returned = observed(&row.former_host_path, 0, uid)?;
+        if [
+            from_live.is_some(),
+            from_retired.is_some(),
+            returned.is_some(),
+        ]
+        .into_iter()
+        .filter(|present| *present)
+        .count()
+            != 1
+        {
+            return Err("claude-pool-rollback-copy-or-missing: member ambiguous".into());
+        }
+        let actual = from_live
+            .or(from_retired)
+            .or(returned)
+            .ok_or("claude-pool-rollback-copy-or-missing: member absent")?
+            .0;
+        if actual != *wanted {
+            return Err("claude-pool-rollback-recovery: member identity changed".into());
+        }
+        if returned.is_none() {
+            let origin = if from_live.is_some() { &live } else { &retired };
+            let origin_parent = origin
+                .parent()
+                .ok_or("claude-pool-rollback-layout: source parent absent")?;
+            let origin_name = origin
+                .file_name()
+                .ok_or("claude-pool-rollback-layout: source name absent")?;
+            let retired_fd = pinned_dir(&source_fd, Path::new(".pool-retired"))?;
+            let origin_fd = if from_live.is_some() {
+                &source_fd
+            } else {
+                &retired_fd
+            };
+            let held = openat2(
+                origin_fd,
+                Path::new(origin_name),
+                OpenHow::new()
+                    .flags(OFlag::O_RDONLY | OFlag::O_CLOEXEC)
+                    .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS),
+            )
+            .map_err(|_| "claude-pool-rollback-custody: cannot pin member")?;
+            let stat =
+                fstat(&held).map_err(|_| "claude-pool-rollback-custody: cannot stat member")?;
+            if stat.st_dev != wanted.device
+                || stat.st_ino != wanted.inode
+                || stat.st_nlink != 1
+                || stat.st_mode & 0o7777 != 0o600
+                || stat.st_mode & libc::S_IFMT != libc::S_IFREG
+            {
+                return Err("claude-pool-rollback-custody: member changed".into());
+            }
+            fchown(&held, Some(Uid::from_raw(0)), Some(Gid::from_raw(0)))
+                .map_err(|_| "claude-pool-rollback-custody: mapped ownership unsupported")?;
+            stop_after("rollback-chown")?;
+            renameat2(
+                origin_fd,
+                Path::new(origin_name),
+                &*target.file,
+                row.source_name.as_str(),
+                RenameFlags::RENAME_NOREPLACE,
+            )
+            .map_err(|error| match error {
+                Errno::EXDEV => "claude-pool-rollback-cross-device: rename unsupported".to_owned(),
+                Errno::EEXIST => "claude-pool-rollback-collision: former slot occupied".to_owned(),
+                _ => "claude-pool-rollback-recovery: rename failed".to_owned(),
+            })?;
+            File::open(origin_parent)
+                .and_then(|file| file.sync_all())
+                .map_err(|_| "claude-pool-rollback-sync: private source failed")?;
+            File::open(&record.destination)
+                .and_then(|file| file.sync_all())
+                .map_err(|_| "claude-pool-rollback-sync: host destination failed")?;
+            stop_after("rollback-rename")?;
+        }
+    }
+    let marker_path = record.destination.join(".signin-pool-active");
+    if metadata(&marker_path)?.is_none() {
+        let mut marker_file = tempfile::Builder::new()
+            .prefix(".signin-pool.next.")
+            .tempfile_in(&record.destination)
+            .map_err(|_| "claude-pool-rollback-marker: stage failed")?;
+        marker_file
+            .write_all(format!("{}\n", bound.restore_active).as_bytes())
+            .and_then(|()| marker_file.as_file().sync_all())
+            .map_err(|_| "claude-pool-rollback-marker: write failed")?;
+        marker_file
+            .persist_noclobber(&marker_path)
+            .map_err(|_| "claude-pool-rollback-marker: occupied")?;
+        File::open(&record.destination)
+            .and_then(|file| file.sync_all())
+            .map_err(|_| "claude-pool-rollback-marker: sync failed")?;
+        stop_after("rollback-marker")?;
+    } else {
+        regular(&marker_path, 0)?.ok_or("claude-pool-rollback-marker: absent")?;
+        if fs::read_to_string(&marker_path)
+            .map_err(|_| "claude-pool-rollback-marker: unreadable")?
+            != format!("{}\n", bound.restore_active)
+        {
+            return Err("claude-pool-rollback-marker: differs".into());
+        }
+    }
+    "complete".clone_into(&mut record.phase);
+    save_rollback(&host, &record)?;
+    drop(intent_lock);
+    drop(source_lock);
+    Ok(json!({"outcome":"restored","digest":record.digest,
+        "active":bound.restore_active,"members":imported.inventory.members})
+    .to_string())
+}
+
+pub(super) fn rollback_run(options: &Options, bound_path: &Path) -> Result<String> {
+    if !bound_path.is_absolute() {
+        return Err("claude-pool-rollback-bound: absolute path required".into());
+    }
+    let executable =
+        std::env::current_exe().map_err(|_| "claude-pool-rollback-program: unavailable")?;
+    let mut command = Command::new("/usr/bin/podman");
+    command
+        .arg("unshare")
+        .arg(executable)
+        .arg("_pool-rollback-private")
+        .arg(&options.owner)
+        .arg(&options.name)
+        .arg(bound_path);
+    if options.dry_run {
+        command.arg("--dry-run");
+    } else {
+        command.arg("--expect-digest").arg(
+            options
+                .digest
+                .as_deref()
+                .ok_or("claude-pool-rollback-digest: absent")?,
+        );
+    }
+    let output = command
+        .output()
+        .map_err(|_| "claude-pool-rollback-namespace: unavailable")?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+    }
+    String::from_utf8(output.stdout)
+        .map_err(|_| "claude-pool-rollback-report: invalid UTF-8".into())
+}
+
+/// Preview or apply the explicit first-loop reverse move in a mapped namespace.
+/// # Errors
+/// Refuses a missing first-loop bound, changed preview, or unsafe custody.
+pub fn rollback_private_entry(args: &[String]) -> Result<String> {
+    if !Uid::effective().is_root() {
+        return Err("claude-pool-rollback-namespace: mapped root required".into());
+    }
+    let [owner, loop_name, bound_path, tail @ ..] = args else {
+        return Err("claude-pool-rollback-arguments: owner, loop and bound required".into());
+    };
+    if !Path::new(owner).is_absolute()
+        || !Path::new(bound_path).is_absolute()
+        || !valid_label(loop_name)
+    {
+        return Err("claude-pool-rollback-arguments: invalid path or loop".into());
+    }
+    let owner = Path::new(owner);
+    let bound_path = Path::new(bound_path);
+    match tail {
+        [flag] if flag == "--dry-run" => {
+            let (digest, record) = rollback_preview(owner, loop_name, bound_path)?;
+            Ok(json!({"outcome":"preview","digest":digest,
+                "active":record.bound.restore_active,"destination":record.destination})
+            .to_string())
+        }
+        [flag, expected]
+            if flag == "--expect-digest"
+                && expected.len() == 64
+                && expected.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+        {
+            rollback_apply(owner, loop_name, bound_path, expected)
+        }
+        _ => Err("claude-pool-rollback-arguments: preview or digest required".into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

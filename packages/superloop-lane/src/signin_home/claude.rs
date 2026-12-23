@@ -23,6 +23,7 @@ pub(super) struct Options {
     pub nodes: Option<Vec<String>>,
     pub move_from: Option<PathBuf>,
     pub pool_inventory: Option<PathBuf>,
+    pub pool_rollback_bound: Option<PathBuf>,
 }
 
 fn options(args: &[String], check: bool) -> Result<Options> {
@@ -40,7 +41,12 @@ fn options(args: &[String], check: bool) -> Result<Options> {
                     return Err("claude-home-arguments: duplicate flag".into());
                 }
             }
-            "--backend" | "--nodes" | "--expect-digest" | "--move-from" | "--pool-inventory"
+            "--backend"
+            | "--nodes"
+            | "--expect-digest"
+            | "--move-from"
+            | "--pool-inventory"
+            | "--pool-rollback-bound"
             | "--charter" => {
                 let value = words.next().ok_or("claude-home-arguments: missing value")?;
                 if values.insert(word.as_str(), value.clone()).is_some() {
@@ -86,6 +92,15 @@ fn options(args: &[String], check: bool) -> Result<Options> {
         .ok_or("claude-home-arguments: absolute HOME required")?;
     let move_from = values.remove("--move-from").map(PathBuf::from);
     let pool_inventory = values.remove("--pool-inventory").map(PathBuf::from);
+    let pool_rollback_bound = values.remove("--pool-rollback-bound").map(PathBuf::from);
+    if pool_rollback_bound.is_some()
+        && (pool_inventory.is_some()
+            || move_from.is_some()
+            || nodes.is_some()
+            || flags.contains("--reconcile"))
+    {
+        return Err("claude-home-arguments: rollback excludes other modes".into());
+    }
     if pool_inventory.is_some()
         && (move_from.is_some() || nodes.is_some() || flags.contains("--reconcile"))
     {
@@ -110,6 +125,7 @@ fn options(args: &[String], check: bool) -> Result<Options> {
         nodes,
         move_from,
         pool_inventory,
+        pool_rollback_bound,
     })
 }
 
@@ -692,6 +708,9 @@ pub(super) fn run(args: &[String], check: bool) -> Result<String> {
     let options = options(args, check)?;
     if let Some(inventory) = &options.pool_inventory {
         return super::claude_pool_import::run(&options, inventory);
+    }
+    if let Some(bound) = &options.pool_rollback_bound {
+        return super::claude_pool_import::rollback_run(&options, bound);
     }
     if let Some(source) = &options.move_from {
         return super::claude_move::run(&options, source);
