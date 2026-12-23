@@ -8,7 +8,7 @@ entered_request() {
   exec 3< "$bin"
   /usr/bin/unshare -m --propagation private /bin/sh -c '/usr/bin/mount --bind "$1" /tmp || exit; uid="$2"; request="$3"; shift 3; HOME=/tmp exec /usr/bin/setpriv --reuid="$uid" --regid="$uid" --clear-groups /proc/self/fd/3 _claude-provider "$request" alpha "$@"' entered-test "$private" "$mapped_uid" "$@"
 }
-for stage in rollback-journal rollback-gate rollback-reopen rollback-directory rollback-stage rollback-chown rollback-rename rollback-readings rollback-marker private-active retired-resting; do
+for stage in rollback-preflight rollback-journal rollback-gate rollback-reopen rollback-directory rollback-stage rollback-chown rollback-rename rollback-readings rollback-marker private-active retired-resting; do
   root="$work/claude-pool-rollback-$$-$stage"
   owner="$root/owner"
   host="$owner/.config/loops/alpha/claude"
@@ -109,6 +109,13 @@ for stage in rollback-journal rollback-gate rollback-reopen rollback-directory r
   fi
   grep -q 'claude-pool-rollback-digest' "$root/digest-refusal.out"
   if [ "$stage" != private-active ] && [ "$stage" != retired-resting ]; then
+    if [ "$stage" = rollback-preflight ]; then
+      if SUPERLOOP_POOL_IMPORT_STOP_AFTER=rollback-preflight "$bin" _pool-rollback-private "$owner" alpha "$owner/rollback-bound.json" --expect-digest "$rollback_digest" > "$root/preflight-stopped.out" 2>&1; then exit 1; fi
+      grep -q 'claude-pool-import-test-stop' "$root/preflight-stopped.out"
+      test ! -e "$source/.pool-returning.json"
+      test ! -e "$host/.pool-rollback.json"
+      test -f "$private/lanes/.claude-private-active"
+    else
     stop_stage="$stage"
     if [ "$stage" = rollback-reopen ]; then stop_stage=rollback-gate; fi
     if SUPERLOOP_POOL_IMPORT_STOP_AFTER="$stop_stage" "$bin" _pool-rollback-private "$owner" alpha "$owner/rollback-bound.json" --expect-digest "$rollback_digest" > "$root/stopped.out" 2>&1; then
@@ -135,6 +142,7 @@ for stage in rollback-journal rollback-gate rollback-reopen rollback-directory r
       if HOME="$owner" LANE_RUNS_ROOT="$owner/runs" ENTER_LOOP_REGISTRY="$owner/registry.toml" "$bin" driver start --backend claude > "$root/host-refusal.out" 2>&1; then exit 1; fi
       grep -q 'claude-pool-return-pending' "$root/host-refusal.out"
     fi
+    fi
   fi
   "$bin" _pool-rollback-private "$owner" alpha "$owner/rollback-bound.json" --expect-digest "$rollback_digest" > "$root/restored.out"
   jq -e '.outcome == "restored"' "$root/restored.out" >/dev/null
@@ -156,7 +164,11 @@ for stage in rollback-journal rollback-gate rollback-reopen rollback-directory r
   test ! -e "$source/.pool-returning.json"
   test "$(cat "$host/.signin-pool-active")" = a
   jq -e '.status == "allowed" and .observed_at == 2' "$host/lane-pool.json" >/dev/null
-  jq -e '.status == "rejected" and .observed_at == 2' "$host/lane-pool.json.pool-old-b" >/dev/null
+  if [ "$stage" = retired-resting ]; then
+    test ! -e "$host/lane-pool.json.pool-b"
+  else
+    jq -e '.status == "rejected" and .observed_at == 2' "$host/lane-pool.json.pool-b" >/dev/null
+  fi
   if [ "$stage" = private-active ]; then
     test "$(cat "$source/.credentials.json")" = synthetic-private-c
     test "$(stat -c '%u:%a:%h' "$source/.credentials.json")" = "$mapped_uid:600:1"

@@ -961,7 +961,7 @@ pub(super) fn run(options: &Options, inventory_path: &Path) -> Result<String> {
             &["--member".to_owned(), member.to_owned()],
             std::time::Instant::now() + std::time::Duration::from_secs(30),
         )
-        .map_err(|_| "claude-pool-import-entry: private provider refused")?;
+        .map_err(|error| format!("claude-pool-import-entry: {error}"))?;
         stop_after(next)?;
     }
     Err("claude-pool-import-recovery: entry acts did not settle".into())
@@ -1152,19 +1152,25 @@ fn capture_return_readings(
 }
 
 fn restore_host_readings(host: &Path, imported: &Journal, record: &RollbackJournal) -> Result<()> {
-    for row in &imported.inventory.members {
+    for (index, row) in imported.inventory.members.iter().enumerate() {
+        if record.placements[index] == "retired" {
+            continue;
+        }
         let value = record
             .return_readings
             .get(&row.member)
             .cloned()
             .unwrap_or_else(|| json!({"status":"unavailable","observed_at":0}));
-        let path = if row.member == record.bound.restore_active {
+        let destination = record.destinations[index]
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or("claude-pool-rollback-reading: destination name absent")?;
+        let path = if destination == ".credentials.json" {
             host.join("lane-pool.json")
+        } else if let Some(label) = destination.strip_prefix(".credentials.json.pool-") {
+            host.join(format!("lane-pool.json.pool-{label}"))
         } else {
-            host.join(format!(
-                "lane-pool.json.pool-{}",
-                row.prior_reading_member.as_deref().unwrap_or(&row.member)
-            ))
+            return Err("claude-pool-rollback-reading: destination is not a pool slot".into());
         };
         write_host_reading(&path, &value)?;
     }
@@ -1712,9 +1718,6 @@ fn rollback_apply(
         if actual != expected {
             return Err("claude-pool-rollback-digest: repeat --dry-run".into());
         }
-        ensure_returning(&source, uid, gid, loop_name, expected)?;
-        save_rollback(&host, &record)?;
-        stop_after("rollback-journal")?;
         record
     } else if let Some(record) = saved {
         if record.digest != expected
@@ -1734,7 +1737,9 @@ fn rollback_apply(
         clear_returning(&source, uid, loop_name, expected)?;
         return Ok(json!({"outcome":"unchanged","digest":record.digest}).to_string());
     }
-    ensure_returning(&source, uid, gid, loop_name, expected)?;
+    if !fresh {
+        ensure_returning(&source, uid, gid, loop_name, expected)?;
+    }
     if record.destination != rollback_destination(owner, loop_name, &imported)? {
         return Err("claude-pool-rollback-provenance: destination changed".into());
     }
@@ -1752,6 +1757,9 @@ fn rollback_apply(
     // Validate the entire recorded walk before closing the private gate. A
     // failed preflight leaves the loop usable and gives operations a chance to
     // correct a changed or missing member before repeating this digest.
+    if fresh {
+        stop_after("rollback-preflight")?;
+    }
     for (index, row) in imported.inventory.members.iter().enumerate() {
         let paths = [
             private_slot(&source, &record.private_selected, &row.member),
@@ -1771,6 +1779,11 @@ fn rollback_apply(
         if present.iter().flatten().next().map(|value| value.0) != Some(record.stamps[index]) {
             return Err("claude-pool-rollback-recovery: member changed before gate".into());
         }
+    }
+    if fresh {
+        ensure_returning(&source, uid, gid, loop_name, expected)?;
+        save_rollback(&host, &record)?;
+        stop_after("rollback-journal")?;
     }
     if let Some(meta) = metadata(&marker)? {
         if !meta.is_file()
