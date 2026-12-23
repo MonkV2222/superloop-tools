@@ -25,6 +25,22 @@ use sha2::{Digest as _, Sha256};
 
 use crate::error::LaneError;
 
+mod pool_placement;
+
+/// Move an already private staged Claude member into the resting roster.
+/// # Errors
+/// Refuses unsafe custody or a collision.
+pub fn place_private_claude_pool_member(member: &str) -> Result<Value, LaneError> {
+    pool_placement::place(member)
+}
+
+/// Move a resting member into the checked private retired area.
+/// # Errors
+/// Refuses selected or unsafe members.
+pub fn retire_private_claude_pool_member(member: &str) -> Result<Value, LaneError> {
+    pool_placement::retire(member)
+}
+
 const AUTH_HOST: &str = "auth.openai.com";
 pub(crate) const AUTH_ENDPOINT: &str = "https://auth.openai.com/oauth/token";
 #[cfg(test)]
@@ -1900,6 +1916,12 @@ fn reconcile_pool_locked(
 }
 
 fn apply_pool_locked(source: &Path, directory: &OwnedFd) -> Result<Option<Value>, LaneError> {
+    if pool_placement::unsettled(source)? {
+        return Err(failure(
+            "pool-placement-recovery",
+            "member placement must settle before authority selection",
+        ));
+    }
     if read_pool_journal(source)?.is_some_and(|journal| journal.phase == "pending") {
         exclude_claude_lease(source, now_milliseconds()?).map_err(|error| {
             if error.kind == "credential-lease-live" {
@@ -2123,6 +2145,12 @@ fn record_private_claude_pool_switch_at(
     let uid = owner_identity().0;
     let directory = open_dir(&source, uid, uid, 0o700)?;
     let intent_lock = lock_pool_intent(&directory, false)?;
+    if pool_placement::unsettled(&source)? {
+        return Err(failure(
+            "pool-placement-recovery",
+            "member placement must settle before a new selection",
+        ));
+    }
     let journal = read_pool_journal(&source)?;
     let selection = if journal
         .as_ref()
@@ -2241,6 +2269,13 @@ fn prepare_private_claude_source_at(home: &Path) -> Result<PathBuf, LaneError> {
     let directory = open_dir(&source, owner, owner, 0o700)?;
     let _lock = lock_with(&directory, FlockArg::LockExclusive)?;
     let _intent_lock = lock_pool_intent(&directory, true)?;
+    for area in [".pool-staging", ".pool-retired"] {
+        match mkdirat(&directory, area, Mode::S_IRWXU) {
+            Ok(()) | Err(Errno::EEXIST) => {}
+            Err(error) => return Err(failure("pool-placement-layout", error.to_string())),
+        }
+        open_dir(&source.join(area), owner, owner, 0o700)?;
+    }
     let mut parent = home_dir;
     let mut path = home.to_path_buf();
     for component in [".local", "lib", "claude-pinned", "2.1.355"] {
@@ -4768,6 +4803,154 @@ mod tests {
         )
         .expect("intent");
         (root, source)
+    }
+
+    /// # Panics
+    /// Panics if a staged member is copied, replaced, or loses its inode on placement.
+    /// ´test:unit:claude-pool-placement-moves-one-staged-member´
+    #[test]
+    fn claude_pool_placement_moves_one_staged_member() {
+        use std::os::unix::fs::MetadataExt as _;
+        let (_root, source) = pool_fixture();
+        let stage = source.join(".pool-staging");
+        let uid = owner_identity().0;
+        atomic_file(&stage, "c", b"member-c", uid, uid, 0o700, None).expect("stage");
+        let inode = fs::metadata(stage.join("c")).expect("stage stat").ino();
+        let placed = pool_placement::run(&source, "place", "c").expect("place");
+        assert_eq!(placed["changed"], true);
+        assert!(!stage.join("c").exists());
+        assert_eq!(
+            fs::metadata(source.join(".credentials.json.pool-c"))
+                .expect("resting")
+                .ino(),
+            inode
+        );
+        assert_eq!(
+            pool_placement::run(&source, "place", "c").expect("repeat")["changed"],
+            false
+        );
+    }
+
+    /// # Panics
+    /// Panics if a duplicate staged member or selected retirement is accepted.
+    /// ´test:unit:claude-pool-placement-refuses-copy-and-selected-retirement´
+    #[test]
+    fn claude_pool_placement_refuses_copy_and_selected_retirement() {
+        let (_root, source) = pool_fixture();
+        let stage = source.join(".pool-staging");
+        let uid = owner_identity().0;
+        atomic_file(&stage, "b", b"duplicate", uid, uid, 0o700, None).expect("stage");
+        assert_eq!(
+            pool_placement::run(&source, "place", "b")
+                .expect_err("copy")
+                .kind,
+            "pool-placement-copy"
+        );
+        assert_eq!(
+            pool_placement::run(&source, "retire", "a")
+                .expect_err("active")
+                .kind,
+            "pool-retire-selected"
+        );
+        assert_eq!(
+            pool_placement::run(&source, "retire", "b")
+                .expect_err("queued")
+                .kind,
+            "pool-retire-selected"
+        );
+    }
+
+    /// # Panics
+    /// Panics if retirement copies a member or an interrupted placement cannot settle.
+    /// ´test:unit:claude-pool-placement-restarts-and-retires´
+    #[test]
+    fn claude_pool_placement_restarts_and_retires() {
+        use std::os::unix::fs::MetadataExt as _;
+        let (_root, source) = pool_fixture();
+        let uid = owner_identity().0;
+        let stage = source.join(".pool-staging");
+        atomic_file(&stage, "c", b"member-c", uid, uid, 0o700, None).expect("stage");
+        let stamp = FileStamp::from_stat(
+            &fstatat(
+                open_dir(&stage, uid, uid, 0o700).expect("stage dir"),
+                "c",
+                AtFlags::AT_SYMLINK_NOFOLLOW,
+            )
+            .expect("stage stat"),
+        );
+        write_pool_record(
+            &source,
+            ".pool-placement.json",
+            &pool_placement::Placement {
+                schema: 1,
+                action: "place".to_owned(),
+                member: "c".to_owned(),
+                phase: "pending".to_owned(),
+                stamp,
+            },
+        )
+        .expect("pending");
+        pool_placement::run(&source, "place", "c").expect("restart before move");
+        let slot = source.join(".credentials.json.pool-c");
+        let inode = fs::metadata(&slot).expect("resting").ino();
+        pool_placement::run(&source, "retire", "c").expect("retire");
+        assert!(!slot.exists());
+        let retired = source.join(".pool-retired/c");
+        assert_eq!(fs::metadata(&retired).expect("retired").ino(), inode);
+        assert_eq!(
+            pool_placement::run(&source, "retire", "c").expect("repeat")["changed"],
+            false
+        );
+    }
+
+    /// # Panics
+    /// Panics if an unknown staging layout is accepted or a post-rename stop loses identity.
+    /// ´test:unit:claude-pool-placement-refuses-layout-and-recovers-rename´
+    #[test]
+    fn claude_pool_placement_refuses_layout_and_recovers_rename() {
+        use std::os::unix::fs::MetadataExt as _;
+        let (_root, source) = pool_fixture();
+        let stage = source.join(".pool-staging");
+        let uid = owner_identity().0;
+        atomic_file(&stage, "c", b"member-c", uid, uid, 0o700, None).expect("stage");
+        fs::write(stage.join(".unknown"), b"unexpected").expect("unknown layout");
+        assert_eq!(
+            pool_placement::run(&source, "place", "c")
+                .expect_err("layout")
+                .kind,
+            "pool-placement-layout"
+        );
+        fs::remove_file(stage.join(".unknown")).expect("clear fixture");
+        let inode = fs::metadata(stage.join("c")).expect("source").ino();
+        let stamp = FileStamp::from_stat(
+            &fstatat(
+                open_dir(&stage, uid, uid, 0o700).expect("stage dir"),
+                "c",
+                AtFlags::AT_SYMLINK_NOFOLLOW,
+            )
+            .expect("source stat"),
+        );
+        write_pool_record(
+            &source,
+            ".pool-placement.json",
+            &pool_placement::Placement {
+                schema: 1,
+                action: "place".to_owned(),
+                member: "c".to_owned(),
+                phase: "pending".to_owned(),
+                stamp,
+            },
+        )
+        .expect("pending");
+        fs::rename(stage.join("c"), source.join(".credentials.json.pool-c"))
+            .expect("simulate completed rename");
+        pool_placement::run(&source, "place", "c").expect("restart after move");
+        assert_eq!(
+            fs::metadata(source.join(".credentials.json.pool-c"))
+                .expect("target")
+                .ino(),
+            inode
+        );
     }
 
     /// # Panics

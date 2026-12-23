@@ -1021,6 +1021,12 @@ fn claude_provider_entry(raw: &[std::ffi::OsString]) -> std::process::ExitCode {
         [_, request, _loop_name] if request == "pool-state" => {
             superloop_lane::credential::private_claude_pool_state()
         }
+        [_, request, _loop_name, member] if request == "pool-place" => {
+            superloop_lane::credential::place_private_claude_pool_member(&member.to_string_lossy())
+        }
+        [_, request, _loop_name, member] if request == "pool-retire" => {
+            superloop_lane::credential::retire_private_claude_pool_member(&member.to_string_lossy())
+        }
         [_, request, _loop_name, member, revision] if request == "pool-switch" => {
             match revision.to_string_lossy().parse::<u64>() {
                 Ok(revision) => superloop_lane::credential::record_private_claude_pool_switch(

@@ -379,6 +379,8 @@ fn parse_driver_credential(arguments: &[String]) -> Result<Action, LoopError> {
                 | "pool-state"
                 | "pool-switch"
                 | "pool-reconcile"
+                | "pool-place"
+                | "pool-retire"
         )
     {
         return Err(LoopError::refusal("driver-credential form is invalid"));
@@ -419,6 +421,21 @@ fn parse_driver_credential(arguments: &[String]) -> Result<Action, LoopError> {
                 .parse::<u64>()
                 .map_err(|_| LoopError::refusal("pool-reconcile generation is invalid"))?;
             (None, None, None, vec![generation.to_string()])
+        }
+        "pool-place" | "pool-retire" => {
+            let [member_flag, member] = tail else {
+                return Err(LoopError::refusal("pool member form is invalid"));
+            };
+            if member_flag != "--member"
+                || member.is_empty()
+                || member.len() > 64
+                || !member
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            {
+                return Err(LoopError::refusal("pool member label is invalid"));
+            }
+            (None, None, None, vec![member.clone()])
         }
         _ if tail.is_empty() => (None, None, None, Vec::new()),
         _ => return Err(LoopError::refusal("driver-credential has extra words")),
@@ -1757,5 +1774,8 @@ mod refusal_tests {
                 .is_ok()
         );
         assert!(parse("loop --driver-bin /bin/driver --request pool-state").is_ok());
+        assert!(parse("loop --driver-bin /bin/driver --request pool-place --member c").is_ok());
+        assert!(parse("loop --driver-bin /bin/driver --request pool-retire --member c").is_ok());
+        assert!(parse("loop --driver-bin /bin/driver --request pool-place --member ../c").is_err());
     }
 }
