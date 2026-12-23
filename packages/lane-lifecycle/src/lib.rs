@@ -3021,8 +3021,7 @@ fn execute_with_clock(
         }
         _ => None,
     };
-    let pool_refusal =
-        matches!(&child_result, Err(cause) if cause.starts_with("dispatch_rate_limited: "));
+    let selected_member_refused = selected_member_reading_refused(&child_result);
     let driver_cause = match &child_result {
         Ok(ChildResult::Terminated) => Some(format!(
             "driver-signal-{}",
@@ -3131,7 +3130,7 @@ fn execute_with_clock(
         attempt_wall,
         provider_cause: if rejection.is_some() {
             Some("rate-limit")
-        } else if pool_refusal {
+        } else if selected_member_refused {
             Some("pool-reading")
         } else if natural_child_end
             && driver_cause.is_none()
@@ -3320,8 +3319,13 @@ fn suspend_attempt_outcome(child: &Result<ChildResult, String>) -> String {
             forwarded_signal().unwrap_or("unknown")
         ),
         Ok(ChildResult::NotStarted(signal)) => format!("not-started:stopped:{signal}"),
+        Err(_) if selected_member_reading_refused(child) => "pool-reading".to_owned(),
         Err(_) => "attempt-error".to_owned(),
     }
+}
+
+fn selected_member_reading_refused(child: &Result<ChildResult, String>) -> bool {
+    matches!(child, Err(cause) if cause.starts_with("dispatch_rate_limited: "))
 }
 
 fn close_suspend_attempt(
@@ -6660,6 +6664,14 @@ mod tests {
 
     struct FreshRunFixture(PathBuf);
 
+    fn fixed_report_clock() -> super::Clock {
+        super::Clock::Synthetic {
+            values: vec![super::ClockSample::new(0, 0)],
+            position: 0,
+            waited: 0,
+        }
+    }
+
     impl FreshRunFixture {
         fn new(label: &str) -> Self {
             let unique = SystemTime::now()
@@ -6986,7 +6998,13 @@ mod tests {
             prompt: Prompt::Argument(OsString::from("prompt")),
             step_letter: None,
         };
-        let result = super::execute(&PrivatePoolBackend(fixture.0.clone()), &config, b"prompt");
+        let mut clock = fixed_report_clock();
+        let result = super::execute_with_clock(
+            &PrivatePoolBackend(fixture.0.clone()),
+            &config,
+            b"prompt",
+            &mut clock,
+        );
         assert_eq!(result.status(), 2);
         let report = fs::read_to_string(run_dir.join("run-report.txt")).expect("report");
         assert_eq!(
@@ -6995,6 +7013,21 @@ mod tests {
                 "RUN-REPORT lane=dispatch exit=2 wall=0s budget=60s verdict=FAILED dir={} cause=pool-reading\n",
                 run_dir.display()
             )
+        );
+    }
+
+    /// A selected member's refusal keeps its name in the suspend-attempt log.
+    /// ´claim:lifecycle:pool-reading-outcome-matches-report-cause´
+    /// ´test:unit:pool-reading-outcome-matches-report-cause´
+    #[test]
+    fn pool_reading_outcome_matches_report_cause() {
+        assert_eq!(
+            super::suspend_attempt_outcome(&Err("dispatch_rate_limited: capped member".into())),
+            "pool-reading"
+        );
+        assert_eq!(
+            super::suspend_attempt_outcome(&Err("runtime input failed".into())),
+            "attempt-error"
         );
     }
 
@@ -7080,7 +7113,9 @@ mod tests {
                 prompt: Prompt::Argument(OsString::from("prompt")),
                 step_letter: None,
             };
-            let result = super::execute(&RefusingInput(reason), &config, b"prompt");
+            let mut clock = fixed_report_clock();
+            let result =
+                super::execute_with_clock(&RefusingInput(reason), &config, b"prompt", &mut clock);
             assert_eq!(result.status(), 1);
             let report =
                 fs::read_to_string(run_dir.join("run-report.txt")).expect("durable report");

@@ -623,6 +623,18 @@ fn assert_report(result: &Output, lane: &str, budget: u64, verdict: &str) {
     assert!(report.contains(&format!("s budget={budget}s verdict={verdict} dir=")));
 }
 
+fn report_with_normalized_wall(bytes: &[u8]) -> String {
+    let mut report = String::from_utf8(bytes.to_vec()).expect("UTF-8 report");
+    let start = report.find(" wall=").expect("wall field") + " wall=".len();
+    let end = start
+        + report[start..]
+            .find("s budget=")
+            .expect("budget follows wall");
+    assert!(report[start..end].bytes().all(|byte| byte.is_ascii_digit()));
+    report.replace_range(start..end, "N");
+    report
+}
+
 /// The usage error diagnostic uses the Claude lane prefix.
 /// ´claim:claudelane:usage-diagnostics-name-the-claude-lane-binary´
 /// ´test:integration:usage-error-diagnostic-uses-claude-lane-prefix´
@@ -990,9 +1002,9 @@ fn a_rejected_dispatch_reports_rate_limited_with_its_reset_time() {
         .next()
         .expect("digest token");
     assert_eq!(
-        report,
+        report_with_normalized_wall(report.as_bytes()),
         format!(
-            "RUN-REPORT lane=limited exit=1 wall=0s budget=1800s verdict=RATE-LIMITED dir={} cause=rate-limit backend_program={} settings={} settings_sha256={digest} session_load=partial\n",
+            "RUN-REPORT lane=limited exit=1 wall=Ns budget=1800s verdict=RATE-LIMITED dir={} cause=rate-limit backend_program={} settings={} settings_sha256={digest} session_load=partial\n",
             harness.run_dir("limited").display(),
             evidence["program"].as_str().expect("program"),
             evidence["settings"]["path"].as_str().expect("path")
@@ -1084,9 +1096,8 @@ fn a_recorded_warning_refuses_the_next_dispatch_until_the_window_resets() {
     ]);
     assert_eq!(refused.status.code(), Some(2));
     assert_eq!(
-        refused.stdout,
-        b"RUN-REPORT lane=refused exit=2 wall=0s budget=60s verdict=FAILED dir=unknown\n"
-            .as_slice()
+        report_with_normalized_wall(&refused.stdout),
+        "RUN-REPORT lane=refused exit=2 wall=Ns budget=60s verdict=FAILED dir=unknown\n"
     );
     let diagnostic = String::from_utf8(refused.stderr).expect("UTF-8 refusal");
     assert!(
@@ -1190,12 +1201,11 @@ fn a_refused_resume_names_its_run_directory() {
 
     assert_eq!(refused.status.code(), Some(2));
     assert_eq!(
-        refused.stdout,
+        report_with_normalized_wall(&refused.stdout),
         format!(
-            "RUN-REPORT lane=work exit=2 wall=0s budget=60s verdict=FAILED dir={}\n",
+            "RUN-REPORT lane=work exit=2 wall=Ns budget=60s verdict=FAILED dir={}\n",
             run_dir.display()
         )
-        .as_bytes()
     );
     assert!(
         String::from_utf8(refused.stderr)

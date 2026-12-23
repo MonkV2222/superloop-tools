@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- Name a resumed private member's pool-reading refusal consistently in the suspend-attempt log and report; pin report-line tests without depending on host scheduling.
+
 ### Changed
 
 - Compatibility: install matching lane and entry binaries before any launch or pool command; their interface must agree. A reviewed one-time import moves each Claude member's renewable source into loop-private custody, where selection and per-member usage readings govern dispatch. The first private dispatch changes the host `lane-pool.json` to schema 2 with `members` and `legacy`. A private capped-member refusal follows run-directory allocation, names that directory and carries `cause=pool-reading` so the loop can distinguish the prior reading from a tooling fault. A completed first-loop return moves the pool back to its registered host home.
