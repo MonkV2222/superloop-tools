@@ -2297,14 +2297,14 @@ fn select_model_from_prior(
     adopted: bool,
 ) -> Result<(), (&'static str, String)> {
     let required = || ("model-required", "select a model with -m MODEL".to_owned());
-    let settings = |error: io::Error| model_settings_error(run_dir, &error);
+    let settings = |error: io::Error| ("settings-evidence", format!("cannot write {}: {error}", run_dir.join(MODEL_SELECTION_FILE).display()));
     let request = config.model.as_ref().and_then(|model| model.to_str());
     let change = request.and_then(|model| model.strip_prefix("change:"));
     let (mut selection, mut write) = if let Some(model) = change {
         if prior.as_ref().is_some_and(|record| record.model == model) {
             (prior.ok_or_else(required)?, adopted)
         } else {
-            let record = ModelSelection {
+            let mut record = ModelSelection {
                 model: model.to_owned(),
                 requested: Some(model.to_owned()),
                 basis: "driver".to_owned(),
@@ -2317,6 +2317,10 @@ fn select_model_from_prior(
                 }),
                 changed_step: Some(config.name.clone()),
             };
+            if record.changed_from.as_deref() == Some(model) {
+                record.changed_from = None;
+                record.changed_step = None;
+            }
             (record, true)
         }
     } else if let Some(record) = prior {
@@ -7534,6 +7538,13 @@ mod tests {
             super::ModelSelection::read(&fixture.0).expect("absent record"),
             None
         );
+        let mut config = parse_arguments(&["-t60", "-mchange:model-v1", "prompt"].map(OsString::from)).expect("replacement");
+        config.session = Some("session".into());
+        super::select_model_from_prior(&mut config, &fixture.0, Some(super::ModelSelection { model: "model-v2".into(), requested: None, basis: "driver".into(), changed_from: Some("model-v1".into()), changed_step: Some("lost".into()) }), false).expect("cancel pending change");
+        let restored = super::ModelSelection::read(&fixture.0).expect("read replacement").expect("replacement");
+        assert_eq!(restored.model, "model-v1");
+        assert_eq!(restored.changed_step, None);
+        assert_eq!(restored.changed_from, None);
         record.write(&fixture.0).expect("publish record");
         assert_eq!(
             super::ModelSelection::read(&fixture.0).expect("read record"),
@@ -7571,9 +7582,11 @@ mod tests {
         let result = super::select_driver_model(&mut config, &fixture.0, false);
         fs::set_permissions(&fixture.0, fs::Permissions::from_mode(0o700)).expect("restore write");
         assert_eq!(
-            result.expect_err("replacement refuses").0,
+            result.as_ref().expect_err("replacement refuses").0,
             "settings-evidence"
         );
+        let detail = result.expect_err("write failure").1;
+        assert!(detail.contains("cannot write") && !detail.contains("change:"));
         assert_eq!(
             fs::read(fixture.0.join(super::MODEL_SELECTION_FILE)).expect("retained record"),
             prior
