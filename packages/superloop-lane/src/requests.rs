@@ -22,7 +22,7 @@ mod provision;
 pub mod store;
 
 pub use execute_command::door_record::{
-    MAX_WORKSPACE_PREFLIGHT_BYTES, Mode, ModeSetting, RequestRecord,
+    MAX_WORKSPACE_PREFLIGHT_BYTES, Mode, ModeSetting, DoorRecord,
 };
 pub(crate) use execute_command::door_record::RECORD_KEYS;
 
@@ -43,9 +43,9 @@ pub(crate) use execute_command::door_record::{
 };
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{Mode, ModeSetting, RequestRecord};
+    use super::{Mode, ModeSetting, DoorRecord};
     use serde_json::json;
-    pub fn waiting(run: &str, nonce: &str, worker_uid: u32, floor: Mode) -> RequestRecord {
+    pub fn waiting(run: &str, nonce: &str, worker_uid: u32, floor: Mode) -> DoorRecord {
         let first = ModeSetting::first(Mode::Audit, floor, "owner", "first setting from row", "1")
             .expect("first setting");
         let mut value = json!({
@@ -60,6 +60,6 @@ pub(crate) mod tests {
             "state":"waiting","mark_reason":null,"review":null,"label":null,"filed_at":"1"
         });
         super::judgement::initialize(&mut value);
-        RequestRecord::decode(value).expect("waiting request")
+        DoorRecord::decode(value).expect("waiting request")
     }
 }

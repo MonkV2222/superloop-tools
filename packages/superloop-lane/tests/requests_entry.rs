@@ -13,7 +13,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use superloop_lane::requests::{
-    Mode, ModeSetting, RequestRecord, judgement, modes::ModeTarget, store::Store,
+    Mode, ModeSetting, DoorRecord, judgement, modes::ModeTarget, store::Store,
 };
 
 struct Fixture {
@@ -115,7 +115,7 @@ impl Fixture {
         judgement::initialize(&mut record);
         let store = self.store();
         store
-            .file(RequestRecord::decode(record).expect("request"))
+            .file(DoorRecord::decode(record).expect("request"))
             .expect("file");
         store.collection_id(&format!("{run}:1a"))
     }
@@ -413,7 +413,7 @@ fn collection_written_utc_label_clears_after_newer_enforce_setting() {
     judgement::initialize(&mut record);
     let mut agreeing = record.clone();
     store
-        .file(RequestRecord::decode(record).expect("request"))
+        .file(DoorRecord::decode(record).expect("request"))
         .expect("file");
     let id = store.collection_id("R:1a");
     let batch = json!({"schema":1,"items":[{"id":id,"decision":{"answer":{"outcome":"allow"},"reason":"correction"}}]});
@@ -434,7 +434,7 @@ fn collection_written_utc_label_clears_after_newer_enforce_setting() {
     agreeing["filed_at"] = json!("3");
     judgement::initialize(&mut agreeing);
     store
-        .file(RequestRecord::decode(agreeing).expect("agreeing request"))
+        .file(DoorRecord::decode(agreeing).expect("agreeing request"))
         .expect("file agreeing request");
     let agreement = store.collection_id("R:2b");
     fixture.success(

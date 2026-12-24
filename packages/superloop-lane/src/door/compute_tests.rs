@@ -2,7 +2,7 @@ use super::tests::{FixtureClient, FixtureServer, fixture_request, route_for};
 use super::transport::{Operation, Runner};
 use super::{Registration, Scope, compute, serve_request};
 use crate::requests::{
-    RequestRecord,
+    DoorRecord,
     modes::Rubric,
     store::{FixtureFault, Store, fixture_fault, tests::Fixture},
 };
@@ -332,7 +332,7 @@ fn door_preflight_readers_refuse_upload_evidence() {
     );
     assert!(record["effect"].get("bound").is_none());
     assert!(record["effect"].get("output_bytes").is_none());
-    RequestRecord::decode(record.clone()).expect("ordinary preflight accepted");
+    DoorRecord::decode(record.clone()).expect("ordinary preflight accepted");
     for action in ["status", "list"] {
         fixture
             .command(&[action, "alpha"], b"")
@@ -350,7 +350,7 @@ fn door_preflight_readers_refuse_upload_evidence() {
             .as_object_mut()
             .expect("effect")
             .extend(evidence.as_object().expect("evidence").clone());
-        let error = RequestRecord::decode(changed["requests"][0].clone())
+        let error = DoorRecord::decode(changed["requests"][0].clone())
             .expect_err("preflight upload evidence refused");
         assert_eq!(error.kind, "requests-record-refusal");
         assert_eq!(
@@ -417,7 +417,7 @@ fn door_compute_preflight_refusals_survive_request_readers() {
                 old["shape_key"] = json!(format!("preflight:{historical}"));
                 old["effect"]["reason"] = json!(historical);
                 old["would_do"]["reason"] = json!(historical);
-                RequestRecord::decode(old).expect("historical preflight reason remains readable");
+                DoorRecord::decode(old).expect("historical preflight reason remains readable");
             }
             assert_eq!(record["worker_uid"], worker);
             assert_eq!(record["run"], run);
@@ -457,7 +457,7 @@ fn door_compute_preflight_refusals_survive_request_readers() {
                 let mut invalid = record.clone();
                 *invalid.pointer_mut(pointer).expect("field") = bad;
                 assert!(
-                    crate::requests::RequestRecord::decode(invalid).is_err(),
+                    crate::requests::DoorRecord::decode(invalid).is_err(),
                     "{pointer}"
                 );
             }
@@ -660,7 +660,7 @@ fn door_compute_service_modes_streams_and_attribution() {
             for key in ["tree_clean", "tree_change_count", "discarded"] {
                 let mut incomplete = record.clone();
                 incomplete["effect"]["compute"][key] = Value::Null;
-                assert!(crate::requests::RequestRecord::decode(incomplete).is_err());
+                assert!(crate::requests::DoorRecord::decode(incomplete).is_err());
             }
             assert_eq!(
                 record["effect"]["compute"]["checkout_ref"],

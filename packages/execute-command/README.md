@@ -18,7 +18,7 @@
 
 The record boundary supplies review-state and current-review preconditions, completion retry classification, retained decision remedies and the hook audit publication exception. Learning classifies reviewed agreements, corrections and labels after undecided or referred predictions, and preserves an enforced correction’s audit override until a newer setting resolves it. These functions inspect caller-supplied evidence only; request-core remains the common transition engine, and custody owners retain locks and durable publication.
 
-`door_record` is the shared meaning of the stored door request: its closed decoder, state changes, judgement and ending checks, feedback interpretation and contribution view. The lane, permission owner and other authenticated record readers may call it after obtaining their own trusted record bytes. The view and feedback take a decoded `RequestRecord`; callers provide the UTC reader used for label times. The lane retains store custody, transport, external observations and conversion of shared refusals to `LaneError`.
+`door_record` is the shared meaning of the stored door request: its closed decoder, state changes, judgement and ending checks, feedback interpretation and contribution view. The lane, permission owner and other authenticated record readers may call it after obtaining their own trusted record bytes. The view and feedback take a decoded `DoorRecord`; callers provide the UTC reader used for label times. The lane retains store custody, transport, external observations and conversion of shared refusals to `LaneError`.
 
 **Protocol (Shared door contribution calculation)** · `proto:executecommand:door-contributions`
 

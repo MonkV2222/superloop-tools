@@ -85,7 +85,7 @@ fn run_inner(
             let count = store
                 .collection_legacy_triage(run, decisions)
                 .map_err(|error| LaneError::input("requests-batch-refusal", error.line()))?;
-            json!({"schema":1,"loop":loop_name,"run":run,"changed":count,"mode_reports":[],"requests":store.list_run(run)?.iter().map(crate::requests::RequestRecord::value).collect::<Vec<_>>()})
+            json!({"schema":1,"loop":loop_name,"run":run,"changed":count,"mode_reports":[],"requests":store.list_run(run)?.iter().map(crate::requests::DoorRecord::value).collect::<Vec<_>>()})
         }
         ("adjudicate", [id, review, outcome, reason]) => {
             let document = json!({"schema":1,"id":store.collection_id(id),"review_id":review,"decision":{"answer":{"outcome":outcome},"reason":reason}});
@@ -148,7 +148,7 @@ fn read(
                 records
                     .iter()
                     .filter(|row| row.value()["state"] == "preflight-refused")
-                    .map(crate::requests::RequestRecord::value)
+                    .map(crate::requests::DoorRecord::value)
                     .collect::<Vec<_>>()
             );
             if action == "status" {

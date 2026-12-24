@@ -32,7 +32,7 @@ use nix::unistd::{UnlinkatFlags, unlinkat};
 use serde_json::{Value, json};
 
 use super::{
-    Mode, RequestRecord,
+    Mode, DoorRecord,
     modes::{ModeLedger, ModeTarget},
 };
 use crate::error::LaneError;
@@ -62,7 +62,7 @@ pub(crate) const LOOP_CAP_REMEDY: &str = "retire LOOP RUN for a finished run to 
 #[cfg(test)]
 type WriterPollHook = Box<dyn FnOnce(bool)>;
 static STAGE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-type RunSnapshot = (Option<Vec<u8>>, u64, Vec<RequestRecord>);
+type RunSnapshot = (Option<Vec<u8>>, u64, Vec<DoorRecord>);
 
 #[cfg(not(test))]
 pub(super) const fn reader_lock_wait() -> Duration {
@@ -223,7 +223,7 @@ fn problem(kind: &'static str, detail: impl Into<String>) -> LaneError {
 
 #[allow(dead_code)] // The serving caller selects the claim in the next cut.
 fn workspace_claim_ground(
-    record: &RequestRecord,
+    record: &DoorRecord,
     request: &crate::door::WorkspaceRequest,
     immediate: bool,
 ) -> Result<(), LaneError> {
@@ -689,7 +689,7 @@ fn write_shapes_after_run(
     replace_leaf(parent, name, bytes, owner, limit)
 }
 
-fn decode_run(bytes: Option<&[u8]>, run: &str) -> Result<(u64, Vec<RequestRecord>), LaneError> {
+fn decode_run(bytes: Option<&[u8]>, run: &str) -> Result<(u64, Vec<DoorRecord>), LaneError> {
     let Some(bytes) = bytes else {
         return Ok((0, Vec::new()));
     };
@@ -726,7 +726,7 @@ fn decode_run(bytes: Option<&[u8]>, run: &str) -> Result<(u64, Vec<RequestRecord
     let mut seen = HashSet::new();
     let mut requests = Vec::with_capacity(rows.len());
     for row in rows {
-        let request = RequestRecord::decode(row.clone())?;
+        let request = DoorRecord::decode(row.clone())?;
         if request.run() != run || !seen.insert(request.id().to_owned()) {
             return Err(problem(
                 "requests-record-refusal",
@@ -738,9 +738,9 @@ fn decode_run(bytes: Option<&[u8]>, run: &str) -> Result<(u64, Vec<RequestRecord
     Ok((revision, requests))
 }
 
-fn encode_run(run: &str, revision: u64, requests: &[RequestRecord]) -> Result<Vec<u8>, LaneError> {
+fn encode_run(run: &str, revision: u64, requests: &[DoorRecord]) -> Result<Vec<u8>, LaneError> {
     let bytes = serde_json::to_vec(&json!({"schema":1,"run":run,"revision":revision,
-        "requests":requests.iter().map(RequestRecord::value).collect::<Vec<_>>()}))
+        "requests":requests.iter().map(DoorRecord::value).collect::<Vec<_>>()}))
     .map_err(|error| problem("requests-record-refusal", error.to_string()))?;
     if bytes.len() > MAX_RUN_BYTES || requests.len() > MAX_REQUESTS_PER_RUN {
         return Err(problem(
@@ -763,7 +763,7 @@ struct ShapeContribution {
 }
 
 impl ShapeContribution {
-    fn from_request(request: &RequestRecord) -> Self {
+    fn from_request(request: &DoorRecord) -> Self {
         let value = request.value();
         let mut counts = vec!["requests"];
         counts.push(
@@ -872,7 +872,7 @@ impl Store {
     }
 
     /// Publish after the reply under a fresh, uncredited lock-admission bound.
-    pub(crate) fn publish_after_reply(&self, id: &str) -> Result<RequestRecord, LaneError> {
+    pub(crate) fn publish_after_reply(&self, id: &str) -> Result<DoorRecord, LaneError> {
         self.publication_view(self.publication_deadline(Instant::now()))?
             .with_request_id(id)
             .publish_waiting(id)
@@ -1228,7 +1228,7 @@ impl Store {
         ledger: &ModeLedger,
         class: &str,
         mut effective: Value,
-        runs: &[(String, u64, Vec<RequestRecord>)],
+        runs: &[(String, u64, Vec<DoorRecord>)],
         floor: Mode,
     ) -> Result<Value, LaneError> {
         if effective["mode"] != "audit" {
@@ -1301,7 +1301,7 @@ impl Store {
         self.effective_locked(&ledger, class)
     }
 
-    fn apply_corrections_locked(&self, rows: &[RequestRecord], at: &str) -> Vec<Value> {
+    fn apply_corrections_locked(&self, rows: &[DoorRecord], at: &str) -> Vec<Value> {
         let corrections = rows
             .iter()
             .filter(|request| is_correction(request))
@@ -1367,7 +1367,7 @@ impl Store {
         }
     }
 
-    fn preflight_correction_modes(&self, rows: &[RequestRecord]) -> Result<(), LaneError> {
+    fn preflight_correction_modes(&self, rows: &[DoorRecord]) -> Result<(), LaneError> {
         if rows.iter().any(is_enforce_correction)
             && read_leaf(self.state_dir(), MODES_FILE, self.owner, MAX_MODES_BYTES)?.is_some()
         {
@@ -2130,17 +2130,17 @@ impl Store {
 
     fn all_runs(
         &self,
-        candidate: Option<(&str, u64, &[RequestRecord])>,
-    ) -> Result<Vec<(String, u64, Vec<RequestRecord>)>, LaneError> {
+        candidate: Option<(&str, u64, &[DoorRecord])>,
+    ) -> Result<Vec<(String, u64, Vec<DoorRecord>)>, LaneError> {
         let collection = self.channel_read()?;
         self.all_runs_with_collection(candidate, collection.as_deref())
     }
 
     fn all_runs_with_collection(
         &self,
-        candidate: Option<(&str, u64, &[RequestRecord])>,
+        candidate: Option<(&str, u64, &[DoorRecord])>,
         collection: Option<&request_core::Collection>,
-    ) -> Result<Vec<(String, u64, Vec<RequestRecord>)>, LaneError> {
+    ) -> Result<Vec<(String, u64, Vec<DoorRecord>)>, LaneError> {
         let _phase = hold::inventory();
         let names = self.run_names()?;
         let mut runs = Vec::new();
@@ -2202,7 +2202,7 @@ impl Store {
         Ok(runs)
     }
 
-    fn shapes(runs: &[(String, u64, Vec<RequestRecord>)]) -> Result<Value, LaneError> {
+    fn shapes(runs: &[(String, u64, Vec<DoorRecord>)]) -> Result<Value, LaneError> {
         let mut revisions = serde_json::Map::new();
         let mut groups: BTreeMap<(String, String), Value> = BTreeMap::new();
         let mut total = 0;
@@ -2232,7 +2232,7 @@ impl Store {
         Ok(json!({"schema":1,"revisions":revisions,"groups":groups}))
     }
 
-    fn shape_status(&self, runs: &[(String, u64, Vec<RequestRecord>)]) -> Result<bool, LaneError> {
+    fn shape_status(&self, runs: &[(String, u64, Vec<DoorRecord>)]) -> Result<bool, LaneError> {
         let expected = Self::shapes(runs)?;
         let actual = read_leaf(self.state_dir(), SHAPES_FILE, self.owner, MAX_SHAPES_BYTES)?;
         if runs.is_empty() && actual.is_none() {
@@ -2367,7 +2367,7 @@ impl Store {
             "at_unix_ns":now_nanos()}))
     }
 
-    fn repair_shapes(&self, runs: &[(String, u64, Vec<RequestRecord>)]) -> Result<(), LaneError> {
+    fn repair_shapes(&self, runs: &[(String, u64, Vec<DoorRecord>)]) -> Result<(), LaneError> {
         let _phase = hold::phase(hold::Phase::Shapes);
         if self.shape_status(runs)? {
             let expected = Self::shapes(runs)?;
@@ -2389,7 +2389,7 @@ impl Store {
         &self,
         run: &str,
         old: Option<&[u8]>,
-        requests: &[RequestRecord],
+        requests: &[DoorRecord],
     ) -> Result<Value, LaneError> {
         let index = hold::phase(hold::Phase::Learned);
         let mut learned = self.learned_for_write_locked().unwrap_or_else(|error| {
@@ -2398,7 +2398,7 @@ impl Store {
         let old_rows = decode_run(old, run)?.1;
         for row in requests {
             let prior = old_rows.iter().find(|old| old.id() == row.id());
-            Self::index_judgement(&mut learned, row.value(), prior.map(RequestRecord::value));
+            Self::index_judgement(&mut learned, row.value(), prior.map(DoorRecord::value));
         }
         drop(index);
         Ok(learned)
@@ -2448,7 +2448,7 @@ impl Store {
         run: &str,
         old: Option<&[u8]>,
         revision: u64,
-        requests: &[RequestRecord],
+        requests: &[DoorRecord],
     ) -> Result<(), LaneError> {
         let custody = self.custody(run)?;
         let prior_runs = {
@@ -2516,7 +2516,7 @@ impl Store {
     /// # Errors
     ///
     /// Refuses duplicate IDs, changed grants or a full record before any effect.
-    pub fn file(&self, request: RequestRecord) -> Result<(), LaneError> {
+    pub fn file(&self, request: DoorRecord) -> Result<(), LaneError> {
         let _lock = self.write_lock("file")?;
         self.file_locked(request)
     }
@@ -2524,7 +2524,7 @@ impl Store {
     /// File a handler intent and retain its lease before exposing the record to a sweep.
     pub(crate) fn file_active(
         &self,
-        request: RequestRecord,
+        request: DoorRecord,
     ) -> Result<PublicationActivity, LaneError> {
         let _lock = self.write_lock("file")?;
         let activity = self.publication_activity(request.id())?;
@@ -2536,7 +2536,7 @@ impl Store {
     #[allow(dead_code)] // The serving caller selects the claim in the next cut.
     pub(crate) fn file_active_workspace_claim(
         &self,
-        record: RequestRecord,
+        record: DoorRecord,
         request: &crate::door::WorkspaceRequest,
     ) -> Result<PublicationActivity, LaneError> {
         let _lock = self.write_lock("file_workspace_claim")?;
@@ -2558,7 +2558,7 @@ impl Store {
         &self,
         activity: &PublicationActivity,
         request: &crate::door::WorkspaceRequest,
-    ) -> Result<RequestRecord, LaneError> {
+    ) -> Result<DoorRecord, LaneError> {
         if activity.lock.is_none() {
             return Err(problem(
                 "requests-record-refusal",
@@ -2584,7 +2584,7 @@ impl Store {
         if record.value()["state"] == "waiting" {
             let mut value = record.value().clone();
             value["state"] = Value::Null;
-            *record = RequestRecord::decode(value)?;
+            *record = DoorRecord::decode(value)?;
             let claimed = record.clone();
             self.commit_run(run, old.as_deref(), revision + 1, &records)?;
             Ok(claimed)
@@ -2593,7 +2593,7 @@ impl Store {
         }
     }
 
-    fn file_locked(&self, request: RequestRecord) -> Result<(), LaneError> {
+    fn file_locked(&self, request: DoorRecord) -> Result<(), LaneError> {
         hold::request(request.id());
         let run = request.run().to_owned();
         let (old, revision, mut requests) = self.read_run(&run)?;
@@ -2674,7 +2674,7 @@ impl Store {
     /// # Errors
     ///
     /// Refuses a missing request, repeated outcome or changed custody.
-    pub fn record_effect(&self, id: &str, effect: Value) -> Result<RequestRecord, LaneError> {
+    pub fn record_effect(&self, id: &str, effect: Value) -> Result<DoorRecord, LaneError> {
         #[cfg(test)]
         if FAIL_EFFECT_WRITE.with(|fault| fault.replace(false)) {
             return Err(problem(
@@ -2738,7 +2738,7 @@ impl Store {
             if ending.get("workspace_route").is_some() {
                 value["effect"]["ending"]["workspace_route"] = ending["workspace_route"].clone();
             }
-            *row = RequestRecord::decode(value)?;
+            *row = DoorRecord::decode(value)?;
             Ok(())
         })?;
         request_end(&record);
@@ -2804,7 +2804,7 @@ impl Store {
         digest: Option<&str>,
         model: Option<&str>,
         workspace_input: Option<&Value>,
-    ) -> Result<RequestRecord, LaneError> {
+    ) -> Result<DoorRecord, LaneError> {
         self.change_one("record_agent", id, false, |request| {
             let mut value = request.value().clone();
             super::judgement::apply(&mut value, result, digest, model);
@@ -2817,7 +2817,7 @@ impl Store {
             {
                 value["state"] = json!("waiting");
             }
-            *request = RequestRecord::decode(value)?;
+            *request = DoorRecord::decode(value)?;
             Ok(())
         })
         .map(|(request, _)| request)
@@ -3039,7 +3039,7 @@ impl Store {
     /// # Errors
     ///
     /// Refuses an unfinished intent or changed custody.
-    pub fn publish_waiting(&self, id: &str) -> Result<RequestRecord, LaneError> {
+    pub fn publish_waiting(&self, id: &str) -> Result<DoorRecord, LaneError> {
         #[cfg(test)]
         if FAIL_WAITING_WRITE.with(|fault| fault.replace(false)) {
             return Err(problem(
@@ -3052,15 +3052,15 @@ impl Store {
         self.publish_waiting_locked(id)
     }
 
-    fn publish_waiting_locked(&self, id: &str) -> Result<RequestRecord, LaneError> {
+    fn publish_waiting_locked(&self, id: &str) -> Result<DoorRecord, LaneError> {
         self.publish_locked(id, |row| Ok(row.publish_waiting()?))
     }
 
     fn publish_locked(
         &self,
         id: &str,
-        publish: fn(&mut RequestRecord) -> Result<(), LaneError>,
-    ) -> Result<RequestRecord, LaneError> {
+        publish: fn(&mut DoorRecord) -> Result<(), LaneError>,
+    ) -> Result<DoorRecord, LaneError> {
         let (run, _) = publication_identity(id)?;
         let (old, revision, mut records) = self.read_run(run)?;
         let record = records
@@ -3081,7 +3081,7 @@ impl Store {
     /// # Errors
     ///
     /// Refuses an unfinished or changed request.
-    pub fn publish_observed(&self, id: &str) -> Result<RequestRecord, LaneError> {
+    pub fn publish_observed(&self, id: &str) -> Result<DoorRecord, LaneError> {
         #[cfg(test)]
         if FAIL_OBSERVED_WRITE.with(|fault| fault.replace(false)) {
             return Err(problem(
@@ -3100,7 +3100,7 @@ impl Store {
     /// # Errors
     ///
     /// Refuses a changed run or absent request.
-    pub fn waiting_request(&self, id: &str) -> Result<RequestRecord, LaneError> {
+    pub fn waiting_request(&self, id: &str) -> Result<DoorRecord, LaneError> {
         self.waiting_request_inner(id, self.read_deadline(), true)
     }
 
@@ -3108,7 +3108,7 @@ impl Store {
         &self,
         id: &str,
         deadline: Instant,
-    ) -> Result<RequestRecord, LaneError> {
+    ) -> Result<DoorRecord, LaneError> {
         self.waiting_request_inner(id, Some(deadline), false)
     }
 
@@ -3117,7 +3117,7 @@ impl Store {
         id: &str,
         deadline: Option<Instant>,
         retry: bool,
-    ) -> Result<RequestRecord, LaneError> {
+    ) -> Result<DoorRecord, LaneError> {
         #[cfg(test)]
         if FAIL_WAIT_READ.with(|fault| fault.replace(false)) {
             return Err(problem(
@@ -3149,7 +3149,7 @@ impl Store {
     /// # Errors
     ///
     /// Refuses an invalid run or changed custody.
-    pub fn list_run(&self, run: &str) -> Result<Vec<RequestRecord>, LaneError> {
+    pub fn list_run(&self, run: &str) -> Result<Vec<DoorRecord>, LaneError> {
         self.list_run_inner(run, self.read_deadline())
             .map(|(rows, _)| rows)
             .map_err(ReadFailure::into_error)
@@ -3159,7 +3159,7 @@ impl Store {
         &self,
         run: &str,
         deadline: Instant,
-    ) -> Result<Vec<RequestRecord>, LaneError> {
+    ) -> Result<Vec<DoorRecord>, LaneError> {
         self.list_run_inner(run, Some(deadline))
             .map(|(rows, _)| rows)
             .map_err(ReadFailure::into_error)
@@ -3168,7 +3168,7 @@ impl Store {
     pub(super) fn list_run_for_wait(
         &self,
         run: &str,
-    ) -> Result<(Vec<RequestRecord>, Duration), ReadFailure> {
+    ) -> Result<(Vec<DoorRecord>, Duration), ReadFailure> {
         self.list_run_inner(run, self.read_deadline())
     }
 
@@ -3176,7 +3176,7 @@ impl Store {
         &self,
         run: &str,
         deadline: Option<Instant>,
-    ) -> Result<(Vec<RequestRecord>, Duration), ReadFailure> {
+    ) -> Result<(Vec<DoorRecord>, Duration), ReadFailure> {
         if !crate::valid_run_name(run) {
             return Err(problem("requests-request-refusal", "run name is invalid").into());
         }
@@ -3261,7 +3261,7 @@ impl Store {
     /// # Errors
     ///
     /// Refuses a missing request or inconsistent shape record.
-    pub fn request(&self, id: &str) -> Result<RequestRecord, LaneError> {
+    pub fn request(&self, id: &str) -> Result<DoorRecord, LaneError> {
         let run = id
             .split_once(':')
             .map(|(run, _)| run)
@@ -3295,7 +3295,7 @@ impl Store {
     /// # Errors
     ///
     /// Refuses a missing or inconsistent record.
-    pub fn list(&self) -> Result<(Vec<RequestRecord>, Value), LaneError> {
+    pub fn list(&self) -> Result<(Vec<DoorRecord>, Value), LaneError> {
         self.list_with_status()
             .map(|(requests, shapes, _)| (requests, shapes))
     }
@@ -3305,7 +3305,7 @@ impl Store {
     /// # Errors
     ///
     /// Refuses an invalid authoritative run record.
-    pub fn list_with_status(&self) -> Result<(Vec<RequestRecord>, Value, bool), LaneError> {
+    pub fn list_with_status(&self) -> Result<(Vec<DoorRecord>, Value, bool), LaneError> {
         self.list_with_status_inner()
             .map(|(rows, shapes, stale, _)| (rows, shapes, stale))
             .map_err(ReadFailure::into_error)
@@ -3313,13 +3313,13 @@ impl Store {
 
     pub(super) fn list_with_status_for_wait(
         &self,
-    ) -> Result<(Vec<RequestRecord>, Value, bool, Duration), ReadFailure> {
+    ) -> Result<(Vec<DoorRecord>, Value, bool, Duration), ReadFailure> {
         self.list_with_status_inner()
     }
 
     fn list_with_status_inner(
         &self,
-    ) -> Result<(Vec<RequestRecord>, Value, bool, Duration), ReadFailure> {
+    ) -> Result<(Vec<DoorRecord>, Value, bool, Duration), ReadFailure> {
         if read_leaf(&self.state, LOCK_FILE, self.owner, 4096)?.is_none() {
             let initial_runs = self.all_runs(None)?;
             let initial_shapes = read_leaf(&self.state, SHAPES_FILE, self.owner, MAX_SHAPES_BYTES)?;
@@ -3347,8 +3347,8 @@ impl Store {
 
     fn list_with_status_from_runs(
         &self,
-        runs: &[(String, u64, Vec<RequestRecord>)],
-    ) -> Result<(Vec<RequestRecord>, Value, bool), LaneError> {
+        runs: &[(String, u64, Vec<DoorRecord>)],
+    ) -> Result<(Vec<DoorRecord>, Value, bool), LaneError> {
         let stale = self.shape_status(runs)?;
         let shapes = Self::shapes(runs)?;
         let records = runs
@@ -3458,7 +3458,7 @@ impl Store {
     /// # Errors
     ///
     /// Refuses an unknown or unmarked request.
-    pub fn review(&self, id: &str, at: &str) -> Result<RequestRecord, LaneError> {
+    pub fn review(&self, id: &str, at: &str) -> Result<DoorRecord, LaneError> {
         let guard = self.write_lock("review")?;
         hold::request(id);
         if self.channel_bound()? {
@@ -3492,7 +3492,7 @@ impl Store {
         reason: &str,
         adjudicator: &str,
         at: &str,
-    ) -> Result<RequestRecord, LaneError> {
+    ) -> Result<DoorRecord, LaneError> {
         self.adjudicate_with_reports(id, review_id, treatment, reason, adjudicator, at)
             .map(|(request, _)| request)
     }
@@ -3510,7 +3510,7 @@ impl Store {
         reason: &str,
         adjudicator: &str,
         at: &str,
-    ) -> Result<(RequestRecord, Vec<Value>), LaneError> {
+    ) -> Result<(DoorRecord, Vec<Value>), LaneError> {
         let guard = self.write_lock("adjudicate_with_reports")?;
         hold::request(id);
         if self.channel_bound()? {
@@ -3529,8 +3529,8 @@ impl Store {
         path: &'static str,
         id: &str,
         apply_correction: bool,
-        change: impl FnOnce(&mut RequestRecord) -> Result<(), LaneError>,
-    ) -> Result<(RequestRecord, Vec<Value>), LaneError> {
+        change: impl FnOnce(&mut DoorRecord) -> Result<(), LaneError>,
+    ) -> Result<(DoorRecord, Vec<Value>), LaneError> {
         let _lock = self.write_lock(path)?;
         hold::request(id);
         self.change_one_locked(id, apply_correction, change)
@@ -3540,8 +3540,8 @@ impl Store {
         &self,
         id: &str,
         apply_correction: bool,
-        change: impl FnOnce(&mut RequestRecord) -> Result<(), LaneError>,
-    ) -> Result<(RequestRecord, Vec<Value>), LaneError> {
+        change: impl FnOnce(&mut DoorRecord) -> Result<(), LaneError>,
+    ) -> Result<(DoorRecord, Vec<Value>), LaneError> {
         let run = id
             .split_once(':')
             .map(|(run, _)| run)
@@ -3674,7 +3674,7 @@ impl Store {
         }
     }
 
-    pub(crate) fn unpublished_status(&self, record: &RequestRecord) -> Value {
+    pub(crate) fn unpublished_status(&self, record: &DoorRecord) -> Value {
         let mut value = record.value().clone();
         match self.try_publication_activity(record.id(), false) {
             Ok(activity) => {
@@ -3761,9 +3761,9 @@ impl Store {
                     record.value()["mode"].as_str().unwrap_or_default(),
                     &record.value()["would_do"]["decision"],
                 ) {
-                    |row: &mut RequestRecord| Ok(row.publish_observed()?)
+                    |row: &mut DoorRecord| Ok(row.publish_observed()?)
                 } else {
-                    |row: &mut RequestRecord| Ok(row.publish_waiting()?)
+                    |row: &mut DoorRecord| Ok(row.publish_waiting()?)
                 };
                 if let Err(error) = view.publish_locked(record.id(), publish) {
                     crate::door::post_reply_event(record.id(), "recovery-publication", error.kind);
@@ -3775,7 +3775,7 @@ impl Store {
     }
 }
 
-fn abandoned_effect(record: &RequestRecord, reason: &str) -> Value {
+fn abandoned_effect(record: &DoorRecord, reason: &str) -> Value {
     let mut effect = record.value()["effect"].clone();
     super::unknown_effect_measurements(&mut effect);
     effect["state"] = json!("interrupted");
@@ -3790,13 +3790,13 @@ fn abandoned_effect(record: &RequestRecord, reason: &str) -> Value {
     effect
 }
 
-fn request_end(record: &RequestRecord) {
+fn request_end(record: &DoorRecord) {
     let effect = &record.value()["effect"];
     crate::door::request_end_event(&json!({"request_id":record.id(),
         "cause":effect["ending"]["cause"],"reason":effect["reason"]}));
 }
 
-fn correction_pending(request: &RequestRecord, ledger: &ModeLedger) -> Result<bool, LaneError> {
+fn correction_pending(request: &DoorRecord, ledger: &ModeLedger) -> Result<bool, LaneError> {
     if !is_enforce_correction(request) {
         return Ok(false);
     }
@@ -3815,15 +3815,15 @@ fn correction_pending(request: &RequestRecord, ledger: &ModeLedger) -> Result<bo
     )
 }
 
-fn is_correction(request: &RequestRecord) -> bool {
+fn is_correction(request: &DoorRecord) -> bool {
     execute_command::door_record::feedback(request).is_correction()
 }
 
-fn is_enforce_correction(request: &RequestRecord) -> bool {
+fn is_enforce_correction(request: &DoorRecord) -> bool {
     is_correction(request) && request.value()["mode"] == "enforce"
 }
 
-fn rubric_row_report(request: &RequestRecord) -> Value {
+fn rubric_row_report(request: &DoorRecord) -> Value {
     let value = request.value();
     json!({"target":value["class"],"mode":value["mode"],"changed":false,
         "action":execute_command::learning::correction_action(),"correction_request":request.id(),"reason":value["label"]["reason"]})
@@ -3851,7 +3851,7 @@ pub(crate) mod tests {
         FAIL_SHAPE_WRITE, LOCK_FILE, LOOP_CAP, LOOP_CAP_REMEDY, READ_ACQUISITIONS, RUN_FILE,
         SHAPES_FILE, Store,
     };
-    use crate::requests::{Mode, RequestRecord, modes::ModeTarget, tests::waiting};
+    use crate::requests::{Mode, DoorRecord, modes::ModeTarget, tests::waiting};
 
     pub fn with_shape_write_failure<T>(f: impl FnOnce() -> T) -> T {
         FAIL_SHAPE_WRITE.with(|fail| fail.set(true));
@@ -3916,7 +3916,7 @@ pub(crate) mod tests {
             .expect("ending")
             .remove("wall_clock");
         assert!(
-            RequestRecord::decode(unlabelled.clone()).is_err(),
+            DoorRecord::decode(unlabelled.clone()).is_err(),
             "clock is required"
         );
         let converted =
@@ -3927,7 +3927,7 @@ pub(crate) mod tests {
         );
         unlabelled["effect"]["ending"]["wall_clock"] = json!("boottime");
         assert!(
-            RequestRecord::decode(unlabelled).is_err(),
+            DoorRecord::decode(unlabelled).is_err(),
             "no invented clock"
         );
         for key in [
@@ -3951,7 +3951,7 @@ pub(crate) mod tests {
         let mut measured = record.value().clone();
         measured["effect"]["stdin_bytes"] = json!(0);
         assert!(
-            RequestRecord::decode(measured.clone()).is_ok(),
+            DoorRecord::decode(measured.clone()).is_ok(),
             "measured zero remains distinct"
         );
         let current =
@@ -3970,7 +3970,7 @@ pub(crate) mod tests {
         );
         measured["effect"]["state"] = json!("completed");
         assert!(
-            RequestRecord::decode(measured).is_err(),
+            DoorRecord::decode(measured).is_err(),
             "completed counters cannot silently become unknown"
         );
         drop(active);
@@ -4136,7 +4136,7 @@ pub(crate) mod tests {
             .expect("effect")
             .remove("ending");
         assert_eq!(
-            RequestRecord::decode(old.clone())
+            DoorRecord::decode(old.clone())
                 .expect_err("no compatibility reader")
                 .kind,
             "requests-rewrite-required"
@@ -4616,7 +4616,7 @@ pub(crate) mod tests {
         request["effect"]["reason"] = json!("door-complete");
         request["effect"]["exit_status"] = json!(0);
         request["effect"]["ref_check"] = json!("not-applicable");
-        let request = RequestRecord::decode(request).expect("unpublished effect");
+        let request = DoorRecord::decode(request).expect("unpublished effect");
         assert!(request.publication_pending());
         store.file(request).expect("file effect");
     }
@@ -4640,7 +4640,7 @@ pub(crate) mod tests {
         }
         crate::requests::judgement::initialize(&mut row);
         store
-            .file(RequestRecord::decode(row).expect("outcome"))
+            .file(DoorRecord::decode(row).expect("outcome"))
             .expect("file outcome");
     }
 
@@ -4926,7 +4926,7 @@ pub(crate) mod tests {
         pending["state"] = serde_json::Value::Null;
         pending["effect"]["state"] = json!("pending");
         store
-            .file(RequestRecord::decode(pending).expect("pending intent"))
+            .file(DoorRecord::decode(pending).expect("pending intent"))
             .expect("file intent");
         let pending = store.request("R:2b").expect("intent");
         let failure = with_shape_write_failure(|| store.recover_unpublished(None));
@@ -6038,7 +6038,7 @@ pub(crate) mod tests {
                     waiting("R", &format!("{ordinal:02x}"), 3000, Mode::Audit).into_value();
                 value["filed_at"] = json!(ordinal.to_string());
                 value["would_do"]["reason"] = json!("\u{0001}".repeat(211));
-                let mut row = RequestRecord::decode(value).expect("valid proposed request");
+                let mut row = DoorRecord::decode(value).expect("valid proposed request");
                 let mut reason = "\u{0001}".repeat(if ordinal == 1 { 910 } else { 900 });
                 if ordinal == 1 {
                     reason.push_str("abc");
@@ -6046,7 +6046,7 @@ pub(crate) mod tests {
                 }
                 row.triage("allow", &reason, "owner", "2")
                     .expect("valid direct label");
-                let row = RequestRecord::decode(row.value().clone())
+                let row = DoorRecord::decode(row.value().clone())
                     .expect("labelled request validates as stored");
                 crate::requests::command::validate_label(row.value())
                     .expect("label bindings validate");
@@ -6119,14 +6119,14 @@ pub(crate) mod tests {
             let mut value = waiting("R", &format!("{ordinal:02x}"), 3000, Mode::Audit).into_value();
             value["filed_at"] = json!(ordinal.to_string());
             value["would_do"]["reason"] = json!("\u{0001}".repeat(211));
-            let mut row = RequestRecord::decode(value).expect("valid request");
+            let mut row = DoorRecord::decode(value).expect("valid request");
             let mut reason = "\u{0001}".repeat(if ordinal == 1 { 910 } else { 900 });
             if ordinal == 1 {
                 reason.push_str("abcd");
             }
             row.triage("allow", &reason, "owner", "2")
                 .expect("valid direct label");
-            let row = RequestRecord::decode(row.value().clone()).expect("stored row schema");
+            let row = DoorRecord::decode(row.value().clone()).expect("stored row schema");
             crate::requests::command::validate_label(row.value()).expect("label bindings");
             history.push(json!({
                 "id":row.value()["id"],
@@ -6197,7 +6197,7 @@ pub(crate) mod tests {
                     waiting("R", &format!("{ordinal:02x}"), 3000, Mode::Audit).into_value();
                 value["filed_at"] = json!(ordinal.to_string());
                 value["would_do"]["reason"] = json!("\u{0001}".repeat(211));
-                let mut row = RequestRecord::decode(value).expect("valid proposed request");
+                let mut row = DoorRecord::decode(value).expect("valid proposed request");
                 let mut reason = "\u{0001}".repeat(if ordinal == 1 { 910 } else { 900 });
                 if ordinal == 1 {
                     reason.push_str("abc");
@@ -6205,7 +6205,7 @@ pub(crate) mod tests {
                 }
                 row.triage("allow", &reason, "owner", "2")
                     .expect("valid direct label");
-                let row = RequestRecord::decode(row.value().clone())
+                let row = DoorRecord::decode(row.value().clone())
                     .expect("labelled request validates as stored");
                 crate::requests::command::validate_label(row.value())
                     .expect("label bindings validate");
@@ -6345,7 +6345,7 @@ pub(crate) mod tests {
                 row["loop_setting"] = setting["loop"].clone();
                 row["mode"] = setting["mode"].clone();
                 writer
-                    .file(RequestRecord::decode(row).expect("request snapshot"))
+                    .file(DoorRecord::decode(row).expect("request snapshot"))
                     .expect("concurrent request filed");
             });
             barrier.wait();
@@ -6584,14 +6584,14 @@ pub(crate) mod tests {
         worker: u32,
         floor: Mode,
         decision: &str,
-    ) -> RequestRecord {
+    ) -> DoorRecord {
         let mut value = waiting(run, nonce, worker, floor).into_value();
         value["class"] = json!("fixture");
         value["shape_key"] = json!("fixture:read");
         value["would_do"]["decision"] = json!(decision);
         value["would_do"]["reason"] = json!("fixture rubric reason");
         crate::requests::judgement::initialize(&mut value);
-        RequestRecord::decode(value).expect("fixture request")
+        DoorRecord::decode(value).expect("fixture request")
     }
 
     /// ´test:unit:triage-hash-bytes-grow-with-unrelated-waiting-records´
@@ -6978,13 +6978,13 @@ pub(crate) mod tests {
         worker: u32,
         floor: Mode,
         decision: &str,
-    ) -> RequestRecord {
+    ) -> DoorRecord {
         let mut value = fixture_request(run, nonce, worker, floor, decision).into_value();
         let setting = store.effective_mode("fixture").expect("mode snapshot");
         value["class_setting"] = setting["class"].clone();
         value["loop_setting"] = setting["loop"].clone();
         value["mode"] = setting["mode"].clone();
-        RequestRecord::decode(value).expect("mode-bound request")
+        DoorRecord::decode(value).expect("mode-bound request")
     }
 
     /// ´test:unit:mode-setting-cites-labels-and-correction-returns-to-audit´
@@ -7265,14 +7265,14 @@ pub(crate) mod tests {
         completed["effect"]["ref_check"] = json!("not-applicable");
         completed["effect"]["exit_status"] = json!(0);
         store
-            .file(RequestRecord::decode(completed).expect("completed request"))
+            .file(DoorRecord::decode(completed).expect("completed request"))
             .expect("file completed");
         let mut refused = fixture_request("R", "2b", 3001, Mode::Audit, "refuse").into_value();
         refused["effect"]["state"] = json!("refused");
         refused["effect"]["ref_check"] = json!("not-applicable");
         refused["effect"]["exit_status"] = json!(125);
         store
-            .file(RequestRecord::decode(refused).expect("refused request"))
+            .file(DoorRecord::decode(refused).expect("refused request"))
             .expect("file refused");
         store.triage("R", &[json!({"id":"R:1a","action":"adjudicate","treatment":"allow","reason":"owner answer"})], "owner", "2").expect("undecided label");
         let (_, shapes) = store.list().expect("shapes");
@@ -7342,7 +7342,7 @@ pub(crate) mod tests {
             i64::try_from(count).expect("bounded fixture count")
         }
 
-        fn history(row: &RequestRecord, source_ordinal: u64) -> DoorLearnedHistoryRow<'_> {
+        fn history(row: &DoorRecord, source_ordinal: u64) -> DoorLearnedHistoryRow<'_> {
             let value = row.value();
             DoorLearnedHistoryRow {
                 filed_at: value["filed_at"].as_str().expect("validated filing time"),
@@ -7352,7 +7352,7 @@ pub(crate) mod tests {
             }
         }
 
-        fn workspace_effect_row(ending: &str) -> RequestRecord {
+        fn workspace_effect_row(ending: &str) -> DoorRecord {
             use execute_command::workspace::{Envelope, Grant, canonical_digest, learned_key};
 
             let grant = Grant::decode(json!({
@@ -7450,10 +7450,10 @@ pub(crate) mod tests {
                 },
                 "door_cause":null
             });
-            RequestRecord::decode(row).expect("validated workspace effect")
+            DoorRecord::decode(row).expect("validated workspace effect")
         }
 
-        fn expected_count(request: Option<&RequestRecord>, name: &str) -> i64 {
+        fn expected_count(request: Option<&DoorRecord>, name: &str) -> i64 {
             let Some(request) = request else {
                 return 0;
             };
@@ -7490,7 +7490,7 @@ pub(crate) mod tests {
             i64::from(counted)
         }
 
-        fn recount(request: Option<&RequestRecord>) -> serde_json::Value {
+        fn recount(request: Option<&DoorRecord>) -> serde_json::Value {
             let rows = request.cloned().into_iter().collect();
             Store::shapes(&[("R".into(), 1, rows)]).expect("fixture recount")["groups"]
                 .as_array()
@@ -7499,8 +7499,8 @@ pub(crate) mod tests {
         }
 
         fn check_delta(
-            before: Option<&RequestRecord>,
-            after: Option<&RequestRecord>,
+            before: Option<&DoorRecord>,
+            after: Option<&DoorRecord>,
             before_source: u64,
             after_source: u64,
             records_label: bool,
@@ -7656,10 +7656,10 @@ pub(crate) mod tests {
         completed["effect"]["state"] = json!("completed");
         completed["effect"]["ref_check"] = json!("not-applicable");
         completed["effect"]["exit_status"] = json!(0);
-        let completed = RequestRecord::decode(completed).expect("completed effect fixture");
+        let completed = DoorRecord::decode(completed).expect("completed effect fixture");
         let mut effected = corrected.value().clone();
         effected["effect"] = completed.value()["effect"].clone();
-        let effected = RequestRecord::decode(effected).expect("effected correction");
+        let effected = DoorRecord::decode(effected).expect("effected correction");
         check_delta(
             Some(&corrected),
             Some(&effected),
@@ -7671,7 +7671,7 @@ pub(crate) mod tests {
 
         let mut changed_key = decided.value().clone();
         changed_key["shape_key"] = json!("fixture:write");
-        let changed_key = RequestRecord::decode(changed_key).expect("new shape key");
+        let changed_key = DoorRecord::decode(changed_key).expect("new shape key");
         check_delta(Some(&decided), Some(&changed_key), 0, 0, false, &[]);
 
         for (ending, counter) in [
@@ -8117,7 +8117,7 @@ pub(crate) mod tests {
             value["effect"]["mediation_wall_seconds"] = json!(0.5);
             value["effect"]["compute_wall_seconds"] = json!(1.5);
             store
-                .file(RequestRecord::decode(value).expect("admitted record"))
+                .file(DoorRecord::decode(value).expect("admitted record"))
                 .expect("file");
         }
         let mut outcome = crate::door::agent::RunnerOutcome::referral(
@@ -9322,7 +9322,7 @@ pub(crate) mod tests {
         let mut foreign = fixture_request("S", "4d", 3001, Mode::Allow, "allow").into_value();
         foreign["class"] = json!("other");
         store
-            .file(RequestRecord::decode(foreign).expect("other class"))
+            .file(DoorRecord::decode(foreign).expect("other class"))
             .expect("foreign");
         store.triage("R", &[
             json!({"id":"R:2b","action":"adjudicate","treatment":"allow","reason":"correction"}),
@@ -9397,7 +9397,7 @@ pub(crate) mod tests {
         request["class_setting"]["mode"] = json!("enforce");
         request["loop_setting"]["mode"] = json!("allow");
         store
-            .file(RequestRecord::decode(request).expect("request"))
+            .file(DoorRecord::decode(request).expect("request"))
             .expect("file before settings");
         assert_eq!(
             store

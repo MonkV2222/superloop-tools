@@ -98,7 +98,7 @@ pub(super) fn would_do(evaluation: MatchEvaluation) -> Value {
 }
 
 pub(super) fn label(
-    record: &super::RequestRecord,
+    record: &super::DoorRecord,
 ) -> Result<execute_command::request::LabelObservation, LaneError> {
     let value = record.value();
     let judgement = |value: &Value| match value.as_str() {
@@ -116,7 +116,7 @@ pub(super) fn label(
     })
 }
 
-pub(super) fn retained_decision(record: &super::RequestRecord) -> Result<Verdict, LaneError> {
+pub(super) fn retained_decision(record: &super::DoorRecord) -> Result<Verdict, LaneError> {
     use execute_command::request::{Rung, VerdictStatus};
     use execute_command::triage::Scope;
     let value = record.value();
@@ -205,7 +205,7 @@ mod tests {
     /// ´test:unit:utc-and-decimal-labels-straddle-one-nanosecond-setting´
     #[test]
     fn utc_and_decimal_labels_straddle_one_nanosecond_setting() {
-        use crate::requests::{Mode, ModeSetting, RequestRecord};
+        use crate::requests::{Mode, ModeSetting, DoorRecord};
 
         let set_at = 1_700_000_000_123_456_789_u64;
         for ns in [0, set_at - 1, set_at, set_at + 1, u64::MAX] {
@@ -244,11 +244,11 @@ mod tests {
             ),
             ("unknown".to_owned(), true, None),
         ] {
-            let mut record = RequestRecord::decode(source.clone()).expect("waiting record");
+            let mut record = DoorRecord::decode(source.clone()).expect("waiting record");
             record
                 .triage("refuse", "reviewed", "owner", &at)
                 .expect("reviewed label");
-            let record = RequestRecord::decode(record.into_value()).expect("stored label");
+            let record = DoorRecord::decode(record.into_value()).expect("stored label");
             let feedback =
                 execute_command::door_record::feedback(&record);
             assert_eq!(feedback.labelled_at, labelled_at);

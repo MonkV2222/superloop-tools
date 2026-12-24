@@ -1352,7 +1352,7 @@ fn recovery_record(store: &Store, unpublished: bool) {
     row["effect"]["reason"] = json!("door-complete");
     row["effect"]["exit_status"] = json!(0);
     row["effect"]["ref_check"] = json!("not-applicable");
-    store.file(crate::requests::RequestRecord::decode(row).expect("recovery record"))
+    store.file(crate::requests::DoorRecord::decode(row).expect("recovery record"))
         .expect("file recovery record");
 }
 

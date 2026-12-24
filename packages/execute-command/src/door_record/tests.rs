@@ -2,7 +2,7 @@ use std::cell::Cell;
 
     use serde_json::{Value, json};
 
-    use super::{Mode, ModeSetting, RequestRecord};
+    use super::{Mode, ModeSetting, DoorRecord};
 
     thread_local! {
         static HASHED_BYTES: Cell<usize> = const { Cell::new(0) };
@@ -28,7 +28,7 @@ use std::cell::Cell;
             record
                 .triage("refuse", "reviewed", "owner", at)
                 .expect("label on waiting request");
-            let record = RequestRecord::decode(record.into_value()).expect("stored label");
+            let record = DoorRecord::decode(record.into_value()).expect("stored label");
             let feedback = super::feedback(&record);
             assert!(feedback.is_correction());
             assert_eq!(feedback.labelled_at, expected);
@@ -41,7 +41,7 @@ use std::cell::Cell;
         let value = waiting("R", "1a", 3000, Mode::Audit).into_value();
         HASHED_BYTES.with(|count| count.set(0));
         crate::rubric::set_thread_digest_observer(Some(count_digest_bytes));
-        let result = RequestRecord::decode(value);
+        let result = DoorRecord::decode(value);
         crate::rubric::set_thread_digest_observer(None);
         assert!(result.is_ok());
         assert!(HASHED_BYTES.with(Cell::get) > 0);
@@ -94,7 +94,7 @@ use std::cell::Cell;
 
         let mut malformed = record.into_value();
         malformed["effect"]["state"] = json!("unsupported");
-        assert!(RequestRecord::decode(malformed).is_err());
+        assert!(DoorRecord::decode(malformed).is_err());
     }
 
     /// ´test:unit:workspace-route-ending-counts-and-order-are-strict´
@@ -144,12 +144,12 @@ use std::cell::Cell;
                 .expect("effect")
                 .remove(key);
         }
-        assert!(RequestRecord::decode(original.clone()).is_ok());
+        assert!(DoorRecord::decode(original.clone()).is_ok());
         for bound in [1, super::MAX_UPLOAD_OUTPUT_LIMIT] {
             let mut record = original.clone();
             record["effect"]["bound"] = json!(bound);
             record["effect"]["output_bytes"] = json!(super::MAX_UPLOAD_OUTPUT_LIMIT + 1);
-            assert!(RequestRecord::decode(record).is_ok());
+            assert!(DoorRecord::decode(record).is_ok());
         }
         for (key, good, bad) in [
             (
@@ -173,7 +173,7 @@ use std::cell::Cell;
             let mut record = original.clone();
             record["effect"][key] = good;
             let unpaired =
-                RequestRecord::decode(record.clone()).expect_err("unpaired output evidence");
+                DoorRecord::decode(record.clone()).expect_err("unpaired output evidence");
             assert_eq!(unpaired.kind, "requests-record-refusal");
             assert!(unpaired.detail.contains("must be present together"));
             record["effect"][if key == "bound" {
@@ -181,10 +181,10 @@ use std::cell::Cell;
             } else {
                 "bound"
             }] = json!(16_777_216);
-            assert!(RequestRecord::decode(record.clone()).is_ok());
+            assert!(DoorRecord::decode(record.clone()).is_ok());
             for value in bad {
                 record["effect"][key] = value;
-                assert!(RequestRecord::decode(record.clone()).is_err());
+                assert!(DoorRecord::decode(record.clone()).is_err());
             }
         }
     }
@@ -197,9 +197,9 @@ use std::cell::Cell;
         record["effect"]["state"] = json!("refused");
         record["effect"]["reason"] = json!("door-changed-ref-refusal");
         record["effect"]["ref_check"] = json!("refused");
-        assert!(RequestRecord::decode(record.clone()).is_ok());
+        assert!(DoorRecord::decode(record.clone()).is_ok());
         record["effect"]["ref_packet"] = json!({"word_count":2,"first_word":"shallow"});
-        assert!(RequestRecord::decode(record.clone()).is_ok());
+        assert!(DoorRecord::decode(record.clone()).is_ok());
         for invalid in [
             Value::Null,
             json!({}),
@@ -211,11 +211,11 @@ use std::cell::Cell;
             json!({"word_count":2,"first_word":"shallow","pack":"secret"}),
         ] {
             record["effect"]["ref_packet"] = invalid;
-            assert!(RequestRecord::decode(record.clone()).is_err());
+            assert!(DoorRecord::decode(record.clone()).is_err());
         }
     }
 
-    pub fn waiting(run: &str, nonce: &str, worker_uid: u32, floor: Mode) -> RequestRecord {
+    pub fn waiting(run: &str, nonce: &str, worker_uid: u32, floor: Mode) -> DoorRecord {
         let first = ModeSetting::first(Mode::Audit, floor, "owner", "first setting from row", "1")
             .expect("first setting");
         let mut value = json!({
@@ -230,7 +230,7 @@ use std::cell::Cell;
             "state":"waiting","mark_reason":null,"review":null,"label":null,"filed_at":"1"
         });
         super::judgement::initialize(&mut value);
-        RequestRecord::decode(value).expect("waiting request")
+        DoorRecord::decode(value).expect("waiting request")
     }
 
     /// ´test:unit:first-setting-evidence-and-below-floor-refusal´
@@ -292,7 +292,7 @@ use std::cell::Cell;
         let mut malformed_observed = original.clone();
         malformed_observed["state"] = json!("observed");
         assert_eq!(
-            RequestRecord::decode(malformed_observed)
+            DoorRecord::decode(malformed_observed)
                 .expect_err("observed effect is pending")
                 .kind,
             "requests-record-refusal"
@@ -322,7 +322,7 @@ use std::cell::Cell;
             let mut value: Value = original.clone();
             value[field] = changed;
             assert_eq!(
-                RequestRecord::decode(value).expect_err("shape").kind,
+                DoorRecord::decode(value).expect_err("shape").kind,
                 "requests-record-refusal",
                 "{field}"
             );
@@ -330,7 +330,7 @@ use std::cell::Cell;
         let mut old = original;
         old.as_object_mut().expect("object").remove("floor");
         assert_eq!(
-            RequestRecord::decode(old).expect_err("old shape").kind,
+            DoorRecord::decode(old).expect_err("old shape").kind,
             "requests-record-refusal"
         );
     }
@@ -344,15 +344,15 @@ use std::cell::Cell;
             .as_object_mut()
             .expect("effect")
             .remove("ref_check");
-        let refusal = RequestRecord::decode(old.clone()).expect_err("old schema");
+        let refusal = DoorRecord::decode(old.clone()).expect_err("old schema");
         assert_eq!(refusal.kind, "requests-record-refusal");
         assert_eq!(refusal.detail, "schema must equal 6 or 7");
         old["schema"] = json!(6);
-        let refusal = RequestRecord::decode(old.clone()).expect_err("missing ref check");
+        let refusal = DoorRecord::decode(old.clone()).expect_err("missing ref check");
         assert_eq!(refusal.kind, "requests-record-refusal");
         assert_eq!(refusal.detail, "effect shape differs");
         old["effect"]["ref_check"] = json!("unknown");
-        let refusal = RequestRecord::decode(old).expect_err("unknown ref check");
+        let refusal = DoorRecord::decode(old).expect_err("unknown ref check");
         assert_eq!(refusal.kind, "requests-record-refusal");
         assert_eq!(refusal.detail, "effect shape differs");
     }
@@ -363,7 +363,7 @@ use std::cell::Cell;
     fn request_publication_pending_matches_effect_boundary() {
         let mut raw = waiting("R", "1a", 3000, Mode::Audit).into_value();
         raw["state"] = Value::Null;
-        let mut request = RequestRecord::decode(raw).expect("intent");
+        let mut request = DoorRecord::decode(raw).expect("intent");
         assert!(
             !request.publication_pending(),
             "unfinished effect is not post-reply work"

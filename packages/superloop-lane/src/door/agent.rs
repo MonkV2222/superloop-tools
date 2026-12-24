@@ -2090,7 +2090,7 @@ print(json.dumps({'type':'response.completed','response':{'model':'observed-mode
             crate::requests::tests::waiting("R", "1a", 3000, crate::requests::Mode::Audit)
                 .into_value();
         crate::requests::judgement::apply(&mut record, &result, None, None);
-        let record = crate::requests::RequestRecord::decode(record)
+        let record = crate::requests::DoorRecord::decode(record)
             .expect("recorded runner result")
             .into_value();
         [record, result.exercise_observation(FIXTURE_HANG_MS, None)]
@@ -2235,7 +2235,7 @@ sys.exit(7)
                 crate::requests::tests::waiting("R", "1a", 3000, crate::requests::Mode::Audit)
                     .into_value();
             crate::requests::judgement::apply(&mut record, &result, None, None);
-            let record = crate::requests::RequestRecord::decode(record)
+            let record = crate::requests::DoorRecord::decode(record)
                 .expect("persisted spawn evidence")
                 .into_value();
             assert_eq!(

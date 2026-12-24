@@ -266,7 +266,7 @@ fn measure_inner(
         .collect::<std::collections::HashSet<_>>();
     let run_records = records
         .into_iter()
-        .map(crate::requests::RequestRecord::into_value)
+        .map(crate::requests::DoorRecord::into_value)
         .filter(|record| {
             record["run"] == run
                 && record["id"]

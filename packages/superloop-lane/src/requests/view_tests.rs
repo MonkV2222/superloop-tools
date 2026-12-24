@@ -275,7 +275,7 @@ fn seed_compute(reason: &str) -> (Fixture, Store, Client) {
         "wrapper_wall_seconds":null,"wrapper_user_cpu_seconds":null,
         "wrapper_system_cpu_seconds":null,"preparation_wall_seconds":null,
         "tree_clean":null,"tree_change_count":null,"discarded":null});
-    let record = crate::requests::RequestRecord::decode(value).expect("compute intent");
+    let record = crate::requests::DoorRecord::decode(value).expect("compute intent");
     store.file(record).expect("seed compute custody");
     store
         .file(crate::requests::tests::waiting(
@@ -415,7 +415,7 @@ struct ComputeCase {
     path: &'static str,
 }
 
-fn finished_compute_effect(record: &crate::requests::RequestRecord, case: &ComputeCase) -> Value {
+fn finished_compute_effect(record: &crate::requests::DoorRecord, case: &ComputeCase) -> Value {
     let wall = std::time::Duration::from_nanos(case.wall_ns).as_secs_f64();
     let cpu = std::time::Duration::from_nanos(case.cpu_ns).as_secs_f64();
     let mut detail = record.value()["effect"]["compute"].clone();
@@ -1260,7 +1260,7 @@ fn collection_view_provisioned_paths_read_once() {
     value["loop_setting"] = setting["loop"].clone();
     value["mode"] = setting["mode"].clone();
     value["state"] = Value::Null;
-    let request = RequestRecord::decode(value).unwrap();
+    let request = DoorRecord::decode(value).unwrap();
     store.file(request.clone()).unwrap();
     let outcome = crate::door::agent::RunnerOutcome::referral(
         "failure",
@@ -1334,7 +1334,7 @@ fn projection(store: &Store) -> Vec<u8> {
             .unwrap()
             .2
             .iter()
-            .map(RequestRecord::value)
+            .map(DoorRecord::value)
             .collect::<Vec<_>>(),
     )
     .unwrap()
@@ -1354,7 +1354,7 @@ fn assert_fresh_projection(store: &Store, client: &Client, expected: &[u8]) {
     .unwrap();
     let mut records = store.read_run("R").unwrap().2;
     store.channel_project(&mut records, Some(&fresh)).unwrap();
-    let values = records.iter().map(RequestRecord::value).collect::<Vec<_>>();
+    let values = records.iter().map(DoorRecord::value).collect::<Vec<_>>();
     assert_eq!(serde_json::to_vec(&values).unwrap(), expected);
 }
 

@@ -801,7 +801,7 @@ mod tests {
         watch_requests, watch_requests_with_observer,
     };
     use crate::requests::{
-        Mode, ModeSetting, RequestRecord,
+        Mode, ModeSetting, DoorRecord,
         modes::ModeTarget,
         store::tests::{Fixture, with_shape_write_failure},
         tests::waiting,
@@ -857,7 +857,7 @@ mod tests {
         request["shape_key"] = json!("ssh:git-receive");
         request["operation"] = json!("git-receive");
         store
-            .file(RequestRecord::decode(request).expect("receive request"))
+            .file(DoorRecord::decode(request).expect("receive request"))
             .expect("file receive");
         let finished = AtomicBool::new(false);
         let initial_seen = AtomicBool::new(false);
@@ -950,7 +950,7 @@ mod tests {
         request["class_setting"] = setting["class"].clone();
         request["loop_setting"] = setting["loop"].clone();
         store
-            .file(RequestRecord::decode(request).expect("mode-bound request"))
+            .file(DoorRecord::decode(request).expect("mode-bound request"))
             .expect("receive request");
         let mut worker_request = waiting("R", "4d", 3000, mode).into_value();
         worker_request["class"] = json!("ssh");
@@ -960,7 +960,7 @@ mod tests {
         worker_request["class_setting"] = setting["class"].clone();
         worker_request["loop_setting"] = setting["loop"].clone();
         store
-            .file(RequestRecord::decode(worker_request).expect("worker request"))
+            .file(DoorRecord::decode(worker_request).expect("worker request"))
             .expect("worker receive");
         let finished = AtomicBool::new(false);
         let answered = thread::scope(|scope| {
@@ -1458,7 +1458,7 @@ mod tests {
             receive["would_do"] = json!({"decision":"refuse","reason":"fixture rubric"});
             receive["state"] = json!(null);
         }
-        let mut receive = RequestRecord::decode(receive).expect("receive request");
+        let mut receive = DoorRecord::decode(receive).expect("receive request");
         let mut reply = json!({
             "schema":2,"type":"final","status":125,"reason":reason,
             "registration":{"schema":1,"loop":"alpha","run":"R","worker_uid":3000,
@@ -1502,7 +1502,7 @@ mod tests {
             Some(8)
         );
         filed.get_mut("git-receive").expect("receive")[0] =
-            RequestRecord::decode(receive.into_value())
+            DoorRecord::decode(receive.into_value())
                 .expect("adjudicated receive")
                 .into_value();
         filed

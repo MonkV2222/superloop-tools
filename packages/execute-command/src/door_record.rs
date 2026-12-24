@@ -455,7 +455,7 @@ impl ModeSetting {
 
 /// A checked legacy schema-six or workspace schema-seven door request.
 #[derive(Clone, Debug)]
-pub struct RequestRecord(Value);
+pub struct DoorRecord(Value);
 
 /// Maximum raw frame prefix retained by a workspace preflight refusal.
 pub const MAX_WORKSPACE_PREFLIGHT_BYTES: usize = 65_536;
@@ -908,7 +908,7 @@ fn valid_ending(value: &Value) -> bool {
             }))
 }
 
-impl RequestRecord {
+impl DoorRecord {
     /// Decode the one record shape used by the door and request tools.
     ///
     /// # Errors
@@ -1682,7 +1682,7 @@ pub fn label_time(at: &str) -> Option<u128> {
 
 /// Interpret feedback only from a fully decoded stored record.
 #[must_use]
-pub fn feedback(record: &RequestRecord) -> crate::learning::Feedback {
+pub fn feedback(record: &DoorRecord) -> crate::learning::Feedback {
     let value = record.value();
     let decision = |value: &Value| match value.as_str() {
         Some("allow") => Some(Judgement::Allow),
@@ -1705,9 +1705,9 @@ pub fn feedback(record: &RequestRecord) -> crate::learning::Feedback {
 ///
 /// # Panics
 /// Panics only if a record passed the closed decoder with an unknown effect
-/// state, which callers cannot arrange through `RequestRecord::decode`.
+/// state, which callers cannot arrange through `DoorRecord::decode`.
 #[must_use]
-fn door_request_view(record: &RequestRecord) -> crate::learning::DoorRequestView<'_> {
+fn door_request_view(record: &DoorRecord) -> crate::learning::DoorRequestView<'_> {
     use crate::learning::{DoorEffect, DoorRequestView};
     let value = record.value();
     let effect = match value["effect"]["state"].as_str() {
@@ -1741,8 +1741,8 @@ fn door_request_view(record: &RequestRecord) -> crate::learning::DoorRequestView
 /// Panics only if a decoded record has an unknown effect state, which the closed decoder
 /// cannot arrange.
 pub fn door_contribution(
-    before: Option<&RequestRecord>,
-    after: &RequestRecord,
+    before: Option<&DoorRecord>,
+    after: &DoorRecord,
     checked: crate::learning::CheckedContributionRows,
     learned: crate::learning::CheckedLearnedRows<'_>,
 ) -> Result<crate::learning::DoorContribution, crate::learning::DoorContributionError> {
