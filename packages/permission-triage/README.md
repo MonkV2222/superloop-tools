@@ -50,10 +50,10 @@ The proposed closed schema-one command envelope has `schema`, `command`, `operat
 |--------------|-----------------------------|--------------------------|
 |`file`|One request identity, kind, worker, run and validated body; an absent current preimage, registered run and kind-specific caller authority.|Checked filed row and stored operation outcome. Gateway filing also binds the proposal's loop and gateway before membership insertion.|
 |`triage`, `review`, `adjudicate`|The named request, current review identity where applicable, decision or review document and the existing orchestrator and domain checks.|Checked changed row and the existing command result; a new review identity is inserted with its history event.|
-|`claim`, `gateway-claim`|Closed document `{schema:1,id,claim}` with string request ID and nonblank string claim. Validate the checked row's door or gateway kind, registered custody or gateway binding, and once-only claim transition. A replay checks authority but does not repeat the transition. Door claim staging remains unavailable until its contribution validation is wired, including the case of claiming after a departed waiter.|Typed claim result: checked affected request, stored `claimed` result and invocation-only `replayed` and `fresh_claim`. The stage returns provisional `newly_acquired`; only the common entry may turn it into `fresh_claim` after commit.|
-|`effect`, `gateway-complete`|The gateway document is exactly `{schema:1,id,claim,result}`. The door document follows the closed contribution definition below. Validate the named current row, matching claim, kind-specific object result and once-only completion transition; validate the proposed door record and each contribution against the shared domain calculation. Door contribution staging remains unavailable until that calculation and validation are wired into the owner. The service supplies the domain result but does not execute under the mutation.|Typed completion result: checked affected request and stored `completed` result. The gateway service still owns execution and its receipt recovery.|
-|`withdraw`, `gateway-withdraw`|The gateway document is exactly `{schema:1,id}`. The door document follows the closed contribution definition below. Validate the door or gateway kind, registered custody or gateway binding and waiter-departure transition; validate the proposed door record and contributions.|Typed withdrawal result: checked affected request and stored `waiter_gone` result; withdrawal neither performs nor resolves an external effect.|
-|`reply`|The door document follows the closed contribution definition below and carries the existing local `effect.ending.final_write` observation: `unknown`, `not-attempted`, `failed` or `succeeded-locally`. The named precondition and common operation identity bind it to the checked recorded effect/result. The owner validates the observation, resulting door record and contributions through the shared `execute-command` record domain. Until the shared validator and calculation are wired, reply staging refuses as `request-store-unavailable` before staging.|Typed reply/publication result names the checked affected request and stored result reference. Delivery remains outside the mutation. No value proves peer receipt, and this document adds no receipt object, acknowledgement identity or delivery proof.|
+|`claim`, `gateway-claim`|Closed document `{schema:1,id,claim}`; a door caller cannot supply a `departed:` claim. Validate checked kind, custody or gateway binding, and once-only claim transition. Door staging is still unavailable.|Checked claim and invocation-only `replayed` and `fresh_claim`; a replay grants no executor.|
+|`effect`, `gateway-complete`|Gateway uses `{schema:1,id,claim,result}`. Door uses `{schema:1,id,claim,result}` with a required nullable claim and whole result; null is accepted only for a checked `door-after-effect` row. The owner derives the changed record and contributions from checked values. Door staging is still unavailable.|Checked completion and immutable stored result; the service executes outside the mutation.|
+|`withdraw`, `gateway-withdraw`|Gateway uses `{schema:1,id}`. Door uses `{schema:1,id,effect}` with the whole nonperformance effect; the owner checks the unclaimed withdrawal and derives the record and contributions. Door staging is still unavailable.|Checked waiter departure; withdrawal neither performs nor resolves an external effect.|
+|`reply`|Door uses `{schema:1,id,final_write}` with optional `workspace_route`; omission retains a stored route and explicit null refuses. The owner constructs the association from a checked claim result, unclaimed withdrawal or non-service ending and validates the whole ending. Door staging is still unavailable.|The same observation replays; a different one refuses without replacing it. Delivery is outside the mutation and local success proves no peer receipt.|
 
 These are complete query envelopes and answers; null is a present field. They show an absent named row, an absent named gateway row, an empty page selected for one gateway and an operation identity with no committed outcome. A present operation answer contains the engine's checked operations row with the canonical input, domain result and affected-row references, read through the existing `ReadScope::row`; it is not an execution admission. Outcome inspection never supplies `fresh_claim: true`. A later adapter must not forward a broader owner's cursor after withholding rows.
 
@@ -70,50 +70,7 @@ These are complete query envelopes and answers; null is a present field. They sh
 
 `gateway-pending` selects the filed, marked and service-pending states of one registered loop and gateway; `gateway-all` explicitly includes completed membership. Both use a closed selector and bounded page. The owner refuses a query `loop` that differs from the gateway's registered loop binding. The continuation carries its loop, gateway and complete state selector; the owner refuses it unless all three equal the query's and its decoded last key belongs to a selected state prefix. A pending-state key in an all-state cursor is insufficient to pass this comparison. `gateway-rows` likewise refuses a present named row bound to another loop or gateway, while an absent row remains null. Pages do not promise a snapshot across calls. Named rows, checked operation outcomes, selected door rows, gateway rows and status are separate purpose-specific answers; none exports the collection. Status reports each source in its own field: maintained fixed kind/state and class counts with oldest pending instants in one bounded read scope, capacity and correction state, learned availability, door summary contributions, policy publication state and the latest bounded incomplete-attempt report. Until its producer supplies a required source, that field reports unavailable, never zero, false, none or a complete status; a missing or damaged required row retains its storage refusal (`[TOOLS-dec:requeststore:serial-status-surface]`). Door-facing run answers keep door rows; gateway-facing answers keep their gateway and loop selection.
 
-Rust-facing shape for the common entry and the subordinate stage, for agreement before implementation:
-
-```rust,ignore
-fn addressed_mutation(
-    owner: &ReviewJournal,
-    caller: &CallerContext,
-    command: ValidatedAddressedCommand,
-    preimages: NamedCurrentPreimages,
-    operation_id: OperationId,
-    due: Instant,
-    admit: impl FnOnce(&PreparedTotals) -> Result<(), OwnerError>,
-) -> Result<AddressedMutationReply, OwnerError>;
-
-fn stage_service(
-    stage: &mut OwnerStage<'_>,
-    command: &ValidatedServiceCommand,
-    before: Option<&CheckedRequest>,
-) -> Result<StagedServiceAnswer, OwnerError>;
-
-trait OwnerStagePort {
-    fn stage_door_shape(
-        &mut self,
-        before: Option<&CheckedRequest>,
-        after: &CheckedRequest,
-        contribution: DoorShapeContribution,
-    ) -> Result<(), OwnerError>;
-    fn stage_learning(
-        &mut self,
-        before: Option<&CheckedRequest>,
-        after: &CheckedRequest,
-        contribution: LearningContribution,
-    ) -> Result<(), OwnerError>;
-    fn stage_status(
-        &mut self,
-        before: Option<&CheckedRequest>,
-        after: &CheckedRequest,
-        contribution: StatusContribution,
-    ) -> Result<(), OwnerError>;
-}
-```
-
-These signatures describe ownership and ordering, not exported Rust items. `OwnerStage` exposes constrained named row, history, membership, summary and outcome staging methods, and the checked before/after values. It never gives a subordinate module a raw mutation or its commit operation. `StagedServiceAnswer` carries a provisional newly-acquired-claim result, never `fresh_claim`. After all staging the common entry obtains the engine's prepared totals, applies the domain's admission check and commits; only a successful new commit can turn that provisional result into a fresh claim. Replay and an already-held claim force it false. The owner validates each service document and requested kind, and requires the custody-owner invocation with its registered loop or root binding before replay; it validates field transitions and once-only state before fresh staging. The present hook-derived caller-entry check can additionally refuse a service call but does not establish that invocation. A gateway service keeps its proposal sequence, registration, execution intent and result recovery in its own domain. A door keeps local custody, mode and effect/reply guards. No external effect runs under the transaction lock (`[TOOLS-tab:requeststore:serial-builds]`).
-
-`OwnerStage` takes the checked before and after rows and the door contribution document defined by (`[EXECUTECOMMAND-def:executecommand:door-contribution-document]`) for `effect`, `withdraw` and `reply`. The owner reads the checked current request, its named payloads and affected summary, learned-group and policy rows inside the live mutation, validates the proposed domain transition, and invokes one shared pure calculation over those inputs. It requires each supplied door-specific contribution, including its target keys, to equal that result before staging the affected rows in the same mutation. It accepts no replacement aggregate, caller-selected target or merely bounded delta. The calculation belongs to `execute-command`'s learning and record surface under its separate writer, so C1 and this owner call the same function without a new crate edge. The owner derives common membership and state counts itself; a supplied before value is only a precondition, not the authoritative before state. Although the shared calculation has landed, the common entry refuses affected door contribution staging as `request-store-unavailable` until it is wired to the owner's checked inputs. Request-core derives byte charges (`[TOOLS-dec:requeststore:serial-conversion-boundary]`).
+The door document decoder accepts only the command's closed members, refusing missing, extra and repeated members before staging. The planned common entry reads checked before and after rows within the owner's transaction, validates the selected service transition, and derives memberships, counts, learned evidence and door contributions through `execute-command`. It stages the result and outcome atomically. The current door service documents are decoded and routed, but the service staging action still refuses `request-store-unavailable` until that entry is connected. The door retains custody, mode and effect/reply guards; the gateway retains registration, execution intent and result recovery. No external effect runs under the transaction lock (`[TOOLS-tab:requeststore:serial-builds]`).
 
 For request-core's builder: `ReadScope::index_page` and `Mutation::inspect_members` already exist for the landed indexes; `gateway_members` is the neutral membership now supplied by request-core, keyed by `(loop_name, gateway_id, state, filed_ns, request_id)` with an empty value. The owner derives it from validated gateway proposal evidence, checks the registered-loop binding and requests named insert/remove writes in the same `Mutation` as the changed request and outcome. The engine admits this table to its checked indexed page and complete mutation inspection reads, validating each decoded key and row binding. The owner binds its opaque continuation to loop, gateway, selected state set and last key, composing the filed, marked and service-pending prefixes for pending and explicitly adding completed for all-state; the engine's page still checks each requested prefix and key. Neither layer silently widens the selector or treats an incomplete page as proof of full membership. The engine accounts for each enveloped membership key and value in its maintained byte totals; the caller supplies no charge. Status, bulk predicates and retirement reuse the existing checked traversal and full-inspection contract (`[TOOLS-tab:requeststore:serial-builds]`). The gateway table uses those callables without another traversal mechanism.
 
