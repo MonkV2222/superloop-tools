@@ -1088,6 +1088,7 @@ labels = [
   { label = "rule:conformance:informational-reports-do-not-judge", head = "Rule (Informational reports do not judge)", kind = "rule", file = "docs/spec/linter-conformance.md" },
   { label = "rule:lintcontracts:burn-families", head = "Rule (Burn families and tracking)", kind = "rule", file = "docs/spec/linter-contracts.md" },
   { label = "rule:lintcontracts:declarations", head = "Rule (Declaration grammar)", kind = "rule", file = "docs/spec/linter-contracts.md" },
+  { label = "rule:lintcontracts:import-rename-assertion", head = "Rule (Import rename assertion)", kind = "rule", file = "docs/spec/linter-contracts.md" },
   { label = "rule:lintcontracts:isolation", head = "Rule (Isolation and one plan)", kind = "rule", file = "docs/spec/linter-contracts.md" },
   { label = "rule:lintcontracts:maintenance", head = "Rule (Directional maintenance)", kind = "rule", file = "docs/spec/linter-contracts.md" },
   { label = "rule:lintcontracts:ownership", head = "Rule (Universe and ownership)", kind = "rule", file = "docs/spec/linter-contracts.md" },

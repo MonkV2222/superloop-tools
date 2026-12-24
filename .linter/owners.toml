@@ -6,12 +6,12 @@ unpublished = "docs/public/unpublished-labels.toml"
 
 [[imports]]
 registry = ".linter/imports/orchestration.toml"
-# Keep the identity rename: a registry alone accepts any registered owner.
+# Keep the identity rename: a registry alone accepts any registered owner ([SUPERLOOPLINT-rule:lintcontracts:import-rename-assertion]).
 renames = { ORCHESTRATION = "ORCHESTRATION" }
 
 [[imports]]
 registry = ".linter/imports/superloop-lint.toml"
-# Keep the identity rename: a registry alone accepts any registered owner.
+# Keep the identity rename: a registry alone accepts any registered owner ([SUPERLOOPLINT-rule:lintcontracts:import-rename-assertion]).
 renames = { SUPERLOOPLINT = "SUPERLOOPLINT" }
 
 [[may_cite]]

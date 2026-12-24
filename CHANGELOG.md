@@ -6,13 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-24
+
 ### Fixed
 
-- Name a resumed private member's pool-reading refusal consistently in the suspend-attempt log and report; pin report-line tests without depending on host scheduling.
+- Name a resumed private member's pool-reading refusal consistently in the suspend-attempt log and report.
 
 ### Changed
 
 - Compatibility: install matching lane and entry binaries before any launch or pool command; their interface must agree. A reviewed one-time import moves each Claude member's renewable source into loop-private custody, where selection and per-member usage readings govern dispatch. The first private dispatch changes the host `lane-pool.json` to schema 2 with `members` and `legacy`. A private capped-member refusal follows run-directory allocation, names that directory and carries `cause=pool-reading` so the loop can distinguish the prior reading from a tooling fault. A completed first-loop return moves the pool back to its registered host home.
+
+- Select superloop-lint v0.34.0 for the tools build and checks. Compatibility: operations installs the 0.34.0 checker and selects it through `SUPERLOOP_LINTER_BINARY` before building.
 
 ### Known limits
 
@@ -1692,7 +1696,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `superloop-claude-hook` and `permission-triage-hook` for handling harness events and command permissions.
 - GPL-3.0-or-later code and CC0-1.0 documents, with no backwards compatibility before 1.0.
 
-[Unreleased]: https://github.com/coraxloop/superloop-tools/compare/v0.31.0...HEAD
+[Unreleased]: https://github.com/coraxloop/superloop-tools/compare/v0.32.0...HEAD
+[0.32.0]: https://github.com/coraxloop/superloop-tools/compare/v0.31.0...v0.32.0
 [0.31.0]: https://github.com/coraxloop/superloop-tools/compare/v0.30.1...v0.31.0
 [0.30.1]: https://github.com/coraxloop/superloop-tools/compare/v0.30.0...v0.30.1
 [0.30.0]: https://github.com/coraxloop/superloop-tools/compare/v0.29.0...v0.30.0
