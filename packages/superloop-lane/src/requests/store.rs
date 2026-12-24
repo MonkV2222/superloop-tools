@@ -1241,8 +1241,7 @@ impl Store {
                     execute_command::policy::DoorMode::from_record(effective["mode"].as_str())
                         .map_err(super::command::shape)?;
                 effective["mode"] = json!(
-                    execute_command::policy::effective_mode(mode, mode, floor.domain(), true)
-                        .as_str()
+                    execute_command::policy::effective_mode(mode, mode, floor, true).as_str()
                 );
                 effective["correction_pending"] = json!(true);
             }
@@ -1259,7 +1258,7 @@ impl Store {
         let target = ModeTarget::class(class)?;
         let _lock = self.write_lock("ensure_first_mode")?;
         let mut ledger = self.read_modes()?;
-        let initial = execute_command::policy::initial_setting(None, self.floor.domain())
+        let initial = execute_command::policy::initial_setting(None, self.floor)
             .map_err(super::command::shape)?
             .ok_or_else(|| problem("door-mode-record-refusal", "absent initial setting"))?;
         let evidence = initial.evidence.as_str();
@@ -1446,7 +1445,7 @@ impl Store {
                 .current(target)
                 .and_then(|prior| prior.value()["mode"].as_str())
                 .and_then(Mode::parse)
-                .is_some_and(|previous| mode.domain() > previous.domain());
+                .is_some_and(|previous| mode > previous);
             self.check_citations(target, citations, relaxing)?;
         }
         let mut report = ledger.set(target, mode, self.floor, setter, evidence, at, citations)?;
@@ -4129,7 +4128,7 @@ pub(crate) mod tests {
             DoorRecord::decode(old.clone())
                 .expect_err("no compatibility reader")
                 .kind,
-            "requests-rewrite-required"
+            execute_command::door_record::RecordErrorKind::RequestsRewriteRequired
         );
         let converted = super::rewrite::convert_record(&old).expect("explicit conversion");
         assert_eq!(

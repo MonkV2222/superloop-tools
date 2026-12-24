@@ -5605,7 +5605,7 @@ pub(crate) fn exercise_mode_fixture(
             .and_then(|row| row["mode"].as_str())
             .and_then(Mode::parse);
         let target = prior.unwrap_or_else(|| store.floor());
-        if current.is_some_and(|mode| mode.domain() > target.domain()) {
+        if current.is_some_and(|mode| mode > target) {
             #[cfg(test)]
             if FIXTURE_FAIL_RESTORE_WRITE.with(std::cell::Cell::get) {
                 crate::requests::store::tests::arm_mode_write_failure();

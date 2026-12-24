@@ -71,7 +71,7 @@ pub(super) fn texts(values: &[String]) -> Result<TextList, LaneError> {
 }
 
 pub(super) fn shape(error: ShapeError) -> LaneError {
-    execute_command::door_record::shape_error(error).into()
+    LaneError::input(error.0, "invalid command observation")
 }
 
 pub(super) fn accept(verdict: Option<Verdict>) -> Result<(), LaneError> {
@@ -202,11 +202,18 @@ mod tests {
     use super::binding;
     use serde_json::json;
 
-    /// ´test:unit:utc-and-decimal-labels-straddle-one-nanosecond-setting´
+    /// ´test:unit:door-shape-error-keeps-unlisted-refusal´
     #[test]
-    fn utc_and_decimal_labels_straddle_one_nanosecond_setting() {
-        use crate::requests::{DoorRecord, Mode, ModeSetting};
+    fn door_shape_error_keeps_unlisted_refusal() {
+        let error = super::shape(execute_command::request::ShapeError("future-shape-refusal"));
+        assert_eq!(error.status, 2);
+        assert_eq!(error.kind, "future-shape-refusal");
+        assert_eq!(error.detail, "invalid command observation");
+    }
 
+    /// ´test:unit:shared-utc-form-agrees-with-request-core´
+    #[test]
+    fn shared_utc_form_agrees_with_request_core() {
         let set_at = 1_700_000_000_123_456_789_u64;
         for ns in [0, set_at - 1, set_at, set_at + 1, u64::MAX] {
             let shared = execute_command::door_record::utc_time(ns);
@@ -221,6 +228,11 @@ mod tests {
             "unknown",
             "2023-02-29T00:00:00.000000000Z",
             "1970-01-01T00:00:00Z",
+            "2023-13-01T00:00:00.000000000Z",
+            "2023-01-01T24:00:00.000000000Z",
+            "2023-01-01T00:00:60.000000000Z",
+            "1969-12-31T23:59:59.999999999Z",
+            "2555-01-01T00:00:00.000000000Z",
         ] {
             assert_eq!(
                 execute_command::door_record::parse_utc_time(malformed),
@@ -228,6 +240,14 @@ mod tests {
             );
             assert_eq!(request_core::parse_utc_time(malformed), None);
         }
+    }
+
+    /// ´test:unit:utc-and-decimal-labels-straddle-one-nanosecond-setting´
+    #[test]
+    fn utc_and_decimal_labels_straddle_one_nanosecond_setting() {
+        use crate::requests::{DoorRecord, Mode, ModeSetting};
+
+        let set_at = 1_700_000_000_123_456_789_u64;
         let mut source =
             crate::requests::tests::waiting("R", "1a", 3000, Mode::Enforce).into_value();
         let setting = ModeSetting::first(Mode::Enforce, Mode::Enforce, "owner", "fixture", "1")

@@ -335,8 +335,7 @@ impl Store {
                     execute_command::policy::DoorMode::from_record(effective["mode"].as_str())
                         .map_err(crate::requests::command::shape)?;
                 effective["mode"] = json!(
-                    execute_command::policy::effective_mode(mode, mode, self.floor.domain(), true)
-                        .as_str()
+                    execute_command::policy::effective_mode(mode, mode, self.floor, true).as_str()
                 );
                 effective["correction_pending"] = json!(true);
             }

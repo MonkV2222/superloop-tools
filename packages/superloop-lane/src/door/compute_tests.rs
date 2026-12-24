@@ -352,7 +352,10 @@ fn door_preflight_readers_refuse_upload_evidence() {
             .extend(evidence.as_object().expect("evidence").clone());
         let error = DoorRecord::decode(changed["requests"][0].clone())
             .expect_err("preflight upload evidence refused");
-        assert_eq!(error.kind, "requests-record-refusal");
+        assert_eq!(
+            error.kind,
+            execute_command::door_record::RecordErrorKind::RequestsRecordRefusal
+        );
         assert_eq!(
             error.detail,
             "preflight refusals cannot contain upload output evidence"

@@ -166,15 +166,15 @@ impl ModeLedger {
         let class_mode = Mode::parse(class_setting.value()["mode"].as_str()?)?;
         let loop_mode = Mode::parse(loop_setting.value()["mode"].as_str()?)?;
         let selected = execute_command::policy::effective_mode(
-            class_mode.domain(),
-            loop_mode.domain(),
+            class_mode,
+            loop_mode,
             execute_command::policy::DoorMode::Allow,
             false,
         );
         Some(
             json!({"class":class_setting.value(),"loop":loop_setting.value(),
-            "floor":floor.as_str(),"floor_bounded":floor.domain() < selected,
-            "mode":execute_command::policy::effective_mode(class_mode.domain(), loop_mode.domain(), floor.domain(), false).as_str()}),
+            "floor":floor.as_str(),"floor_bounded":floor < selected,
+            "mode":execute_command::policy::effective_mode(class_mode, loop_mode, floor, false).as_str()}),
         )
     }
 
@@ -274,8 +274,8 @@ impl ModeLedger {
         let verdict = execute_command::policy::mode_transition(
             &binding,
             previous,
-            mode.domain(),
-            floor.domain(),
+            mode,
+            floor,
             &super::command::texts(citations)?,
         )
         .map_err(super::command::shape)?;

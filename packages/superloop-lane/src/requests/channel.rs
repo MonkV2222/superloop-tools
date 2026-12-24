@@ -1895,7 +1895,7 @@ mod tests {
                 DoorRecord::decode(record.clone())
                     .expect_err("historical record")
                     .kind,
-                "requests-rewrite-required"
+                execute_command::door_record::RecordErrorKind::RequestsRewriteRequired
             );
             record["schema"] = json!(6);
             record["agent_observations"] = Value::Null;

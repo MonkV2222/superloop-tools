@@ -50,7 +50,7 @@ pub fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::requests::{Mode, DoorRecord, tests::waiting};
+    use crate::requests::{DoorRecord, Mode, tests::waiting};
 
     /// ´test:unit:registered-receive-rule-round-trips-and-binds-the-mirror-ref´
     #[test]
@@ -125,7 +125,7 @@ mod tests {
                 DoorRecord::decode(record.clone())
                     .expect_err("invalid first line")
                     .kind,
-                "requests-record-refusal"
+                execute_command::door_record::RecordErrorKind::RequestsRecordRefusal
             );
         }
         record
@@ -176,7 +176,7 @@ mod tests {
                 DoorRecord::decode(record.clone())
                     .expect_err("invalid exit")
                     .kind,
-                "requests-record-refusal"
+                execute_command::door_record::RecordErrorKind::RequestsRecordRefusal
             );
         }
         record["agent_runner_exit"] = json!({"code":7});
@@ -186,7 +186,7 @@ mod tests {
                 DoorRecord::decode(record.clone())
                     .expect_err("invalid tail")
                     .kind,
-                "requests-record-refusal"
+                execute_command::door_record::RecordErrorKind::RequestsRecordRefusal
             );
         }
         record["agent_runner_stderr_tail"] = json!("whole failure");
@@ -205,7 +205,7 @@ mod tests {
             DoorRecord::decode(record.clone())
                 .expect_err("first line on success")
                 .kind,
-            "requests-record-refusal"
+            execute_command::door_record::RecordErrorKind::RequestsRecordRefusal
         );
         record["agent_runner_first_line"] = json!("");
         record["agent_runner_stderr_tail"] = json!("");
@@ -213,7 +213,7 @@ mod tests {
             DoorRecord::decode(record)
                 .expect_err("tail on success")
                 .kind,
-            "requests-record-refusal"
+            execute_command::door_record::RecordErrorKind::RequestsRecordRefusal
         );
         result.runner_stderr_tail = Some("invalid success tail".into());
         let exercise = result.exercise_observation(3000, None);
@@ -231,14 +231,14 @@ mod tests {
             DoorRecord::decode(non_agent.clone())
                 .expect_err("explicit null is not absence")
                 .kind,
-            "requests-record-refusal"
+            execute_command::door_record::RecordErrorKind::RequestsRecordRefusal
         );
         non_agent["agent_runner_exit"] = json!({"code":7});
         assert_eq!(
             DoorRecord::decode(non_agent)
                 .expect_err("non-agent exit")
                 .kind,
-            "requests-record-refusal"
+            execute_command::door_record::RecordErrorKind::RequestsRecordRefusal
         );
     }
 
@@ -256,7 +256,10 @@ mod tests {
             let mut missing = record.clone();
             missing.as_object_mut().expect("record").remove(key);
             let error = DoorRecord::decode(missing).expect_err("required key");
-            assert_eq!(error.kind, "requests-record-refusal");
+            assert_eq!(
+                error.kind,
+                execute_command::door_record::RecordErrorKind::RequestsRecordRefusal
+            );
             assert!(error.detail.contains(key));
         }
         record["agent_verdict"] = json!("allow");

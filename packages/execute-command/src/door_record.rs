@@ -19,39 +19,13 @@ pub enum RecordErrorKind {
     DoorModeSettingRefusal,
     DoorModeEvidenceRefusal,
     ExecuteCommandVerdictShape,
-    ExecuteCommandEscalationShape,
-    ExecuteCommandRequestShape,
-    ExecuteCommandRecordShape,
-    DoorModeRecordRefusal,
-    DoorAgentInputLimit,
-    RequestsReviewIdRefusal,
     RequestsRewriteRequired,
     RequestsSourceConflict,
     RequestsAnswer,
+    Shape(ShapeError),
 }
 
 impl RecordErrorKind {
-    fn from_name(name: &str) -> Option<Self> {
-        Some(match name {
-            "requests-record-refusal" => Self::RequestsRecordRefusal,
-            "requests-state-refusal" => Self::RequestsStateRefusal,
-            "door-mode-floor-refusal" => Self::DoorModeFloorRefusal,
-            "door-mode-setting-refusal" => Self::DoorModeSettingRefusal,
-            "door-mode-evidence-refusal" => Self::DoorModeEvidenceRefusal,
-            "execute-command-verdict-shape" => Self::ExecuteCommandVerdictShape,
-            "execute-command-escalation-shape" => Self::ExecuteCommandEscalationShape,
-            "execute-command-request-shape" => Self::ExecuteCommandRequestShape,
-            "execute-command-record-shape" => Self::ExecuteCommandRecordShape,
-            "door-mode-record-refusal" => Self::DoorModeRecordRefusal,
-            "door-agent-input-limit" => Self::DoorAgentInputLimit,
-            "requests-review-id-refusal" => Self::RequestsReviewIdRefusal,
-            "requests-rewrite-required" => Self::RequestsRewriteRequired,
-            "requests-source-conflict" => Self::RequestsSourceConflict,
-            "requests-answer" => Self::RequestsAnswer,
-            _ => return None,
-        })
-    }
-
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -61,22 +35,11 @@ impl RecordErrorKind {
             Self::DoorModeSettingRefusal => "door-mode-setting-refusal",
             Self::DoorModeEvidenceRefusal => "door-mode-evidence-refusal",
             Self::ExecuteCommandVerdictShape => "execute-command-verdict-shape",
-            Self::ExecuteCommandEscalationShape => "execute-command-escalation-shape",
-            Self::ExecuteCommandRequestShape => "execute-command-request-shape",
-            Self::ExecuteCommandRecordShape => "execute-command-record-shape",
-            Self::DoorModeRecordRefusal => "door-mode-record-refusal",
-            Self::DoorAgentInputLimit => "door-agent-input-limit",
-            Self::RequestsReviewIdRefusal => "requests-review-id-refusal",
             Self::RequestsRewriteRequired => "requests-rewrite-required",
             Self::RequestsSourceConflict => "requests-source-conflict",
             Self::RequestsAnswer => "requests-answer",
+            Self::Shape(error) => error.0,
         }
-    }
-}
-
-impl PartialEq<&str> for RecordErrorKind {
-    fn eq(&self, other: &&str) -> bool {
-        self.name() == *other
     }
 }
 
@@ -86,16 +49,6 @@ impl RecordError {
             kind,
             detail: detail.into(),
         }
-    }
-
-    #[must_use]
-    pub const fn kind(&self) -> RecordErrorKind {
-        self.kind
-    }
-
-    #[must_use]
-    pub fn detail(&self) -> &str {
-        &self.detail
     }
 
     #[must_use]
@@ -162,12 +115,9 @@ pub fn binding(source: &Value) -> Binding {
 }
 
 /// Translate a rejected command shape into the stored record refusal.
-///
-/// # Panics
-/// Panics if supplied a shape refusal outside the closed door command vocabulary.
 #[must_use]
 pub fn shape_error(error: ShapeError) -> RecordError {
-    refusal(error.0, "invalid command observation")
+    refusal(RecordErrorKind::Shape(error), "invalid command observation")
 }
 
 /// Accept an allowed verdict or turn a rejected verdict into its refusal.
@@ -185,14 +135,14 @@ pub fn accept(verdict: Option<Verdict>) -> Result<(), RecordError> {
         .correction
         .as_ref()
         .map(|correction| correction.rule.as_str());
-    let name = match rule {
-        Some("door-mode-floor-refusal") => "door-mode-floor-refusal",
-        Some("door-mode-setting-refusal") => "door-mode-setting-refusal",
-        Some("door-mode-evidence-refusal") => "door-mode-evidence-refusal",
-        Some("requests-record-refusal") => "requests-record-refusal",
-        _ => "execute-command-verdict-shape",
+    let kind = match rule {
+        Some("door-mode-floor-refusal") => RecordErrorKind::DoorModeFloorRefusal,
+        Some("door-mode-setting-refusal") => RecordErrorKind::DoorModeSettingRefusal,
+        Some("door-mode-evidence-refusal") => RecordErrorKind::DoorModeEvidenceRefusal,
+        Some("requests-record-refusal") => RecordErrorKind::RequestsRecordRefusal,
+        _ => RecordErrorKind::ExecuteCommandVerdictShape,
     };
-    Err(refusal(name, verdict.reason.as_str()))
+    Err(refusal(kind, verdict.reason.as_str()))
 }
 
 /// Validate runner diagnostics, including the first stderr line; absence means unrecorded.
@@ -331,11 +281,8 @@ pub const RECORD_KEYS: [&str; 20] = [
     "filed_at",
 ];
 
-fn refusal(kind: &'static str, detail: impl Into<String>) -> RecordError {
-    RecordError::input(
-        RecordErrorKind::from_name(kind).expect("closed record refusal name"),
-        detail,
-    )
+fn refusal(kind: RecordErrorKind, detail: impl Into<String>) -> RecordError {
+    RecordError::input(kind, detail)
 }
 
 #[must_use]
@@ -353,30 +300,6 @@ fn word(value: &Value, limit: usize) -> bool {
 }
 
 pub use crate::policy::DoorMode as Mode;
-
-impl Mode {
-    /// Decode a stored mode spelling.
-    #[must_use]
-    pub fn parse(value: &str) -> Option<Self> {
-        Self::from_record(Some(value)).ok()
-    }
-
-    /// The domain mode itself, retained for lane callers.
-    #[must_use]
-    pub const fn domain(self) -> Self {
-        self
-    }
-
-    /// Validate the mode against the registered floor through shared policy.
-    ///
-    /// # Errors
-    /// Refuses a setting below the registry grant.
-    pub fn within(self, floor: Self) -> Result<Self, RecordError> {
-        let binding = binding(&json!({"mode":self.as_str(),"floor":floor.as_str()}));
-        accept(crate::policy::mode_floor(&binding, self, floor).map_err(shape_error)?)?;
-        Ok(self)
-    }
-}
 
 /// A first setting with its source and floor evidence.
 #[derive(Clone, Debug)]
@@ -418,7 +341,12 @@ impl ModeSetting {
         let revision = self.0["revision"]
             .as_u64()
             .and_then(|value| value.checked_add(1))
-            .ok_or_else(|| refusal("requests-record-refusal", "setting revision is full"))?;
+            .ok_or_else(|| {
+                refusal(
+                    RecordErrorKind::RequestsRecordRefusal,
+                    "setting revision is full",
+                )
+            })?;
         Self::decode(
             json!({"mode":mode.as_str(),"floor":floor.as_str(),"setter":setter,
             "evidence":evidence,"set_at":at,"revision":revision,"citations":citations}),
@@ -444,11 +372,16 @@ impl ModeSetting {
             ],
         ) {
             return Err(refusal(
-                "requests-record-refusal",
+                RecordErrorKind::RequestsRecordRefusal,
                 "mode setting shape differs",
             ));
         }
-        let malformed = || refusal("requests-record-refusal", "mode setting shape differs");
+        let malformed = || {
+            refusal(
+                RecordErrorKind::RequestsRecordRefusal,
+                "mode setting shape differs",
+            )
+        };
         let citations: Vec<String> =
             serde_json::from_value(value["citations"].clone()).map_err(|_| malformed())?;
         let evidence = crate::policy::SettingEvidence {
@@ -462,11 +395,11 @@ impl ModeSetting {
         let mode = value["mode"]
             .as_str()
             .and_then(Mode::parse)
-            .ok_or_else(|| refusal("requests-record-refusal", "mode is invalid"))?;
+            .ok_or_else(|| refusal(RecordErrorKind::RequestsRecordRefusal, "mode is invalid"))?;
         let floor = value["floor"]
             .as_str()
             .and_then(Mode::parse)
-            .ok_or_else(|| refusal("requests-record-refusal", "floor is invalid"))?;
+            .ok_or_else(|| refusal(RecordErrorKind::RequestsRecordRefusal, "floor is invalid"))?;
         mode.within(floor)?;
         Ok(Self(value))
     }
@@ -500,6 +433,7 @@ pub struct DoorProjection<'a> {
 }
 
 /// Compare execution effects while ignoring only the final-write observation.
+///
 /// This retains the lane's current retry rule, including its workspace-route comparison.
 /// A reply retry will also need to ignore the route observation; this move keeps
 /// the existing comparison until that owner route is introduced.
@@ -564,7 +498,7 @@ fn validate_workspace_effect(value: &Value) -> Result<(), RecordError> {
         value["loop"].as_str().unwrap_or_default(),
         value["run"].as_str().unwrap_or_default(),
     )
-    .map_err(|e| refusal("requests-record-refusal", e.to_string()))?;
+    .map_err(|e| refusal(RecordErrorKind::RequestsRecordRefusal, e.to_string()))?;
     let exit = match &detail.result.outcome {
         crate::workspace::Outcome::Exited { code } => json!(code),
         _ => Value::Null,
@@ -580,13 +514,13 @@ fn validate_workspace_effect(value: &Value) -> Result<(), RecordError> {
                 || !detail.steps.is_empty()))
     {
         return Err(refusal(
-            "requests-record-refusal",
+            RecordErrorKind::RequestsRecordRefusal,
             "workspace outcome differs",
         ));
     }
     if value["class"] != "compute" || value["shape_key"] != detail.context_digest {
         return Err(refusal(
-            "requests-record-refusal",
+            RecordErrorKind::RequestsRecordRefusal,
             "workspace learning identity differs",
         ));
     }
@@ -761,7 +695,7 @@ fn validate_workspace_node(value: &Value) -> Result<(), RecordError> {
         || node["steps"] != value["effect"]["workspace"]["steps"]
     {
         return Err(refusal(
-            "requests-record-refusal",
+            RecordErrorKind::RequestsRecordRefusal,
             "workspace node observation differs",
         ));
     }
@@ -775,7 +709,7 @@ fn validate_workspace_judgement(value: &Value) -> Result<(), RecordError> {
         .filter(|reasons| reasons.len() <= 16)
         .ok_or_else(|| {
             refusal(
-                "requests-record-refusal",
+                RecordErrorKind::RequestsRecordRefusal,
                 "workspace judgement reasons differ",
             )
         })?;
@@ -785,7 +719,7 @@ fn validate_workspace_judgement(value: &Value) -> Result<(), RecordError> {
             .is_some_and(|s| !s.is_empty() && s.len() <= 256)
     }) {
         return Err(refusal(
-            "requests-record-refusal",
+            RecordErrorKind::RequestsRecordRefusal,
             "workspace judgement reasons differ",
         ));
     }
@@ -795,18 +729,18 @@ fn validate_workspace_judgement(value: &Value) -> Result<(), RecordError> {
         value["loop"].as_str().unwrap_or_default(),
         value["run"].as_str().unwrap_or_default(),
     )
-    .map_err(|error| refusal("requests-record-refusal", error.to_string()))?;
+    .map_err(|error| refusal(RecordErrorKind::RequestsRecordRefusal, error.to_string()))?;
     if value["schema"] != 7
         || value["operation"] != "compute-workspace"
         || value["would_do_source"] != "agent"
     {
         return Err(refusal(
-            "requests-record-refusal",
+            RecordErrorKind::RequestsRecordRefusal,
             "workspace judgement input differs from exact execution",
         ));
     }
     crate::workspace::validate_agent_observation(input, &detail.envelope, &detail.grant)
-        .map_err(|error| refusal("requests-record-refusal", error.to_string()))?;
+        .map_err(|error| refusal(RecordErrorKind::RequestsRecordRefusal, error.to_string()))?;
     Ok(())
 }
 
@@ -819,10 +753,10 @@ pub fn unobserved_ending() -> Value {
 }
 
 /// Discard pending placeholders when no terminal measurement was observed.
-/// Clear measured effect fields when a workspace ending is unknown.
 ///
 /// # Panics
-/// Panics if `effect` is not an object, which a decoded effect cannot arrange.
+/// Panics if `effect` is not an object; callers supply a mutable effect object
+/// while constructing or converting a record.
 pub fn unknown_effect_measurements(effect: &mut Value) {
     for key in [
         "stdin_bytes",
@@ -980,7 +914,7 @@ impl DoorRecord {
             "filed_at",
         ] {
             if self.value()[field] != saved.value()[field] {
-                return Err(refusal("requests-source-conflict", self.id()));
+                return Err(refusal(RecordErrorKind::RequestsSourceConflict, self.id()));
             }
         }
         Ok(())
@@ -997,7 +931,7 @@ impl DoorRecord {
     ) -> Result<Self, RecordError> {
         self.check_source(saved)?;
         if !self.value()["label"].is_null() && projection.decision.is_none() {
-            return Err(refusal("requests-source-conflict", self.id()));
+            return Err(refusal(RecordErrorKind::RequestsSourceConflict, self.id()));
         }
         let mut value = self.value().clone();
         let review = projection
@@ -1010,7 +944,10 @@ impl DoorRecord {
             value["review"] = review;
         } else if let Some(decision) = projection.decision {
             if decision.reason.len() > 1024 {
-                return Err(refusal("requests-answer", projection.common_id));
+                return Err(refusal(
+                    RecordErrorKind::RequestsAnswer,
+                    projection.common_id,
+                ));
             }
             let label_at = saved.value()["label"]["at"]
                 .as_str()
@@ -1027,6 +964,8 @@ impl DoorRecord {
                 value["review"] = review;
             }
         }
+        // The common commit may be newer than the compatibility custody projection.
+        // Only the door owner can supply this validated effect evidence.
         if saved.value()["effect"]["state"] != "pending" {
             let final_write = value["effect"]["ending"]["final_write"].clone();
             let same_effect = same_execution_effect(&value["effect"], &saved.value()["effect"]);
@@ -1066,7 +1005,7 @@ impl DoorRecord {
     pub fn decode(value: Value) -> Result<Self, RecordError> {
         if matches!(value["schema"].as_u64(), Some(3..=5)) {
             return Err(refusal(
-                "requests-rewrite-required",
+                RecordErrorKind::RequestsRewriteRequired,
                 "schema three, four or five requires requests rewrite LOOP --dry-run",
             ));
         }
@@ -1087,13 +1026,13 @@ impl DoorRecord {
         }
         if !matches!(value["schema"].as_u64(), Some(6 | 7)) {
             return Err(refusal(
-                "requests-record-refusal",
+                RecordErrorKind::RequestsRecordRefusal,
                 "schema must equal 6 or 7",
             ));
         }
         if (value["schema"] == 7) != (value["operation"] == "compute-workspace") {
             return Err(refusal(
-                "requests-record-refusal",
+                RecordErrorKind::RequestsRecordRefusal,
                 "workspace operation requires schema seven exclusively",
             ));
         }
@@ -1114,7 +1053,7 @@ impl DoorRecord {
                 })
                 .unwrap_or_default();
             return Err(refusal(
-                "requests-record-refusal",
+                RecordErrorKind::RequestsRecordRefusal,
                 format!(
                     "request shape or schema differs; missing fields: {}; unexpected fields: {}",
                     missing.join(", "),
@@ -1124,7 +1063,7 @@ impl DoorRecord {
         }
         if !judgement::valid(&value) {
             return Err(refusal(
-                "requests-record-refusal",
+                RecordErrorKind::RequestsRecordRefusal,
                 format!(
                     "judgement evidence differs: {}",
                     judgement::invalid_field(&value)
@@ -1143,7 +1082,7 @@ impl DoorRecord {
         ] {
             if !word(&value[key], limit) {
                 return Err(refusal(
-                    "requests-record-refusal",
+                    RecordErrorKind::RequestsRecordRefusal,
                     format!("{key} is invalid"),
                 ));
             }
@@ -1162,40 +1101,43 @@ impl DoorRecord {
                 })
         {
             return Err(refusal(
-                "requests-record-refusal",
+                RecordErrorKind::RequestsRecordRefusal,
                 "request identity is invalid",
             ));
         }
         let floor = value["floor"]
             .as_str()
             .and_then(Mode::parse)
-            .ok_or_else(|| refusal("requests-record-refusal", "floor is invalid"))?;
+            .ok_or_else(|| refusal(RecordErrorKind::RequestsRecordRefusal, "floor is invalid"))?;
         let mode = value["mode"]
             .as_str()
             .and_then(Mode::parse)
-            .ok_or_else(|| refusal("requests-record-refusal", "mode is invalid"))?;
+            .ok_or_else(|| refusal(RecordErrorKind::RequestsRecordRefusal, "mode is invalid"))?;
         mode.within(floor)?;
         let class = ModeSetting::decode(value["class_setting"].clone())?;
         let loop_setting = ModeSetting::decode(value["loop_setting"].clone())?;
         let class_mode = class.value()["mode"]
             .as_str()
             .and_then(Mode::parse)
-            .ok_or_else(|| refusal("requests-record-refusal", "class mode is invalid"))?;
+            .ok_or_else(|| {
+                refusal(
+                    RecordErrorKind::RequestsRecordRefusal,
+                    "class mode is invalid",
+                )
+            })?;
         let loop_mode = loop_setting.value()["mode"]
             .as_str()
             .and_then(Mode::parse)
-            .ok_or_else(|| refusal("requests-record-refusal", "loop mode is invalid"))?;
+            .ok_or_else(|| {
+                refusal(
+                    RecordErrorKind::RequestsRecordRefusal,
+                    "loop mode is invalid",
+                )
+            })?;
         // A pending wrong enforced answer can impose audit before its mode history is repaired.
-        if mode.domain()
-            > crate::policy::effective_mode(
-                class_mode.domain(),
-                loop_mode.domain(),
-                floor.domain(),
-                false,
-            )
-        {
+        if mode > crate::policy::effective_mode(class_mode, loop_mode, floor, false) {
             return Err(refusal(
-                "requests-record-refusal",
+                RecordErrorKind::RequestsRecordRefusal,
                 "setting snapshot differs",
             ));
         }
@@ -1207,7 +1149,7 @@ impl DoorRecord {
             || !word(&value["would_do"]["reason"], 1024)
         {
             return Err(refusal(
-                "requests-record-refusal",
+                RecordErrorKind::RequestsRecordRefusal,
                 "would-do or reason differs",
             ));
         }
@@ -1272,13 +1214,13 @@ impl DoorRecord {
                     .any(|key| !value[key].is_null())
             {
                 return Err(refusal(
-                    "requests-record-refusal",
+                    RecordErrorKind::RequestsRecordRefusal,
                     "preflight refusal differs",
                 ));
             }
         } else if value["operation"] == "preflight" || value["class"] == "preflight" {
             return Err(refusal(
-                "requests-record-refusal",
+                RecordErrorKind::RequestsRecordRefusal,
                 "preflight state is absent",
             ));
         }
@@ -1288,13 +1230,13 @@ impl DoorRecord {
                 .any(|key| value["effect"].get(key).is_some())
         {
             return Err(refusal(
-                "requests-record-refusal",
+                RecordErrorKind::RequestsRecordRefusal,
                 "preflight refusals cannot contain upload output evidence",
             ));
         }
         if value["effect"].get("bound").is_some() != value["effect"].get("output_bytes").is_some() {
             return Err(refusal(
-                "requests-record-refusal",
+                RecordErrorKind::RequestsRecordRefusal,
                 "effect.bound and effect.output_bytes must be present together",
             ));
         }
@@ -1308,7 +1250,7 @@ impl DoorRecord {
                     })
                 {
                     return Err(refusal(
-                        "requests-record-refusal",
+                        RecordErrorKind::RequestsRecordRefusal,
                         "output bound or count differs",
                     ));
                 }
@@ -1327,7 +1269,7 @@ impl DoorRecord {
                 })
             {
                 return Err(refusal(
-                    "requests-record-refusal",
+                    RecordErrorKind::RequestsRecordRefusal,
                     "ref packet evidence differs",
                 ));
             }
@@ -1337,7 +1279,10 @@ impl DoorRecord {
             if let Some(wall) = value["effect"].get("judgement_wall_seconds") {
                 effect_keys.push("judgement_wall_seconds");
                 if !(wall.is_null() || wall.as_f64().is_some_and(|seconds| seconds >= 0.0)) {
-                    return Err(refusal("requests-record-refusal", "judgement wall differs"));
+                    return Err(refusal(
+                        RecordErrorKind::RequestsRecordRefusal,
+                        "judgement wall differs",
+                    ));
                 }
             }
             validate_workspace_effect(&value)?;
@@ -1345,7 +1290,7 @@ impl DoorRecord {
                 effect_keys.push("workspace_node");
                 if value["effect"]["state"] == "pending" {
                     return Err(refusal(
-                        "requests-record-refusal",
+                        RecordErrorKind::RequestsRecordRefusal,
                         "pending workspace request has node observation",
                     ));
                 }
@@ -1356,7 +1301,7 @@ impl DoorRecord {
             value["operation"] == "compute-workspace" && value["would_do_source"] == "agent";
         if needs_workspace_input != value.get("workspace_agent_input").is_some() {
             return Err(refusal(
-                "requests-record-refusal",
+                RecordErrorKind::RequestsRecordRefusal,
                 "workspace judgement input presence differs",
             ));
         }
@@ -1367,7 +1312,7 @@ impl DoorRecord {
             effect_keys.push("compute");
             if value["class"] != "compute" || !valid_detail(&value["effect"]["compute"]) {
                 return Err(refusal(
-                    "requests-record-refusal",
+                    RecordErrorKind::RequestsRecordRefusal,
                     "compute effect shape differs",
                 ));
             }
@@ -1398,14 +1343,14 @@ impl DoorRecord {
                     .any(|key| detail[*key].is_null()))
             {
                 return Err(refusal(
-                    "requests-record-refusal",
+                    RecordErrorKind::RequestsRecordRefusal,
                     "compute attribution differs",
                 ));
             }
         }
         if value["effect"].get("ending").is_none() && exact(&value["effect"], &effect_keys[1..]) {
             return Err(refusal(
-                "requests-rewrite-required",
+                RecordErrorKind::RequestsRewriteRequired,
                 "effect ending requires requests rewrite LOOP --dry-run",
             ));
         }
@@ -1455,7 +1400,10 @@ impl DoorRecord {
                         && value["effect"][key].as_f64().is_none_or(|wall| wall < 0.0)
                 })
         {
-            return Err(refusal("requests-record-refusal", "effect shape differs"));
+            return Err(refusal(
+                RecordErrorKind::RequestsRecordRefusal,
+                "effect shape differs",
+            ));
         }
         let state = value["state"].as_str();
         if !(value["state"].is_null() || state.is_some())
@@ -1484,7 +1432,10 @@ impl DoorRecord {
             })
             .valid()
         {
-            return Err(refusal("requests-record-refusal", "request state differs"));
+            return Err(refusal(
+                RecordErrorKind::RequestsRecordRefusal,
+                "request state differs",
+            ));
         }
         Ok(Self(value))
     }
@@ -1518,7 +1469,7 @@ impl DoorRecord {
     pub fn record_effect(&mut self, mut effect: Value) -> Result<(), RecordError> {
         if self.0["effect"]["state"] != "pending" {
             return Err(refusal(
-                "requests-state-refusal",
+                RecordErrorKind::RequestsStateRefusal,
                 "effect is already recorded",
             ));
         }
@@ -1529,12 +1480,18 @@ impl DoorRecord {
         if self.0["operation"] == "compute"
             && effect["compute"]["words"] != self.0["effect"]["compute"]["words"]
         {
-            return Err(refusal("requests-record-refusal", "compute words changed"));
+            return Err(refusal(
+                RecordErrorKind::RequestsRecordRefusal,
+                "compute words changed",
+            ));
         }
         changed["effect"] = effect;
         let checked = Self::decode(changed)?;
         if checked.0["effect"]["state"] == "pending" {
-            return Err(refusal("requests-state-refusal", "effect is still pending"));
+            return Err(refusal(
+                RecordErrorKind::RequestsStateRefusal,
+                "effect is still pending",
+            ));
         }
         *self = checked;
         Ok(())
@@ -1554,7 +1511,7 @@ impl DoorRecord {
     pub fn publish_waiting(&mut self) -> Result<(), RecordError> {
         if !self.0["state"].is_null() || self.0["effect"]["state"] == "pending" {
             return Err(refusal(
-                "requests-state-refusal",
+                RecordErrorKind::RequestsStateRefusal,
                 "intent is not ready for judgement",
             ));
         }
@@ -1574,7 +1531,7 @@ impl DoorRecord {
             || self.0["would_do"]["decision"] == "undecided"
         {
             return Err(refusal(
-                "requests-state-refusal",
+                RecordErrorKind::RequestsStateRefusal,
                 "enforced outcome is not ready",
             ));
         }
@@ -1589,7 +1546,10 @@ impl DoorRecord {
     /// Refuses a request that is not observed.
     pub fn mark_observed(&mut self) -> Result<(), RecordError> {
         if self.0["state"] != "observed" {
-            return Err(refusal("requests-state-refusal", "request is not observed"));
+            return Err(refusal(
+                RecordErrorKind::RequestsStateRefusal,
+                "request is not observed",
+            ));
         }
         self.0["state"] = json!("marked");
         self.0["mark_reason"] = json!("enforced outcome review");
@@ -1603,10 +1563,16 @@ impl DoorRecord {
     /// Refuses a request that is not waiting.
     pub fn mark(&mut self, reason: &str) -> Result<(), RecordError> {
         if self.0["state"] != "waiting" {
-            return Err(refusal("requests-state-refusal", "request is not waiting"));
+            return Err(refusal(
+                RecordErrorKind::RequestsStateRefusal,
+                "request is not waiting",
+            ));
         }
         if reason.is_empty() || reason.len() > 1024 {
-            return Err(refusal("requests-record-refusal", "mark reason is invalid"));
+            return Err(refusal(
+                RecordErrorKind::RequestsRecordRefusal,
+                "mark reason is invalid",
+            ));
         }
         self.0["state"] = json!("marked");
         self.0["mark_reason"] = json!(reason);
@@ -1620,11 +1586,14 @@ impl DoorRecord {
     /// Refuses a request that was not marked.
     pub fn review(&mut self, review_id: &str, at: &str) -> Result<(), RecordError> {
         if self.0["state"] != "marked" {
-            return Err(refusal("requests-state-refusal", "request is not marked"));
+            return Err(refusal(
+                RecordErrorKind::RequestsStateRefusal,
+                "request is not marked",
+            ));
         }
         if review_id.is_empty() || review_id.len() > 160 || at.is_empty() || at.len() > 64 {
             return Err(refusal(
-                "requests-record-refusal",
+                RecordErrorKind::RequestsRecordRefusal,
                 "review bookkeeping is invalid",
             ));
         }
@@ -1645,7 +1614,10 @@ impl DoorRecord {
         at: &str,
     ) -> Result<(), RecordError> {
         if self.0["state"] != "waiting" {
-            return Err(refusal("requests-state-refusal", "request is not waiting"));
+            return Err(refusal(
+                RecordErrorKind::RequestsStateRefusal,
+                "request is not waiting",
+            ));
         }
         self.attach_label(treatment, reason, adjudicator, at, None)
     }
@@ -1670,8 +1642,8 @@ impl DoorRecord {
         )
         .map_err(|error| {
             refusal(
-                error.0,
-                if error.0 == "requests-state-refusal" {
+                RecordErrorKind::Shape(error),
+                if error == ShapeError("requests-state-refusal") {
                     "request is not marked"
                 } else {
                     "review identifier is not current"
@@ -1698,7 +1670,7 @@ impl DoorRecord {
             || at.len() > 64
         {
             return Err(refusal(
-                "requests-record-refusal",
+                RecordErrorKind::RequestsRecordRefusal,
                 "adjudicated label is invalid",
             ));
         }

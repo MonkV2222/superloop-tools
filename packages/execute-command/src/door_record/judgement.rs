@@ -2,7 +2,7 @@ use super::{Value, json};
 /// Initialize an intent or mechanically convert historical evidence.
 ///
 /// # Panics
-/// Panics if `record` is not an object, which a decoded record cannot arrange.
+/// Panics if `record` is not an object; callers supply an intent object before decoding.
 pub fn initialize(record: &mut Value) {
     record["effect"]["ending"] = super::unobserved_ending();
     record["schema"] = json!(6);

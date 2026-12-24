@@ -4,6 +4,18 @@ use serde_json::{Value, json};
 
 use super::{DoorDecision, DoorProjection, DoorRecord, Mode, ModeSetting};
 
+/// ´test:unit:shape-refusal-retains-unlisted-name-without-panic´
+#[test]
+fn shape_refusal_retains_unlisted_name_without_panic() {
+    let error = super::shape_error(crate::request::ShapeError("future-shape-refusal"));
+    assert_eq!(
+        error.kind,
+        super::RecordErrorKind::Shape(crate::request::ShapeError("future-shape-refusal"))
+    );
+    assert_eq!(error.kind.name(), "future-shape-refusal");
+    assert_eq!(error.detail, "invalid command observation");
+}
+
 /// ´test:unit:door-record-effect-transition-checks-full-record´
 #[test]
 fn door_record_effect_transition_checks_full_record() {
@@ -18,7 +30,7 @@ fn door_record_effect_transition_checks_full_record() {
             .record_effect(record.value()["effect"].clone())
             .unwrap_err()
             .kind,
-        "requests-state-refusal"
+        super::RecordErrorKind::RequestsStateRefusal
     );
 }
 
@@ -253,7 +265,7 @@ fn request_output_evidence_is_optional_and_strict() {
         let mut record = original.clone();
         record["effect"][key] = good;
         let unpaired = DoorRecord::decode(record.clone()).expect_err("unpaired output evidence");
-        assert_eq!(unpaired.kind, "requests-record-refusal");
+        assert_eq!(unpaired.kind, super::RecordErrorKind::RequestsRecordRefusal);
         assert!(unpaired.detail.contains("must be present together"));
         record["effect"][if key == "bound" {
             "output_bytes"
@@ -325,7 +337,7 @@ fn first_setting_evidence_and_below_floor_refusal() {
             ModeSetting::first(mode, Mode::Audit, "owner", "row", "1")
                 .expect_err("below floor")
                 .kind,
-            "door-mode-floor-refusal"
+            super::RecordErrorKind::DoorModeFloorRefusal
         );
     }
     assert!(ModeSetting::first(Mode::Enforce, Mode::Allow, "owner", "row", "1").is_ok());
@@ -337,7 +349,7 @@ fn request_states_and_bound_labels() {
     let mut request = waiting("R", "1a", 3000, Mode::Audit);
     assert_eq!(
         request.review("old", "2").expect_err("not marked").kind,
-        "requests-state-refusal"
+        super::RecordErrorKind::RequestsStateRefusal
     );
     request.mark("needs review").expect("mark");
     request.review("old", "2").expect("first review");
@@ -347,7 +359,7 @@ fn request_states_and_bound_labels() {
             .adjudicate("old", "allow", "okay", "owner", "4")
             .expect_err("stale")
             .kind,
-        "requests-review-id-refusal"
+        super::RecordErrorKind::Shape(crate::request::ShapeError("requests-review-id-refusal"))
     );
     request
         .adjudicate("new", "allow", "okay", "owner", "4")
@@ -360,7 +372,7 @@ fn request_states_and_bound_labels() {
     );
     assert_eq!(
         request.mark("again").expect_err("finished").kind,
-        "requests-state-refusal"
+        super::RecordErrorKind::RequestsStateRefusal
     );
 }
 
@@ -374,7 +386,7 @@ fn malformed_records_refuse_each_shape() {
         DoorRecord::decode(malformed_observed)
             .expect_err("observed effect is pending")
             .kind,
-        "requests-record-refusal"
+        super::RecordErrorKind::RequestsRecordRefusal
     );
     let mut wrong_observed = waiting("R", "2b", 3001, Mode::Audit);
     assert_eq!(
@@ -382,14 +394,14 @@ fn malformed_records_refuse_each_shape() {
             .publish_observed()
             .expect_err("enforced outcome is not ready")
             .kind,
-        "requests-state-refusal"
+        super::RecordErrorKind::RequestsStateRefusal
     );
     assert_eq!(
         wrong_observed
             .mark_observed()
             .expect_err("request is not observed")
             .kind,
-        "requests-state-refusal"
+        super::RecordErrorKind::RequestsStateRefusal
     );
     for (field, changed) in [
         ("schema", json!(1)),
@@ -402,7 +414,7 @@ fn malformed_records_refuse_each_shape() {
         value[field] = changed;
         assert_eq!(
             DoorRecord::decode(value).expect_err("shape").kind,
-            "requests-record-refusal",
+            super::RecordErrorKind::RequestsRecordRefusal,
             "{field}"
         );
     }
@@ -410,7 +422,7 @@ fn malformed_records_refuse_each_shape() {
     old.as_object_mut().expect("object").remove("floor");
     assert_eq!(
         DoorRecord::decode(old).expect_err("old shape").kind,
-        "requests-record-refusal"
+        super::RecordErrorKind::RequestsRecordRefusal
     );
 }
 
@@ -424,15 +436,15 @@ fn old_request_effect_shape_refuses_by_name() {
         .expect("effect")
         .remove("ref_check");
     let refusal = DoorRecord::decode(old.clone()).expect_err("old schema");
-    assert_eq!(refusal.kind, "requests-record-refusal");
+    assert_eq!(refusal.kind, super::RecordErrorKind::RequestsRecordRefusal);
     assert_eq!(refusal.detail, "schema must equal 6 or 7");
     old["schema"] = json!(6);
     let refusal = DoorRecord::decode(old.clone()).expect_err("missing ref check");
-    assert_eq!(refusal.kind, "requests-record-refusal");
+    assert_eq!(refusal.kind, super::RecordErrorKind::RequestsRecordRefusal);
     assert_eq!(refusal.detail, "effect shape differs");
     old["effect"]["ref_check"] = json!("unknown");
     let refusal = DoorRecord::decode(old).expect_err("unknown ref check");
-    assert_eq!(refusal.kind, "requests-record-refusal");
+    assert_eq!(refusal.kind, super::RecordErrorKind::RequestsRecordRefusal);
     assert_eq!(refusal.detail, "effect shape differs");
 }
 /// # Panics
