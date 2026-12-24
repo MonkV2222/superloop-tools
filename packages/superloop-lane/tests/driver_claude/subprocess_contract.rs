@@ -472,7 +472,77 @@ fn claude_legacy_model_evidence_refuses_missing_or_nontext() {
         assert_eq!(harness.read("argv"), b"");
         assert!(!run.join("model-selection.json").exists());
         assert!(!run.join("step-work.txt").exists());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("-m change:MODEL"));
+        let changed = harness.run(&[
+            OsStr::new("-t60"),
+            OsStr::new("-rsession-1"),
+            OsStr::new("-d"),
+            argument(&run),
+            OsStr::new("-nwork"),
+            OsStr::new("-mchange:new"),
+            OsStr::new("hello"),
+        ]);
+        assert!(changed.status.success(), "{changed:?}");
+        let record: serde_json::Value = serde_json::from_slice(
+            &fs::read(run.join("model-selection.json")).expect("replacement"),
+        )
+        .expect("JSON record");
+        assert_eq!(record["model"], "new");
+        assert!(record["changed_from"].is_null());
+        assert_eq!(record["requested"], "new");
     }
+}
+
+/// # Panics
+/// Panics if absent model evidence or an unwritable record loses finished work.
+/// ´test:integration:claude-model-record-failure-preserves-finished-work´
+#[test]
+fn claude_model_record_failure_preserves_finished_work() {
+    for (mode, obstruct) in [("no-model", false), ("normal", true)] {
+        let harness = Harness::new("model-settlement");
+        let run = harness.run_dir("first");
+        let path = run.join("model-selection.json");
+        let mut command = harness.command();
+        command.env("ORACLE_MODE", mode);
+        if obstruct {
+            command.env("ORACLE_BLOCK_PATH", &path);
+        }
+        let result = output(
+            &mut command,
+            &[
+                OsStr::new("-t60"),
+                OsStr::new("-nfirst"),
+                OsStr::new("hello"),
+            ],
+        );
+        assert!(result.status.success(), "{result:?}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains("model record not written"));
+        assert!(!path.is_file());
+        assert_eq!(
+            fs::read(run.join("last-message.txt")).expect("finished message"),
+            b"final text"
+        );
+    }
+    let harness = Harness::new("model-recovery-missing");
+    let events = finished_events().replace("\"model\":\"fixture-claude\",", "");
+    let run = harness.seed_interrupted_step("run", "session-1", &events);
+    fs::write(run.join(".claude-lane.lock"), b"4294967295\n").expect("dead lock");
+    let result = harness.run(&[
+        OsStr::new("-t60"),
+        OsStr::new("-rsession-1"),
+        OsStr::new("-d"),
+        argument(&run),
+        OsStr::new("-nchange"),
+        OsStr::new("-mchange:new"),
+        OsStr::new("hello"),
+    ]);
+    assert!(result.status.success(), "{result:?}");
+    assert!(
+        String::from_utf8_lossy(
+            &fs::read(run.join("steps/gate/run-report.txt")).expect("reconstructed report")
+        )
+        .contains("verdict=ok")
+    );
 }
 const ASSISTANT_EVENT: &str =
     r#"{"type":"assistant","message":{"content":[{"type":"text","text":"interim"}]}}"#;

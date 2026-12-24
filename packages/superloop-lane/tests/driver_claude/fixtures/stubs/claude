@@ -55,6 +55,10 @@ case "$ORACLE_MODE" in
     no-init)
         printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"final text"}'
         ;;
+    no-model)
+        printf '%s\n' '{"type":"system","subtype":"init","session_id":"session-1"}'
+        printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"final text"}'
+        ;;
     fallback)
         printf '%s\n' '{"type":"system","subtype":"init","model":"fixture-claude","session_id":"22222222-2222-4222-8222-222222222222"}'
         printf '%s\n' '{"type":"assistant","message":{"id":"m1","role":"assistant","type":"message","content":[{"type":"text","text":"kept answer"}]},"session_id":"22222222-2222-4222-8222-222222222222"}'

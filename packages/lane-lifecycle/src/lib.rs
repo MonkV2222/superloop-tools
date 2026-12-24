@@ -909,7 +909,6 @@ enum ResumeRefusal {
         cause: String,
     },
     ContextRecord(String),
-    SettingsEvidence(String),
     MissingEvents(PathBuf),
     UnreadableEvents(PathBuf),
     ThreadMismatch(PathBuf),
@@ -969,7 +968,6 @@ impl ResumeRefusal {
                 &mut diagnostic,
                 "{backend_name}: resume_context_record: {detail}"
             ),
-            Self::SettingsEvidence(detail) => writeln!(&mut diagnostic, "{backend_name}: settings-evidence: {detail}"),
             Self::MissingEvents(path) => writeln!(
                 &mut diagnostic,
                 "{backend_name}: resume_thread_mismatch: event stream is missing: {}",
@@ -1833,8 +1831,9 @@ fn recover_dead_lock(
             path: path.clone(),
             pid: Some(pid),
         })?;
-    recover_client_model(backend, run_dir, &prior_name)
-        .map_err(|error| ResumeRefusal::SettingsEvidence(error.to_string()))?;
+    if let Err(error) = recover_client_model(backend, run_dir, &prior_name) {
+        model_record_notice(backend, run_dir, &error);
+    }
     if let Some((events, result)) = transcript_terminal_result(backend, run_dir, false) {
         if !result.is_error()
             && backend.reconstruction_requires_recorded_mode()
@@ -2346,24 +2345,31 @@ fn select_client_resume(
     config: &mut Config,
     run_dir: &Path,
 ) -> Result<(), (&'static str, String)> {
-    let settings = |error: io::Error| ("settings-evidence", error.to_string());
+    let settings = |error: io::Error| {
+        (
+            "settings-evidence",
+            format!("{error}; to select a model use -m change:MODEL"),
+        )
+    };
     if ModelSelection::read(run_dir).map_err(settings)?.is_none() {
         let events = fs::read(run_dir.join("events.jsonl")).map_err(settings)?;
-        let model = observed_model(backend, &events, config.session(), true)
-            .map_err(settings)?
-            .ok_or_else(|| {
-                settings(io::Error::other(
+        let requested = config.model.as_ref().and_then(|model| model.to_str());
+        let change = requested.and_then(|model| model.strip_prefix("change:"));
+        let model = match observed_model(backend, &events, config.session(), true) {
+            Ok(Some(model)) => model,
+            Ok(None) | Err(_) if change.is_some() => {
+                return select_driver_model(config, run_dir, false);
+            }
+            Ok(None) => {
+                return Err(settings(io::Error::other(
                     "validated thread has no complete init model",
-                ))
-            })?;
-        let requested = config
-            .model
-            .as_ref()
-            .and_then(|model| model.to_str())
-            .map(str::to_owned);
+                )));
+            }
+            Err(error) => return Err(settings(error)),
+        };
         ModelSelection {
             model,
-            requested,
+            requested: change.or(requested).map(str::to_owned),
             basis: "client-init".into(),
             changed_from: None,
             changed_step: None,
@@ -2372,6 +2378,15 @@ fn select_client_resume(
         .map_err(settings)?;
     }
     select_driver_model(config, run_dir, false)
+}
+
+fn model_record_notice(backend: &dyn Backend, run_dir: &Path, error: &io::Error) {
+    let _ignored = writeln!(
+        io::stderr().lock(),
+        "{}: settings-evidence: model record not written at {}: {error}",
+        backend.name(),
+        run_dir.join(MODEL_SELECTION_FILE).display()
+    );
 }
 
 fn model_refusal(
@@ -3449,7 +3464,7 @@ fn execute_with_clock(
         _ => None,
     };
     let parent_lost = initial_parent != nix::unistd::getppid();
-    let (mut status, mut verdict, diagnostic, mut stderr_diagnostic) = match child_result {
+    let (status, verdict, diagnostic, mut stderr_diagnostic) = match child_result {
         Ok(ChildResult::Natural(exit)) if exit.success() && wall > effective.budget => {
             (0, Verdict::OverBudget, None, None)
         }
@@ -3502,13 +3517,7 @@ fn execute_with_clock(
     };
 
     if let Some(error) = model_error {
-        status = 1;
-        verdict = Verdict::Failed;
-        stderr_diagnostic = Some(diagnostic_line(
-            backend.name(),
-            "settings-evidence",
-            &error.to_string(),
-        ));
+        model_record_notice(backend, &run_dir, &error);
     }
 
     if finished && policy_refusal.is_none() {
