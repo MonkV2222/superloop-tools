@@ -801,7 +801,7 @@ mod tests {
         watch_requests, watch_requests_with_observer,
     };
     use crate::requests::{
-        Mode, ModeSetting, DoorRecord,
+        DoorRecord, Mode, ModeSetting,
         modes::ModeTarget,
         store::tests::{Fixture, with_shape_write_failure},
         tests::waiting,

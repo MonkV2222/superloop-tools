@@ -13,7 +13,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use superloop_lane::requests::{
-    Mode, ModeSetting, DoorRecord, judgement, modes::ModeTarget, store::Store,
+    DoorRecord, Mode, ModeSetting, judgement, modes::ModeTarget, store::Store,
 };
 
 struct Fixture {

@@ -1677,12 +1677,12 @@ fn inspect_claude_lease_at(home: &Path) -> Result<Value, LaneError> {
     let directory = open_dir(&source, owner, owner, 0o700)?;
     let lock = lock_existing(&directory, FlockArg::LockShared)?;
     let mut report = match read_claude_lease(&source)? {
-        Some(lease) => Ok(
+        Some(lease) => {
             json!({"state":if lease.deadline_ms > now_milliseconds()? {"live"} else {"expired"},
-            "run":lease.run,"deadline_ms":lease.deadline_ms}),
-        ),
-        None => Ok(json!({"state":"absent"})),
-    }?;
+            "run":lease.run,"deadline_ms":lease.deadline_ms})
+        }
+        None => json!({"state":"absent"}),
+    };
     drop(lock);
     drop(guard);
     if private_pool_enabled(&source)? {
