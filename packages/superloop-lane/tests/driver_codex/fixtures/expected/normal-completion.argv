@@ -7,4 +7,6 @@ $REPO
 workspace-write
 -o
 $RUN_DIR/last-message.txt
+-m
+fixture-model
 -

@@ -28,6 +28,10 @@ for argument do
     previous="$argument"
 done
 [ -n "$output" ]
+if [ -n "${ORACLE_MODEL_RECORD:-}" ]; then
+    IFS= read -r record < "${output%/*}/model-selection.json" || [ -n "$record" ]
+    printf '%s' "$record" > "$ORACLE_MODEL_RECORD"
+fi
 
 case "$ORACLE_MODE" in
     suspend-*)

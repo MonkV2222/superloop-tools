@@ -20,6 +20,106 @@ const RUNTIME_DIAGNOSTIC: &[u8] = b"codex-lane: runtime_failure: lane execution 
 const INTERNAL_DIAGNOSTIC: &[u8] = b"codex-lane: internal_failure: unexpected internal failure\n";
 
 /// # Panics
+/// Panics if selection is missing or changes without an explicit request.
+/// ´test:integration:host-model-selection-controls-child-arguments´
+#[test]
+fn host_model_selection_controls_child_arguments() {
+    let harness = Harness::new("model-selection");
+    let default_command = harness.command();
+    let driver = Path::new(default_command.get_program());
+    let mut missing = harness.command_without_model(driver, "start");
+    let result = output(
+        &mut missing,
+        &[
+            OsStr::new("-t60"),
+            OsStr::new("-nmissing"),
+            OsStr::new("hello"),
+        ],
+    );
+    assert_eq!(result.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&result.stdout).contains("refusal=model-required"));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("model-required:"));
+    assert_eq!(harness.read("argv"), b"");
+
+    for (name, model) in [("fresh-change", "change:new"), ("series", "series:example")] {
+        let mut invalid = harness.command_without_model(driver, "start");
+        invalid.args(["-t60", "-n", name, "-m", model]);
+        let result = output(&mut invalid, &[OsStr::new("hello")]);
+        assert_eq!(result.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&result.stdout).contains("refusal=model-selector-invalid"));
+        assert!(String::from_utf8_lossy(&result.stderr).contains("model-selector-invalid:"));
+    }
+
+    let marker = harness.root().join("child-model-record.json");
+    let mut fresh = harness.command_without_model(driver, "start");
+    fresh
+        .env("ORACLE_MODEL_RECORD", &marker)
+        .env("ORACLE_EXIT", "0");
+    let result = output(
+        &mut fresh,
+        &[
+            OsStr::new("-t60"),
+            OsStr::new("-moriginal"),
+            OsStr::new("-nfirst"),
+            OsStr::new("hello"),
+        ],
+    );
+    assert!(result.status.success(), "{result:?}");
+    let run_dir = harness.run_dir("first");
+    let path = run_dir.join("model-selection.json");
+    assert_eq!(
+        fs::read(&path).expect("selection"),
+        fs::read(&marker).expect("selection before child")
+    );
+    let record = |model: &str, requested: &str| serde_json::json!({"model":model,"requested":requested,"basis":"driver","catalogue":null});
+    fs::write(&path, record("concrete", "original").to_string()).expect("alias evidence");
+    let resume = |name: &str, model: Option<&str>| {
+        let mut command = harness.command_without_model(driver, "resume");
+        command
+            .env("ORACLE_EXIT", "0")
+            .args(["-t60", "-r", "session-1", "-d"])
+            .arg(&run_dir)
+            .args(["-n", name]);
+        if let Some(model) = model {
+            command.args(["-m", model]);
+        }
+        output(&mut command, &[OsStr::new("hello")])
+    };
+    for (name, request) in [
+        ("omitted", None),
+        ("equal", Some("concrete")),
+        ("spelling", Some("original")),
+    ] {
+        let result = resume(name, request);
+        assert!(result.status.success(), "{result:?}");
+        assert!(String::from_utf8_lossy(&harness.read("argv")).contains("-m\nconcrete\n"));
+    }
+    let result = resume("mismatch", Some("different"));
+    assert_eq!(result.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&result.stdout).contains("refusal=model-resume-mismatch"));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("model-resume-mismatch:"));
+    let result = resume("change", Some("change:new"));
+    assert!(result.status.success(), "{result:?}");
+    let changed = fs::read(&path).expect("replacement");
+    let value: serde_json::Value = serde_json::from_slice(&changed).expect("record JSON");
+    assert_eq!(value["model"], "new");
+    assert_eq!(value["changed_from"], "concrete");
+    assert_eq!(value["changed_step"], "change");
+    assert!(resume("repeat", Some("change:new")).status.success());
+    assert_eq!(fs::read(&path).expect("unchanged record"), changed);
+    fs::remove_file(&path).expect("simulate legacy run");
+    assert_eq!(resume("legacy-omitted", None).status.code(), Some(2));
+    assert!(resume("legacy-adopted", Some("legacy")).status.success());
+    let adopted: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).expect("adopted record")).expect("JSON record");
+    assert_eq!(adopted["basis"], "caller-adopted");
+    fs::write(&path, b"invalid").expect("malformed record");
+    let result = resume("malformed", None);
+    assert_eq!(result.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("settings-evidence:"));
+}
+
+/// # Panics
 /// Panics if a missing fixture registry changes the driver's fallback or
 /// prevents the backend from running after its priority warning.
 /// ´test:integration:driver-priority-unresolved-registry-continues´

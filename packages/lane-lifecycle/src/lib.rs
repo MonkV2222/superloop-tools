@@ -220,6 +220,11 @@ pub trait Backend {
         false
     }
 
+    /// Whether this backend selects a host model before its first child starts.
+    fn records_driver_model(&self) -> bool {
+        false
+    }
+
     /// Resolve the child program from its configured argument vector.
     fn program(&self) -> Option<OsString>;
 
@@ -1706,6 +1711,16 @@ fn valid_resume_boundary(
         // dead holder to find. The state is the same and so is the repair.
         None => roll_back_unprepared(run_dir, None)?,
     };
+    check_resume_boundary(backend, run_dir, session, name)?;
+    Ok(recovery)
+}
+
+fn check_resume_boundary(
+    backend: &dyn Backend,
+    run_dir: &Path,
+    session: &str,
+    name: &str,
+) -> Result<(), ResumeRefusal> {
     let report = run_dir.join("run-report.txt");
     if !report.is_file() {
         return Err(ResumeRefusal::MissingReport(report));
@@ -1737,7 +1752,7 @@ fn valid_resume_boundary(
         Ok(false) => Err(ResumeRefusal::ThreadMismatch(thread_path)),
         Ok(true) | Err(_) => Ok(()),
     }?;
-    Ok(recovery)
+    Ok(())
 }
 
 fn recover_dead_lock(
@@ -2071,6 +2086,167 @@ fn attempt_events(path: &Path, start: u64) -> Option<Vec<u8>> {
         bytes.drain(..=boundary);
     }
     Some(bytes)
+}
+
+const MODEL_SELECTION_FILE: &str = "model-selection.json";
+
+#[derive(Debug, PartialEq, Eq)]
+struct ModelSelection {
+    model: String,
+    requested: Option<String>,
+    basis: String,
+    changed_from: Option<String>,
+    changed_step: Option<String>,
+}
+
+impl ModelSelection {
+    fn read(run_dir: &Path) -> io::Result<Option<Self>> {
+        let file = match OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOFOLLOW)
+            .open(run_dir.join(MODEL_SELECTION_FILE))
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::other("model selection is not a regular file"));
+        }
+        let value: serde_json::Value = serde_json::from_reader(file)?;
+        let invalid = || io::Error::other("invalid model selection record");
+        let required = |key: &str| {
+            value
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(invalid)
+        };
+        let optional = |key: &str| match value.get(key) {
+            Some(serde_json::Value::Null) => Ok(None),
+            Some(serde_json::Value::String(text)) if !text.is_empty() => Ok(Some(text.clone())),
+            _ => Err(invalid()),
+        };
+        let model = required("model")?;
+        let requested = optional("requested")?;
+        let basis = required("basis")?;
+        if !matches!(basis.as_str(), "driver" | "caller-adopted" | "client-init")
+            || value.get("catalogue") != Some(&serde_json::Value::Null)
+        {
+            return Err(invalid());
+        }
+        let changed_from = if value.get("changed_from").is_some() {
+            optional("changed_from")?
+        } else {
+            None
+        };
+        let changed_step = if value.get("changed_step").is_some() {
+            optional("changed_step")?
+        } else {
+            None
+        };
+        if changed_from.is_some() && changed_step.is_none() {
+            return Err(invalid());
+        }
+        Ok(Some(Self {
+            model,
+            requested,
+            basis,
+            changed_from,
+            changed_step,
+        }))
+    }
+
+    fn write(&self, run_dir: &Path) -> io::Result<()> {
+        let record = serde_json::json!({
+            "model": self.model, "requested": self.requested, "basis": self.basis,
+            "catalogue": null, "changed_from": self.changed_from, "changed_step": self.changed_step,
+        });
+        atomic_write(
+            &run_dir.join(MODEL_SELECTION_FILE),
+            record.to_string().as_bytes(),
+        )
+    }
+}
+
+fn select_driver_model(
+    config: &mut Config,
+    run_dir: &Path,
+    boxed: bool,
+) -> Result<(), (&'static str, String)> {
+    let invalid = || {
+        (
+            "model-selector-invalid",
+            "invalid model selector".to_owned(),
+        )
+    };
+    let required = || ("model-required", "select a model with -m MODEL".to_owned());
+    let settings = |error: io::Error| ("settings-evidence", error.to_string());
+    let request = config
+        .model
+        .as_ref()
+        .map(|model| model.to_str().ok_or_else(invalid))
+        .transpose()?;
+    let change = request.and_then(|model| model.strip_prefix("change:"));
+    if request.is_some_and(|model| model.starts_with("series:"))
+        || change.is_some_and(|model| {
+            model.is_empty() || model.starts_with("change:") || model.starts_with("series:")
+        })
+        || (change.is_some() && (boxed || !config.is_resume()))
+    {
+        return Err(invalid());
+    }
+    if boxed {
+        return Ok(());
+    }
+    let prior = ModelSelection::read(run_dir).map_err(settings)?;
+    let selection = if let Some(model) = change {
+        if prior.as_ref().is_some_and(|record| record.model == model) {
+            prior.ok_or_else(required)?
+        } else {
+            let record = ModelSelection {
+                model: model.to_owned(),
+                requested: Some(model.to_owned()),
+                basis: "driver".to_owned(),
+                changed_from: prior.map(|record| record.model),
+                changed_step: Some(config.name.clone()),
+            };
+            record.write(run_dir).map_err(settings)?;
+            record
+        }
+    } else if let Some(record) = prior {
+        if request.is_some_and(|model| {
+            model != record.model && Some(model) != record.requested.as_deref()
+        }) {
+            let model = execution_settings::token(&record.model);
+            return Err((
+                "model-resume-mismatch",
+                format!(
+                    "this run is on {model}; omit -m or pass {model}; to change it use -m change:MODEL"
+                ),
+            ));
+        }
+        record
+    } else {
+        let model = request.ok_or_else(required)?.to_owned();
+        let record = ModelSelection {
+            requested: Some(model.clone()),
+            model,
+            basis: if config.is_resume() {
+                "caller-adopted"
+            } else {
+                "driver"
+            }
+            .to_owned(),
+            changed_from: None,
+            changed_step: None,
+        };
+        record.write(run_dir).map_err(settings)?;
+        record
+    };
+    config.model = Some(OsString::from(selection.model));
+    Ok(())
 }
 
 fn record_step_policy(config: &Config, run_dir: &Path) -> io::Result<()> {
@@ -2598,6 +2774,20 @@ fn execute_with_clock(
         }
         return result;
     };
+    if backend.records_driver_model()
+        && !backend.boxed_runtime()
+        && let Some(session) = config.session()
+        && let Err(error) = check_resume_boundary(backend, &run_dir, session, config.name())
+    {
+        return fallback_result(
+            2,
+            config.budget,
+            error.diagnostic(backend.name()),
+            config.name(),
+            &run_text,
+            0,
+        );
+    }
     let prepared = if fresh {
         prepare_fresh(config, prompt, &run_dir)
     } else {
@@ -2645,6 +2835,33 @@ fn execute_with_clock(
         );
     }
     let mut effective = config.clone();
+    if backend.records_driver_model()
+        && let Err((class, detail)) =
+            select_driver_model(&mut effective, &run_dir, backend.boxed_runtime())
+    {
+        let status = if class == "settings-evidence" { 1 } else { 2 };
+        let mut report = report_bytes(
+            config.name(),
+            status,
+            0,
+            config.budget,
+            Verdict::Failed,
+            0,
+            &run_text,
+        );
+        if class != "settings-evidence" {
+            annotate_refusal(&mut report, class);
+        }
+        let _ignored = atomic_write(&run_dir.join("run-report.txt"), &report);
+        backend.step_released(&run_dir);
+        drop(lock);
+        return LaneResult {
+            status,
+            report,
+            diagnostic: None,
+            stderr_diagnostic: Some(diagnostic_line(backend.name(), class, &detail)),
+        };
+    }
     if effective.pure
         && let Err(reason) = backend.configure_pure(&mut effective, &run_dir)
     {
@@ -6694,6 +6911,62 @@ mod tests {
             };
             self.0.join(format!("20260926T120000Z-lane{suffix}"))
         }
+    }
+
+    /// # Panics
+    /// Panics if record publication or validation differs from the fixture.
+    /// ´claim:lifecycle:driver-model-record-round-trip-and-refusal´
+    /// ´test:unit:driver-model-record-round-trip-and-refusal´
+    #[test]
+    fn driver_model_record_round_trip_and_refusal() {
+        let fixture = FreshRunFixture::new("model-record");
+        let record = super::ModelSelection {
+            model: "model-v2".into(),
+            requested: Some("model-v2".into()),
+            basis: "driver".into(),
+            changed_from: Some("model-v1".into()),
+            changed_step: Some("second".into()),
+        };
+        assert_eq!(
+            super::ModelSelection::read(&fixture.0).expect("absent record"),
+            None
+        );
+        record.write(&fixture.0).expect("publish record");
+        assert_eq!(
+            super::ModelSelection::read(&fixture.0).expect("read record"),
+            Some(record)
+        );
+        let path = fixture.0.join(super::MODEL_SELECTION_FILE);
+        fs::write(&path, b"{\"model\":false}").expect("malformed record");
+        assert!(super::ModelSelection::read(&fixture.0).is_err());
+    }
+
+    /// # Panics
+    /// Panics if a failed replacement changes the prior record or loses its refusal class.
+    /// ´claim:lifecycle:failed-driver-model-replacement-keeps-record´
+    /// ´test:unit:failed-driver-model-replacement-keeps-record´
+    #[test]
+    fn failed_driver_model_replacement_keeps_record() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let fixture = FreshRunFixture::new("model-write-refusal");
+        let mut config = parse_arguments(&["-t60", "-mfirst", "prompt"].map(OsString::from))
+            .expect("fresh config");
+        super::select_driver_model(&mut config, &fixture.0, false).expect("first selection");
+        let prior = fs::read(fixture.0.join(super::MODEL_SELECTION_FILE)).expect("prior record");
+        config.session = Some("session".into());
+        config.model = Some("change:second".into());
+        fs::set_permissions(&fixture.0, fs::Permissions::from_mode(0o500)).expect("deny write");
+        let result = super::select_driver_model(&mut config, &fixture.0, false);
+        fs::set_permissions(&fixture.0, fs::Permissions::from_mode(0o700)).expect("restore write");
+        assert_eq!(
+            result.expect_err("replacement refuses").0,
+            "settings-evidence"
+        );
+        assert_eq!(
+            fs::read(fixture.0.join(super::MODEL_SELECTION_FILE)).expect("retained record"),
+            prior
+        );
     }
 
     impl Drop for FreshRunFixture {
