@@ -205,17 +205,27 @@ mod tests {
     /// ´test:unit:utc-and-decimal-labels-straddle-one-nanosecond-setting´
     #[test]
     fn utc_and_decimal_labels_straddle_one_nanosecond_setting() {
-        use crate::requests::{Mode, ModeSetting, DoorRecord};
+        use crate::requests::{DoorRecord, Mode, ModeSetting};
 
         let set_at = 1_700_000_000_123_456_789_u64;
         for ns in [0, set_at - 1, set_at, set_at + 1, u64::MAX] {
             let shared = execute_command::door_record::utc_time(ns);
             assert_eq!(shared, request_core::utc_time(ns));
-            assert_eq!(execute_command::door_record::parse_utc_time(&shared), Some(ns));
+            assert_eq!(
+                execute_command::door_record::parse_utc_time(&shared),
+                Some(ns)
+            );
             assert_eq!(request_core::parse_utc_time(&shared), Some(ns));
         }
-        for malformed in ["unknown", "2023-02-29T00:00:00.000000000Z", "1970-01-01T00:00:00Z"] {
-            assert_eq!(execute_command::door_record::parse_utc_time(malformed), None);
+        for malformed in [
+            "unknown",
+            "2023-02-29T00:00:00.000000000Z",
+            "1970-01-01T00:00:00Z",
+        ] {
+            assert_eq!(
+                execute_command::door_record::parse_utc_time(malformed),
+                None
+            );
             assert_eq!(request_core::parse_utc_time(malformed), None);
         }
         let mut source =
@@ -249,8 +259,7 @@ mod tests {
                 .triage("refuse", "reviewed", "owner", &at)
                 .expect("reviewed label");
             let record = DoorRecord::decode(record.into_value()).expect("stored label");
-            let feedback =
-                execute_command::door_record::feedback(&record);
+            let feedback = execute_command::door_record::feedback(&record);
             assert_eq!(feedback.labelled_at, labelled_at);
             assert_eq!(
                 feedback.correction_pending(Some((false, Some(u128::from(set_at))))),

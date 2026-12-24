@@ -313,6 +313,12 @@ pattern = "packages/execute-command/src/checks/hygiene_parity.rs"
 pattern = "packages/execute-command/src/door_record.rs"
 
 [[include.rows]]
+pattern = "packages/execute-command/src/door_record/judgement.rs"
+
+[[include.rows]]
+pattern = "packages/execute-command/src/door_record/tests.rs"
+
+[[include.rows]]
 pattern = "packages/execute-command/src/escalation.rs"
 
 [[include.rows]]

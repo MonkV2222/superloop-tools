@@ -40,7 +40,8 @@ impl LaneError {
 
 impl From<execute_command::door_record::RecordError> for LaneError {
     fn from(error: execute_command::door_record::RecordError) -> Self {
-        Self::input(error.kind.name(), error.detail)
+        let (kind, detail) = error.into_parts();
+        Self::input(kind.name(), detail)
     }
 }
 

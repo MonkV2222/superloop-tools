@@ -21,10 +21,10 @@ pub mod modes;
 mod provision;
 pub mod store;
 
-pub use execute_command::door_record::{
-    MAX_WORKSPACE_PREFLIGHT_BYTES, Mode, ModeSetting, DoorRecord,
-};
 pub(crate) use execute_command::door_record::RECORD_KEYS;
+pub use execute_command::door_record::{
+    DoorRecord, MAX_WORKSPACE_PREFLIGHT_BYTES, Mode, ModeSetting,
+};
 
 fn exact(value: &serde_json::Value, keys: &[&str]) -> bool {
     value.as_object().is_some_and(|object| {
@@ -43,7 +43,7 @@ pub(crate) use execute_command::door_record::{
 };
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{Mode, ModeSetting, DoorRecord};
+    use super::{DoorRecord, Mode, ModeSetting};
     use serde_json::json;
     pub fn waiting(run: &str, nonce: &str, worker_uid: u32, floor: Mode) -> DoorRecord {
         let first = ModeSetting::first(Mode::Audit, floor, "owner", "first setting from row", "1")

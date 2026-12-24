@@ -32,7 +32,7 @@ use nix::unistd::{UnlinkatFlags, unlinkat};
 use serde_json::{Value, json};
 
 use super::{
-    Mode, DoorRecord,
+    DoorRecord, Mode,
     modes::{ModeLedger, ModeTarget},
 };
 use crate::error::LaneError;
@@ -780,10 +780,7 @@ impl ShapeContribution {
             } else {
                 "labels_refuse"
             });
-            if let Some(name) =
-                execute_command::door_record::feedback(request)
-                    .comparison_group()
-            {
+            if let Some(name) = execute_command::door_record::feedback(request).comparison_group() {
                 counts.push(name);
             }
         }
@@ -3803,15 +3800,16 @@ fn correction_pending(request: &DoorRecord, ledger: &ModeLedger) -> Result<bool,
     let value = request.value();
     let target = ModeTarget::class(value["class"].as_str().unwrap_or_default())?;
     Ok(
-        execute_command::door_record::feedback(request)
-            .correction_pending(ledger.current(&target).map(|setting| {
+        execute_command::door_record::feedback(request).correction_pending(
+            ledger.current(&target).map(|setting| {
                 (
                     setting.value()["mode"] == "audit",
                     setting.value()["set_at"]
                         .as_str()
                         .and_then(|at| at.parse().ok()),
                 )
-            })),
+            }),
+        ),
     )
 }
 
@@ -3851,7 +3849,7 @@ pub(crate) mod tests {
         FAIL_SHAPE_WRITE, LOCK_FILE, LOOP_CAP, LOOP_CAP_REMEDY, READ_ACQUISITIONS, RUN_FILE,
         SHAPES_FILE, Store,
     };
-    use crate::requests::{Mode, DoorRecord, modes::ModeTarget, tests::waiting};
+    use crate::requests::{DoorRecord, Mode, modes::ModeTarget, tests::waiting};
 
     pub fn with_shape_write_failure<T>(f: impl FnOnce() -> T) -> T {
         FAIL_SHAPE_WRITE.with(|fail| fail.set(true));
@@ -3926,10 +3924,7 @@ pub(crate) mod tests {
             "unobserved"
         );
         unlabelled["effect"]["ending"]["wall_clock"] = json!("boottime");
-        assert!(
-            DoorRecord::decode(unlabelled).is_err(),
-            "no invented clock"
-        );
+        assert!(DoorRecord::decode(unlabelled).is_err(), "no invented clock");
         for key in [
             "stdin_bytes",
             "stdout_bytes",

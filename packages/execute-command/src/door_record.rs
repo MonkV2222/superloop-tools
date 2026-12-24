@@ -4,6 +4,7 @@ use crate::request::{Binding, Judgement, ShapeError, Verdict};
 use serde_json::{Value, json};
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct RecordError {
     pub kind: RecordErrorKind,
     pub detail: String,
@@ -18,6 +19,7 @@ pub enum RecordErrorKind {
     DoorModeSettingRefusal,
     DoorModeEvidenceRefusal,
     ExecuteCommandVerdictShape,
+    ExecuteCommandEscalationShape,
     ExecuteCommandRequestShape,
     ExecuteCommandRecordShape,
     DoorModeRecordRefusal,
@@ -35,6 +37,7 @@ impl RecordErrorKind {
             "door-mode-setting-refusal" => Self::DoorModeSettingRefusal,
             "door-mode-evidence-refusal" => Self::DoorModeEvidenceRefusal,
             "execute-command-verdict-shape" => Self::ExecuteCommandVerdictShape,
+            "execute-command-escalation-shape" => Self::ExecuteCommandEscalationShape,
             "execute-command-request-shape" => Self::ExecuteCommandRequestShape,
             "execute-command-record-shape" => Self::ExecuteCommandRecordShape,
             "door-mode-record-refusal" => Self::DoorModeRecordRefusal,
@@ -54,6 +57,7 @@ impl RecordErrorKind {
             Self::DoorModeSettingRefusal => "door-mode-setting-refusal",
             Self::DoorModeEvidenceRefusal => "door-mode-evidence-refusal",
             Self::ExecuteCommandVerdictShape => "execute-command-verdict-shape",
+            Self::ExecuteCommandEscalationShape => "execute-command-escalation-shape",
             Self::ExecuteCommandRequestShape => "execute-command-request-shape",
             Self::ExecuteCommandRecordShape => "execute-command-record-shape",
             Self::DoorModeRecordRefusal => "door-mode-record-refusal",
@@ -76,6 +80,21 @@ impl RecordError {
             kind,
             detail: detail.into(),
         }
+    }
+
+    #[must_use]
+    pub const fn kind(&self) -> RecordErrorKind {
+        self.kind
+    }
+
+    #[must_use]
+    pub fn detail(&self) -> &str {
+        &self.detail
+    }
+
+    #[must_use]
+    pub fn into_parts(self) -> (RecordErrorKind, String) {
+        (self.kind, self.detail)
     }
 }
 
@@ -1695,9 +1714,7 @@ pub fn feedback(record: &DoorRecord) -> crate::learning::Feedback {
         enforced: value["mode"] == "enforce",
         would_do: decision(&value["would_do"]["decision"]),
         treatment: decision(&value["label"]["treatment"]),
-        labelled_at: value["label"]["at"]
-            .as_str()
-            .and_then(|at| label_time(at)),
+        labelled_at: value["label"]["at"].as_str().and_then(label_time),
     }
 }
 
