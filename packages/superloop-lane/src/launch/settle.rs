@@ -503,12 +503,14 @@ fn settlement_readback(
                         .and_then(|rows| rows.last())
                         .ok_or_else(|| LaneError::input("settle-record", "last round is absent"))?;
                     let report = rounds::recovery_report_line(plan, record, round)?;
-                    let verdict = if record["driver_end"]["successful"] == true {
-                        "verdict=ok"
-                    } else {
-                        "verdict=FAILED"
-                    };
-                    if !report.split_whitespace().any(|word| word == verdict) {
+                    let successful = record["driver_end"]["successful"] == true;
+                    if !report.split_whitespace().any(|word| {
+                        if successful {
+                            word == "verdict=ok"
+                        } else {
+                            matches!(word, "verdict=FAILED" | "verdict=RATE-LIMITED")
+                        }
+                    }) {
                         return Err(LaneError::input(
                             "readback",
                             "absent reply requires a matching completed driver verdict",
@@ -1015,16 +1017,18 @@ mod tests {
     fn failed_round_settlement_keeps_thread_provenance() {
         for backend in ["codex", "claude"] {
             for provenance in ["observed", "requested", "absent"] {
-                failed_thread_case(backend, provenance);
+                for verdict in ["FAILED", "RATE-LIMITED"] {
+                    failed_thread_case(backend, provenance, verdict);
+                }
             }
         }
     }
 
-    fn failed_thread_case(backend: &str, provenance: &str) {
+    fn failed_thread_case(backend: &str, provenance: &str, verdict: &str) {
         let (fixture, mut plan, mut request) = recovery_fixture_in(&std::env::temp_dir());
         let path = super::super::reservation_path(fixture.path(), "R");
         let mut record = read_reservation(&path).expect("read").expect("record");
-        record["driver_end"]["successful"] = json!(true);
+        record["driver_end"]["successful"] = json!(false);
         plan.document["backend"] = json!(backend);
         record["plan"] = plan.document.clone();
         let directory = plan.driver_dir.join("20261007T043545Z-work");
@@ -1037,6 +1041,14 @@ mod tests {
                 + "\n"
         };
         std::fs::write(directory.join("events.jsonl"), event).expect("own start event");
+        std::fs::write(
+            directory.join("run-report.txt"),
+            format!(
+                "RUN-REPORT lane=work exit=1 verdict={verdict} dir={}\n",
+                directory.display()
+            ),
+        )
+        .expect("failed report");
         fail_completed_round(&plan, &mut record);
         record["rounds"][0]["requested_thread"] = if provenance == "absent" {
             Value::Null
