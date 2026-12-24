@@ -496,7 +496,7 @@ fn claude_boxed_model_selection_is_protected() {
 /// ´test:integration:claude-legacy-model-evidence-refuses-missing-or-nontext´
 #[test]
 fn claude_legacy_model_evidence_refuses_missing_or_nontext() {
-    for model in ["null", "17"] {
+    for model in ["null", "17", "\"\""] {
         let harness = Harness::new("bad-legacy-model");
         let run = harness.seed_resume("run", "session-1");
         fs::write(run.join("events.jsonl"), format!("{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"session-1\",\"model\":{model}}}\n")).expect("bad init evidence");
@@ -532,6 +532,46 @@ fn claude_legacy_model_evidence_refuses_missing_or_nontext() {
         assert!(record["changed_from"].is_null());
         assert_eq!(record["requested"], "new");
     }
+}
+
+/// # Panics
+/// Panics if explicit selection retains a damaged record or an old request spelling.
+/// ´test:integration:claude-explicit-selection-repairs-damaged-or-legacy-record´
+#[test]
+fn claude_explicit_selection_repairs_damaged_or_legacy_record() {
+    let harness = Harness::new("legacy-change-repair");
+    let run = harness.seed_resume("run", "session-1");
+    let path = run.join("model-selection.json");
+    let resume = |name: &str, model: &str| {
+        harness.run(&[
+            OsStr::new("-t60"),
+            OsStr::new("-rsession-1"),
+            OsStr::new("-d"),
+            argument(&run),
+            OsStr::new("-n"),
+            OsStr::new(name),
+            OsStr::new("-m"),
+            OsStr::new(model),
+            OsStr::new("hello"),
+        ])
+    };
+    let changed = resume("change", "change:new");
+    assert!(changed.status.success(), "{changed:?}");
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).expect("final record")).expect("JSON record");
+    assert_eq!(record["requested"], "new");
+    assert_eq!(record["changed_from"], "fixture-claude");
+    fs::write(&path, b"invalid").expect("damage record");
+    let refused = resume("repair", "new");
+    assert_eq!(refused.status.code(), Some(1));
+    let notice = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        notice.contains("model-selection.json") && notice.contains("-m change:MODEL"),
+        "{notice}"
+    );
+    let repaired = resume("repair", "change:recovered");
+    assert!(repaired.status.success(), "{repaired:?}");
+    assert!(String::from_utf8_lossy(&repaired.stdout).contains("model_changed_from=unknown"));
 }
 
 /// # Panics

@@ -2214,8 +2214,9 @@ fn entry_argv(
     plan: &Plan,
     request: &LaunchRequest,
     directory: &Path,
+    selection: &LaunchModel,
 ) -> Result<Vec<String>, LaneError> {
-    entry_argv_round(
+    let mut argv = entry_argv_round(
         driver,
         plan,
         &request.loop_name,
@@ -2225,7 +2226,22 @@ fn entry_argv(
         Some(directory),
         None,
         None,
-    )
+    )?;
+    insert_fresh_model(&mut argv, selection);
+    Ok(argv)
+}
+
+fn insert_fresh_model(argv: &mut Vec<String>, selection: &LaunchModel) {
+    let prompt = argv.len() - 1;
+    argv.splice(
+        prompt..prompt,
+        [
+            "-m".into(),
+            selection.model.clone(),
+            "-e".into(),
+            selection.effort.clone(),
+        ],
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4243,7 +4259,7 @@ fn run_with_program(
         .as_deref()
         .ok_or_else(|| LaneError::input("missing-setting", "image_digest is absent"))?;
     let fresh_dir = planned_step_dir(&plan, "dispatch")?;
-    let launch_argv = entry_argv(driver, &plan, request, &fresh_dir)?;
+    let launch_argv = entry_argv(driver, &plan, request, &fresh_dir, &selection)?;
     let setup_argv = runtime_prepare_argv(&exe_word, &podman_word, owner_home, request)?;
     let backend_check = backend_program_check(selected_backend);
     let mut checks = vec![

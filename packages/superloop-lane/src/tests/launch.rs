@@ -2357,6 +2357,19 @@ exit 2
         "--name=superloop-lane-alpha-R-attempt-1"
     );
     assert_eq!(preview["invocation"]["argv"][0], "driver-launch");
+    let words = preview["invocation"]["argv"]
+        .as_array()
+        .expect("dispatch vector");
+    assert!(
+        words
+            .windows(2)
+            .any(|pair| pair[0] == "-m" && pair[1] == preview["selection"]["model"]["model"])
+    );
+    assert!(
+        words
+            .windows(2)
+            .any(|pair| pair[0] == "-e" && pair[1] == preview["selection"]["model"]["effort"])
+    );
     assert_eq!(preview["helper_argv"]["argv"][2], "_container-helper");
     assert_eq!(preview["helper_argv"]["argv"][3], "--run-dir");
     assert_eq!(

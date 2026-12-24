@@ -162,6 +162,49 @@ fn host_model_selection_controls_child_arguments() {
     let result = resume("malformed", None);
     assert_eq!(result.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&result.stderr).contains("settings-evidence:"));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("model-selection.json"));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("-m change:MODEL"));
+    let recovered = resume("malformed", Some("change:recovered"));
+    assert!(recovered.status.success(), "{recovered:?}");
+    assert!(
+        String::from_utf8_lossy(&recovered.stdout)
+            .ends_with(" model=recovered model_changed_from=unknown\n")
+    );
+}
+
+/// # Panics
+/// Panics if a change published before preparation is lost or reported twice.
+/// ´test:integration:codex-unprepared-model-change-is-reported-on-next-step´
+#[test]
+fn codex_unprepared_model_change_is_reported_on_next_step() {
+    let harness = Harness::new("pending-model-change");
+    let run = harness.seed_resume("run", b"0\n");
+    let path = run.join("model-selection.json");
+    fs::write(&path, br#"{"model":"new","requested":"new","basis":"driver","catalogue":null,"changed_from":"old","changed_step":"lost"}"#).expect("change before preparation");
+    fs::write(run.join(".codex-lane.lock"), b"4294967295\n")
+        .expect("dead holder before preparation");
+    let command = harness.command();
+    let driver = Path::new(command.get_program());
+    for (name, suffix) in [
+        ("next", " model=new model_changed_from=old\n"),
+        ("later", " model=new\n"),
+    ] {
+        let mut resume = harness.command_without_model(driver, "resume");
+        resume
+            .env("ORACLE_EXIT", "0")
+            .args(["-t60", "-r", "session-1", "-d"])
+            .arg(&run)
+            .args(["-n", name]);
+        let result = output(&mut resume, &[OsStr::new("hello")]);
+        assert!(result.status.success(), "{result:?}");
+        assert!(
+            String::from_utf8_lossy(&result.stdout).ends_with(suffix),
+            "{result:?}"
+        );
+    }
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(path).expect("selection")).expect("JSON selection");
+    assert_eq!(record["changed_step"], "next");
 }
 
 /// # Panics
@@ -269,10 +312,32 @@ fn boxed_codex_charter_is_not_observable_from_driver() {
     let harness = Harness::new("boxed-charter-observation");
     let mut command = harness.command();
     suspend_helper_runtime(&harness, &mut command);
+    let runtime_argv = harness.repo().join("runs/box/launch/runtime.argv");
+    fs::write(
+        &runtime_argv,
+        replace_all(
+            fs::read(&runtime_argv).expect("runtime vector"),
+            b"20260828T120000Z-lane",
+            b"20260828T120000Z-dispatch",
+        ),
+    )
+    .expect("dispatch runtime vector");
     command.env_remove("CODEX_HOME");
-    let result = output(&mut command, &[OsStr::new("-t60"), OsStr::new("prompt")]);
+    let result = output(
+        &mut command,
+        &[
+            OsStr::new("-t60"),
+            OsStr::new("-ndispatch"),
+            OsStr::new("-mmanaged-model"),
+            OsStr::new("-ehigh"),
+            OsStr::new("prompt"),
+        ],
+    );
     assert_eq!(result.status.code(), Some(0), "{result:?}");
-    let boxed_run = harness.repo().join("runs/box/20260828T120000Z-lane");
+    let boxed_run = harness.repo().join("runs/box/20260828T120000Z-dispatch");
+    let report =
+        fs::read_to_string(boxed_run.join("run-report.txt")).expect("first managed report");
+    assert!(report.ends_with(" model=managed-model\n"), "{report}");
     let saved: serde_json::Value = serde_json::from_slice(
         &fs::read(boxed_run.join("backend-settings.json")).expect("boxed evidence"),
     )

@@ -505,6 +505,42 @@ fn agy_legacy_resume_adopts_init_model() {
         serde_json::from_slice(&fs::read(&path).expect("adopted selection")).expect("JSON record");
     assert_eq!(adopted["model"], "gemini-4-neon");
     assert!(adopted["requested"].is_null());
+    fs::write(&path, b"invalid").expect("damage selection");
+    let refused = fixture.run(
+        "resume",
+        &[
+            "-t60",
+            "-r",
+            "session-1",
+            "-d",
+            run.to_str().expect("run path"),
+            "-nrepair",
+            "hello",
+        ],
+        b"",
+    );
+    assert_eq!(refused.status.code(), Some(1));
+    let notice = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        notice.contains("model-selection.json") && notice.contains("-m change:MODEL"),
+        "{notice}"
+    );
+    let repaired = fixture.run(
+        "resume",
+        &[
+            "-t60",
+            "-r",
+            "session-1",
+            "-d",
+            run.to_str().expect("run path"),
+            "-nrepair",
+            "-mchange:recovered",
+            "hello",
+        ],
+        b"",
+    );
+    assert!(repaired.status.success(), "{repaired:?}");
+    assert!(String::from_utf8_lossy(&repaired.stdout).contains("model_changed_from=unknown"));
 }
 
 /// # Panics

@@ -2117,6 +2117,7 @@ fn attempt_events(path: &Path, start: u64) -> Option<Vec<u8>> {
 }
 
 const MODEL_SELECTION_FILE: &str = "model-selection.json";
+const MAX_MODEL_SELECTION_BYTES: usize = 1_048_576;
 
 #[derive(Debug, PartialEq, Eq)]
 struct ModelSelection {
@@ -2141,7 +2142,15 @@ impl ModelSelection {
         if !file.metadata()?.is_file() {
             return Err(io::Error::other("model selection is not a regular file"));
         }
-        let value: serde_json::Value = serde_json::from_reader(file)?;
+        let mut bytes = Vec::new();
+        file.take((MAX_MODEL_SELECTION_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > MAX_MODEL_SELECTION_BYTES {
+            return Err(io::Error::other(
+                "model selection exceeds observation bound",
+            ));
+        }
+        let value: serde_json::Value = serde_json::from_slice(&bytes)?;
         let invalid = || io::Error::other("invalid model selection record");
         let required = |key: &str| {
             value
@@ -2156,6 +2165,9 @@ impl ModelSelection {
             _ => Err(invalid()),
         };
         let model = required("model")?;
+        if model.is_empty() {
+            return Err(invalid());
+        }
         let requested = optional("requested")?;
         let basis = required("basis")?;
         if !matches!(basis.as_str(), "driver" | "caller-adopted" | "client-init")
@@ -2173,7 +2185,11 @@ impl ModelSelection {
         } else {
             None
         };
-        if changed_from.is_some() && changed_step.is_none() {
+        if (changed_from.is_some() && changed_step.is_none())
+            || changed_step
+                .as_deref()
+                .is_some_and(|step| !valid_token(step))
+        {
             return Err(invalid());
         }
         Ok(Some(Self {
@@ -2190,10 +2206,24 @@ impl ModelSelection {
             "model": self.model, "requested": self.requested, "basis": self.basis,
             "catalogue": null, "changed_from": self.changed_from, "changed_step": self.changed_step,
         });
-        atomic_write(
-            &run_dir.join(MODEL_SELECTION_FILE),
-            record.to_string().as_bytes(),
-        )
+        let bytes = record.to_string();
+        if bytes.len() > MAX_MODEL_SELECTION_BYTES {
+            return Err(io::Error::other(
+                "model selection exceeds observation bound",
+            ));
+        }
+        atomic_write(&run_dir.join(MODEL_SELECTION_FILE), bytes.as_bytes())
+    }
+
+    fn pending_change(&self, run_dir: &Path) -> bool {
+        self.changed_step.as_deref().is_some_and(|step| {
+            report_lane(run_dir).as_deref() != Some(step)
+                && !run_dir
+                    .join("steps")
+                    .join(step)
+                    .join("run-report.txt")
+                    .is_file()
+        })
     }
 }
 
@@ -2237,24 +2267,57 @@ fn select_driver_model(
     if boxed {
         return Ok(());
     }
+    let change = config
+        .model()
+        .and_then(OsStr::to_str)
+        .is_some_and(|model| model.starts_with("change:"));
+    let prior = match ModelSelection::read(run_dir) {
+        Ok(record) => record,
+        Err(_) if change => None,
+        Err(error) => return Err(model_settings_error(run_dir, &error)),
+    };
+    select_model_from_prior(config, run_dir, prior, false)
+}
+
+fn model_settings_error(run_dir: &Path, error: &io::Error) -> (&'static str, String) {
+    (
+        "settings-evidence",
+        format!(
+            "{}: {}; to select a model use -m change:MODEL",
+            run_dir.join(MODEL_SELECTION_FILE).display(),
+            error
+        ),
+    )
+}
+
+fn select_model_from_prior(
+    config: &mut Config,
+    run_dir: &Path,
+    prior: Option<ModelSelection>,
+    adopted: bool,
+) -> Result<(), (&'static str, String)> {
     let required = || ("model-required", "select a model with -m MODEL".to_owned());
-    let settings = |error: io::Error| ("settings-evidence", error.to_string());
+    let settings = |error: io::Error| model_settings_error(run_dir, &error);
     let request = config.model.as_ref().and_then(|model| model.to_str());
     let change = request.and_then(|model| model.strip_prefix("change:"));
-    let prior = ModelSelection::read(run_dir).map_err(settings)?;
-    let selection = if let Some(model) = change {
+    let (mut selection, mut write) = if let Some(model) = change {
         if prior.as_ref().is_some_and(|record| record.model == model) {
-            prior.ok_or_else(required)?
+            (prior.ok_or_else(required)?, adopted)
         } else {
             let record = ModelSelection {
                 model: model.to_owned(),
                 requested: Some(model.to_owned()),
                 basis: "driver".to_owned(),
-                changed_from: prior.map(|record| record.model),
+                changed_from: prior.and_then(|record| {
+                    if record.pending_change(run_dir) {
+                        record.changed_from
+                    } else {
+                        Some(record.model)
+                    }
+                }),
                 changed_step: Some(config.name.clone()),
             };
-            record.write(run_dir).map_err(settings)?;
-            record
+            (record, true)
         }
     } else if let Some(record) = prior {
         if request.is_some_and(|model| {
@@ -2268,7 +2331,7 @@ fn select_driver_model(
                 ),
             ));
         }
-        record
+        (record, adopted)
     } else {
         let model = request.ok_or_else(required)?.to_owned();
         let record = ModelSelection {
@@ -2283,9 +2346,16 @@ fn select_driver_model(
             changed_from: None,
             changed_step: None,
         };
-        record.write(run_dir).map_err(settings)?;
-        record
+        (record, true)
     };
+    if selection.pending_change(run_dir) && selection.changed_step.as_deref() != Some(config.name())
+    {
+        selection.changed_step = Some(config.name.clone());
+        write = true;
+    }
+    if write {
+        selection.write(run_dir).map_err(settings)?;
+    }
     config.model = Some(OsString::from(selection.model));
     Ok(())
 }
@@ -2299,11 +2369,17 @@ fn observed_model(
     let mut inits = events
         .split_inclusive(|byte| *byte == b'\n')
         .filter(|line| line.ends_with(b"\n"))
+        .filter(|line| {
+            line.windows(b"\"init\"".len())
+                .any(|part| part == b"\"init\"")
+        })
         .filter_map(|line| backend.client_model_init(line))
         .filter(|(thread, _)| session.is_none_or(|session| thread == session));
     let init = if latest { inits.last() } else { inits.next() };
     init.map(|(_, model)| {
-        model.ok_or_else(|| io::Error::other("client init model is absent or not text"))
+        model
+            .filter(|model| !model.is_empty())
+            .ok_or_else(|| io::Error::other("client init model is absent, empty or not text"))
     })
     .transpose()
 }
@@ -2335,7 +2411,7 @@ fn recover_client_model(backend: &dyn Backend, run_dir: &Path, prior_name: &str)
     if backend.records_client_model()
         && !backend.boxed_model_selection()
         && fs::read(run_dir.join(EVENT_START_FILE)).is_ok_and(|start| start == b"0\n")
-        && ModelSelection::read(run_dir)?.is_none()
+        && ModelSelection::read(run_dir).is_ok_and(|record| record.is_none())
         && let Some(events) = step_events(run_dir, Some(backend))
     {
         let evidence = backend_settings_record(&run_dir.join("backend-settings.json"))?;
@@ -2355,39 +2431,37 @@ fn select_client_resume(
     config: &mut Config,
     run_dir: &Path,
 ) -> Result<(), (&'static str, String)> {
-    let settings = |error: io::Error| {
-        (
-            "settings-evidence",
-            format!("{error}; to select a model use -m change:MODEL"),
-        )
-    };
-    if ModelSelection::read(run_dir).map_err(settings)?.is_none() {
-        let events = fs::read(run_dir.join("events.jsonl")).map_err(settings)?;
-        let requested = config.model.as_ref().and_then(|model| model.to_str());
-        let change = requested.and_then(|model| model.strip_prefix("change:"));
-        let model = match observed_model(backend, &events, config.session(), true) {
-            Ok(Some(model)) => model,
-            Ok(None) | Err(_) if change.is_some() => {
-                return select_driver_model(config, run_dir, false);
+    let settings = |error: io::Error| model_settings_error(run_dir, &error);
+    let requested = config.model.as_ref().and_then(|model| model.to_str());
+    let change = requested.and_then(|model| model.strip_prefix("change:"));
+    let prior = match ModelSelection::read(run_dir) {
+        Ok(Some(prior)) => return select_model_from_prior(config, run_dir, Some(prior), false),
+        Err(_) if change.is_some() => return select_model_from_prior(config, run_dir, None, false),
+        Err(error) => return Err(settings(error)),
+        Ok(None) => {
+            let events = fs::read(run_dir.join("events.jsonl")).map_err(settings)?;
+            let model = match observed_model(backend, &events, config.session(), true) {
+                Ok(Some(model)) => model,
+                Ok(None) | Err(_) if change.is_some() => {
+                    return select_model_from_prior(config, run_dir, None, false);
+                }
+                Ok(None) => {
+                    return Err(settings(io::Error::other(
+                        "validated thread has no complete init model",
+                    )));
+                }
+                Err(error) => return Err(settings(error)),
+            };
+            ModelSelection {
+                model,
+                requested: change.or(requested).map(str::to_owned),
+                basis: "client-init".into(),
+                changed_from: None,
+                changed_step: None,
             }
-            Ok(None) => {
-                return Err(settings(io::Error::other(
-                    "validated thread has no complete init model",
-                )));
-            }
-            Err(error) => return Err(settings(error)),
-        };
-        ModelSelection {
-            model,
-            requested: change.or(requested).map(str::to_owned),
-            basis: "client-init".into(),
-            changed_from: None,
-            changed_step: None,
         }
-        .write(run_dir)
-        .map_err(settings)?;
-    }
-    select_driver_model(config, run_dir, false)
+    };
+    select_model_from_prior(config, run_dir, Some(prior), true)
 }
 
 fn model_record_notice(backend: &dyn Backend, run_dir: &Path, error: &io::Error) {
@@ -2436,7 +2510,10 @@ impl ModelReport {
             events.and_then(|events| observed_model(backend, events, None, false).ok().flatten());
         let changed_from = record
             .as_ref()
-            .filter(|record| record.changed_step.as_deref() == Some(name))
+            .filter(|record| {
+                record.changed_step.as_deref() == Some(name)
+                    && current_step_name(run_dir).as_deref() == Some(name)
+            })
             .map(|record| {
                 record
                     .changed_from
@@ -7465,6 +7542,14 @@ mod tests {
         let path = fixture.0.join(super::MODEL_SELECTION_FILE);
         fs::write(&path, b"{\"model\":false}").expect("malformed record");
         assert!(super::ModelSelection::read(&fixture.0).is_err());
+        fs::write(&path, vec![b' '; super::MAX_MODEL_SELECTION_BYTES + 1])
+            .expect("oversized record");
+        assert!(
+            super::ModelSelection::read(&fixture.0)
+                .expect_err("bounded read")
+                .to_string()
+                .contains("observation bound")
+        );
     }
 
     /// # Panics

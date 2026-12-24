@@ -1307,16 +1307,7 @@ pub(super) fn continuation_argv(
             .and_then(|bindings| bindings.iter().find(|binding| binding["step"] == step)),
     )?;
     if fresh {
-        let prompt = argv.len() - 1;
-        argv.splice(
-            prompt..prompt,
-            [
-                "-m".into(),
-                selection.model.clone(),
-                "-e".into(),
-                selection.effort.clone(),
-            ],
-        );
+        super::insert_fresh_model(&mut argv, selection);
     }
     Ok((directory, argv))
 }
