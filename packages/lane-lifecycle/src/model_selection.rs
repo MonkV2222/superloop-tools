@@ -1,6 +1,18 @@
 //! Durable model selection and step evidence.
 
-use super::*;
+use super::{
+    Backend, Config, EVENT_START_FILE, LaneResult, MAX_RUN_REPORT_BYTES, Verdict, annotate_refusal,
+    annotate_session_load_reserved, atomic_write, backend_settings_record, current_step_name,
+    diagnostic_line, execution_settings, report_bytes, report_lane, session_load_state,
+    session_load_suffix, step_events, valid_token,
+};
+use nix::libc;
+use std::ffi::{OsStr, OsString};
+use std::fmt::Write as _;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read as _, Write as _};
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::path::Path;
 
 /// Source of a step's selected model.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -13,20 +25,20 @@ pub enum ModelSource {
     Boxed,
 }
 
-pub(super) const MODEL_SELECTION_FILE: &str = "model-selection.json";
+pub const MODEL_SELECTION_FILE: &str = "model-selection.json";
 const MAX_MODEL_SELECTION_BYTES: usize = 1_048_576;
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct ModelSelection {
-    pub(super) model: String,
-    pub(super) requested: Option<String>,
+pub struct ModelSelection {
+    pub model: String,
+    pub requested: Option<String>,
     basis: String,
-    pub(super) changed_from: Option<String>,
-    pub(super) changed_step: Option<String>,
+    pub changed_from: Option<String>,
+    pub changed_step: Option<String>,
 }
 
 impl ModelSelection {
-    pub(super) fn read(run_dir: &Path) -> io::Result<Option<Self>> {
+    pub fn read(run_dir: &Path) -> io::Result<Option<Self>> {
         let file = match OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOFOLLOW)
@@ -98,7 +110,7 @@ impl ModelSelection {
         }))
     }
 
-    pub(super) fn write(&self, run_dir: &Path) -> io::Result<()> {
+    pub fn write(&self, run_dir: &Path) -> io::Result<()> {
         let record = serde_json::json!({
             "model": self.model, "requested": self.requested, "basis": self.basis,
             "catalogue": null, "changed_from": self.changed_from, "changed_step": self.changed_step,
@@ -112,7 +124,7 @@ impl ModelSelection {
         atomic_write(&run_dir.join(MODEL_SELECTION_FILE), bytes.as_bytes())
     }
 
-    pub(super) fn pending_change(&self, run_dir: &Path) -> bool {
+    pub fn pending_change(&self, run_dir: &Path) -> bool {
         self.changed_step.as_deref().is_some_and(|step| {
             report_lane(run_dir).as_deref() != Some(step)
                 && !run_dir
@@ -124,7 +136,7 @@ impl ModelSelection {
     }
 }
 
-pub(super) fn validate_model_selector(
+pub fn validate_model_selector(
     config: &Config,
     boxed: bool,
     driver_model: bool,
@@ -155,7 +167,7 @@ pub(super) fn validate_model_selector(
     Ok(())
 }
 
-pub(super) fn select_driver_model(
+pub fn select_driver_model(
     config: &mut Config,
     run_dir: &Path,
     boxed: bool,
@@ -187,6 +199,8 @@ fn model_settings_error(run_dir: &Path, error: &io::Error) -> (&'static str, Str
     )
 }
 
+/// Preserve the selected argument and carry a pending replacement to settlement.
+/// inv:superlooplane:recorded-model-selects-later-steps
 fn select_model_from_prior(
     config: &mut Config,
     run_dir: &Path,
@@ -293,7 +307,7 @@ fn observed_model(
     .transpose()
 }
 
-pub(super) fn settle_client_model(
+pub fn settle_client_model(
     backend: &dyn Backend,
     run_dir: &Path,
     events: &[u8],
@@ -315,7 +329,7 @@ pub(super) fn settle_client_model(
     Ok(())
 }
 
-pub(super) fn recover_client_model(
+pub fn recover_client_model(
     backend: &dyn Backend,
     run_dir: &Path,
     prior_name: &str,
@@ -337,7 +351,7 @@ pub(super) fn recover_client_model(
     Ok(())
 }
 
-pub(super) fn select_client_resume(
+pub fn select_client_resume(
     backend: &dyn Backend,
     config: &mut Config,
     run_dir: &Path,
@@ -375,7 +389,7 @@ pub(super) fn select_client_resume(
     select_model_from_prior(config, run_dir, Some(prior), true)
 }
 
-pub(super) fn model_record_notice(backend: &dyn Backend, run_dir: &Path, error: &io::Error) {
+pub fn model_record_notice(backend: &dyn Backend, run_dir: &Path, error: &io::Error) {
     let _ignored = writeln!(
         io::stderr().lock(),
         "{}: settings-evidence: model record not written at {}: {error}",
@@ -385,15 +399,15 @@ pub(super) fn model_record_notice(backend: &dyn Backend, run_dir: &Path, error: 
 }
 
 #[derive(Default)]
-pub(super) struct ModelReport {
-    pub(super) model: Option<String>,
-    pub(super) requested: Option<String>,
+pub struct ModelReport {
+    pub model: Option<String>,
+    pub requested: Option<String>,
     observed: Option<String>,
-    pub(super) changed_from: Option<String>,
+    pub changed_from: Option<String>,
 }
 
 impl ModelReport {
-    pub(super) fn read(
+    pub fn read(
         backend: &dyn Backend,
         run_dir: &Path,
         name: &str,
@@ -447,7 +461,7 @@ impl ModelReport {
         }
     }
 
-    pub(super) fn suffix(&self, base_len: usize) -> (String, bool) {
+    pub fn suffix(&self, base_len: usize) -> (String, bool) {
         let fields = [
             ("model", Some(self.model.as_deref().unwrap_or("unknown"))),
             (
@@ -505,7 +519,7 @@ fn report_model_notice(backend: &dyn Backend, run_dir: &Path) {
     );
 }
 
-pub(super) fn annotate_run_model(
+pub fn annotate_run_model(
     report: &mut Vec<u8>,
     backend: &dyn Backend,
     run_text: &str,
@@ -525,7 +539,7 @@ pub(super) fn annotate_run_model(
     append_model_suffix(report, &suffix);
 }
 
-pub(super) fn with_run_model(
+pub fn with_run_model(
     mut result: LaneResult,
     backend: &dyn Backend,
     config: &Config,
@@ -542,7 +556,7 @@ pub(super) fn with_run_model(
     result
 }
 
-pub(super) fn model_refusal(
+pub fn model_refusal(
     backend: &dyn Backend,
     config: &Config,
     run_text: &str,
@@ -578,7 +592,7 @@ pub(super) fn model_refusal(
     }
 }
 
-pub(super) fn annotate_model_and_session(
+pub fn annotate_model_and_session(
     report: &mut Vec<u8>,
     model: &ModelReport,
     session: Option<&serde_json::Value>,
@@ -611,7 +625,7 @@ pub(super) fn annotate_model_and_session(
     append_model_suffix(report, &suffix);
 }
 
-pub(super) fn model_observation_notice(backend: &dyn Backend, run_dir: &Path, model: &ModelReport) {
+pub fn model_observation_notice(backend: &dyn Backend, run_dir: &Path, model: &ModelReport) {
     if let (Some(selected), Some(observed)) = (&model.model, &model.observed)
         && selected != observed
     {
