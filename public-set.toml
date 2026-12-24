@@ -478,6 +478,9 @@ pattern = "packages/lane-lifecycle/src/execution_settings.rs"
 pattern = "packages/lane-lifecycle/src/lib.rs"
 
 [[include.rows]]
+pattern = "packages/lane-lifecycle/src/model_selection.rs"
+
+[[include.rows]]
 pattern = "packages/lane-lifecycle/src/monitor_lock.rs"
 
 [[include.rows]]
