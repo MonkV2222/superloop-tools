@@ -5108,5 +5108,4 @@ Subagent attachment looks the spawning call up by identifier, first occurrence w
 
 **OPEN.** (2026-12-23, return path reading) After return, retiring a member leaves that member's old usage reading in the host home. Remove the retired member's reading under the pool-reading lock as part of the settled retire, while preserving every remaining member's reading and the return journal evidence. Test the returned-host case and a restart at the retirement boundary.
 
-
 **Problem (Recover a prepared step after settings publication fails)** · `prob:lifecycle:recover-prepared-settings-publication-failure` Open. A failed publication of ``backend-settings.json`` after preparation leaves the prior report archived and the step lock released. The next resume refuses with `MissingReport`. Settle the prepared failure or restore its prior boundary and test that the next resume can proceed without losing prior evidence.

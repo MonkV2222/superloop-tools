@@ -27,7 +27,12 @@ pub mod execution_settings;
 mod model_selection;
 pub use model_selection::ModelSource;
 mod observation;
-use model_selection::*;
+use model_selection::{
+    ModelReport, ModelSelection, annotate_model_and_session, annotate_run_model,
+    model_observation_notice, model_record_notice, model_refusal, recover_client_model,
+    select_client_resume, select_driver_model, settle_client_model, validate_model_selector,
+    with_run_model,
+};
 pub use observation::{escape_name as escape_mailbox_name, parse_utc_instant};
 
 /// Ratified no-growth window for a step that is already over budget.
@@ -6829,7 +6834,7 @@ mod tests {
         assert!(parse_arguments(&repeated).is_none());
     }
 
-    pub(super) struct FreshRunFixture(pub(super) PathBuf);
+    pub struct FreshRunFixture(pub PathBuf);
 
     fn fixed_report_clock() -> super::Clock {
         super::Clock::Synthetic {
@@ -6840,7 +6845,7 @@ mod tests {
     }
 
     impl FreshRunFixture {
-        pub(super) fn new(label: &str) -> Self {
+        pub fn new(label: &str) -> Self {
             let unique = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .expect("clock after the epoch")
