@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep a workspace reply's final write and finished route observations when a later decision, mark or adjudication refreshes its request record.
+
 ## [0.32.0] - 2026-12-24
 
 ### Fixed
@@ -21,7 +25,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Known limits
 
 - After a completed first-loop pool return, a second import is unsupported. The settled host import journal and private pool records require a reviewed reset before another move.
-
 ## [0.31.0] - 2026-12-23
 
 ### Fixed

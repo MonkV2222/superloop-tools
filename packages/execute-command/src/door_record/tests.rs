@@ -88,6 +88,29 @@ fn door_ending_update_preserves_effect_and_checks_observation() {
     );
 }
 
+/// ´test:unit:reply-observations-do-not-change-execution-identity´
+#[test]
+fn reply_observations_do_not_change_execution_identity() {
+    let original = json!({"result":"same","ending":{"final_write":"unknown"}});
+    for route in [
+        None,
+        Some(Value::Null),
+        Some(json!({"final_frame_attempts":1})),
+    ] {
+        for write in ["unknown", "succeeded-locally"] {
+            let mut observed = original.clone();
+            observed["ending"]["final_write"] = json!(write);
+            if let Some(route) = &route {
+                observed["ending"]["workspace_route"] = route.clone();
+            }
+            assert!(super::same_execution_effect(&original, &observed));
+            let mut changed = observed;
+            changed["result"] = json!("different");
+            assert!(!super::same_execution_effect(&original, &changed));
+        }
+    }
+}
+
 thread_local! {
     static HASHED_BYTES: Cell<usize> = const { Cell::new(0) };
 }

@@ -432,18 +432,30 @@ pub struct DoorProjection<'a> {
     pub at: &'a str,
 }
 
-/// Compare execution effects while ignoring only the final-write observation.
-///
-/// This retains the lane's current retry rule, including its workspace-route comparison.
-/// A reply retry will also need to ignore the route observation; this move keeps
-/// the existing comparison until that owner route is introduced.
+/// Compare execution effects without the observations overlaid by a reply.
 #[must_use]
 pub fn same_execution_effect(left: &Value, right: &Value) -> bool {
     let mut left = left.clone();
     let mut right = right.clone();
     left["ending"]["final_write"] = Value::Null;
     right["ending"]["final_write"] = Value::Null;
+    if let Some(ending) = left["ending"].as_object_mut() {
+        ending.remove("workspace_route");
+    }
+    if let Some(ending) = right["ending"].as_object_mut() {
+        ending.remove("workspace_route");
+    }
     left == right
+}
+
+/// Copy the two observations made while writing a reply.
+fn overlay_reply_observation(target: &mut Value, observed: &Value) {
+    target["final_write"] = observed["final_write"].clone();
+    if let Some(route) = observed.get("workspace_route") {
+        target["workspace_route"] = route.clone();
+    } else if let Some(ending) = target.as_object_mut() {
+        ending.remove("workspace_route");
+    }
 }
 
 /// Maximum raw frame prefix retained by a workspace preflight refusal.
@@ -967,16 +979,11 @@ impl DoorRecord {
         // The common commit may be newer than the compatibility custody projection.
         // Only the door owner can supply this validated effect evidence.
         if saved.value()["effect"]["state"] != "pending" {
-            let final_write = value["effect"]["ending"]["final_write"].clone();
             let same_effect = same_execution_effect(&value["effect"], &saved.value()["effect"]);
+            let observed_ending = value["effect"]["ending"].clone();
             value["effect"] = saved.value()["effect"].clone();
-            if same_effect
-                && matches!(
-                    final_write.as_str(),
-                    Some("not-attempted" | "failed" | "succeeded-locally")
-                )
-            {
-                value["effect"]["ending"]["final_write"] = final_write;
+            if same_effect {
+                overlay_reply_observation(&mut value["effect"]["ending"], &observed_ending);
             }
         }
         Self::decode(value)
@@ -988,10 +995,7 @@ impl DoorRecord {
     /// Refuses an ending that makes the full stored record invalid.
     pub fn update_ending(&mut self, ending: &Value) -> Result<(), RecordError> {
         let mut value = self.value().clone();
-        value["effect"]["ending"]["final_write"] = ending["final_write"].clone();
-        if ending.get("workspace_route").is_some() {
-            value["effect"]["ending"]["workspace_route"] = ending["workspace_route"].clone();
-        }
+        overlay_reply_observation(&mut value["effect"]["ending"], ending);
         *self = Self::decode(value)?;
         Ok(())
     }

@@ -1,6 +1,7 @@
 //! Reader-before-writer acceptance for workspace custody.
 use super::tests::Fixture;
 use crate::requests::{DoorRecord, Mode, tests::waiting};
+use execute_command::door_record::DoorProjection;
 use execute_command::workspace::{Envelope, Grant, WorkspaceEffect, canonical_digest, learned_key};
 use serde_json::{Value, json};
 use std::fs::{self, File};
@@ -109,6 +110,97 @@ fn finished_row(
         },
         "door_cause":null});
     row
+}
+
+/// ´test:unit:workspace-reply-observation-survives-later-projection´
+#[test]
+fn workspace_reply_observation_survives_later_projection() {
+    let saved = DoorRecord::decode(finished_row(
+        "completed",
+        "door-complete",
+        "node-complete",
+        json!({"kind":"Exited","code":0}),
+        0,
+    ))
+    .expect("common effect");
+    let mut local = DoorRecord::decode(saved.value().clone()).expect("local effect");
+    let route = json!({"receipt_ms":0,"node_start_ms":10,"terminal_ms":20,
+        "final_frame_ms":30,"final_frame_attempts":1,"final_frame_successes":1});
+    local
+        .update_ending(&json!({"final_write":"succeeded-locally","workspace_route":route}))
+        .expect("reply observation");
+    let projected = local
+        .project(
+            &saved,
+            DoorProjection {
+                common_id: "common:R:1a",
+                marked: true,
+                review_id: None,
+                review_at: None,
+                decision: None,
+                at: "42",
+            },
+        )
+        .expect("later mark");
+    assert_eq!(
+        projected.value()["effect"]["ending"]["final_write"],
+        "succeeded-locally"
+    );
+    assert_eq!(
+        projected.value()["effect"]["ending"]["workspace_route"],
+        route
+    );
+    let same = execute_command::door_record::same_execution_effect(
+        &local.value()["effect"],
+        &saved.value()["effect"],
+    );
+    assert!(matches!(
+        execute_command::record::completion_disposition(true, same),
+        execute_command::record::CompletionDisposition::IdenticalRetry
+    ));
+    let mut different = saved.value()["effect"].clone();
+    different["queue_wall_seconds"] = json!(1.0);
+    let same =
+        execute_command::door_record::same_execution_effect(&local.value()["effect"], &different);
+    assert!(matches!(
+        execute_command::record::completion_disposition(true, same),
+        execute_command::record::CompletionDisposition::Conflict
+    ));
+
+    let absent = local.update_ending(&json!({"final_write":"unknown"}));
+    assert!(absent.is_ok());
+    assert!(
+        local.value()["effect"]["ending"]
+            .get("workspace_route")
+            .is_none()
+    );
+    let projected = local
+        .project(
+            &saved,
+            DoorProjection {
+                common_id: "common:R:1a",
+                marked: true,
+                review_id: None,
+                review_at: None,
+                decision: None,
+                at: "42",
+            },
+        )
+        .expect("later mark without route");
+    assert!(
+        projected.value()["effect"]["ending"]
+            .get("workspace_route")
+            .is_none()
+    );
+    assert_eq!(
+        projected.value()["effect"]["ending"]["final_write"],
+        "unknown"
+    );
+    assert!(
+        local
+            .update_ending(&json!({"final_write":"unknown","workspace_route":null}))
+            .is_err()
+    );
 }
 
 /// ´test:unit:workspace-caller-endings-read-before-their-writer´
