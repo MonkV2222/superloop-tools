@@ -167,13 +167,9 @@ fn workspace_reply_observation_survives_later_projection() {
         execute_command::record::CompletionDisposition::Conflict
     ));
 
-    let absent = local.update_ending(&json!({"final_write":"unknown"}));
+    let absent = local.update_ending(&json!({"final_write":"succeeded-locally"}));
     assert!(absent.is_ok());
-    assert!(
-        local.value()["effect"]["ending"]
-            .get("workspace_route")
-            .is_none()
-    );
+    assert_eq!(local.value()["effect"]["ending"]["workspace_route"], route);
     let projected = local
         .project(
             &saved,
@@ -186,20 +182,60 @@ fn workspace_reply_observation_survives_later_projection() {
                 at: "42",
             },
         )
-        .expect("later mark without route");
-    assert!(
-        projected.value()["effect"]["ending"]
-            .get("workspace_route")
-            .is_none()
+        .expect("later mark with retained route");
+    assert_eq!(
+        projected.value()["effect"]["ending"]["workspace_route"],
+        route
     );
     assert_eq!(
         projected.value()["effect"]["ending"]["final_write"],
-        "unknown"
+        "succeeded-locally"
     );
     assert!(
         local
             .update_ending(&json!({"final_write":"unknown","workspace_route":null}))
             .is_err()
+    );
+}
+
+/// ´test:unit:common-reply-observation-survives-local-omission´
+#[test]
+fn common_reply_observation_survives_local_omission() {
+    let saved = DoorRecord::decode(finished_row(
+        "completed",
+        "door-complete",
+        "node-complete",
+        json!({"kind":"Exited","code":0}),
+        0,
+    ))
+    .expect("common effect");
+    let route = json!({"receipt_ms":0,"node_start_ms":10,"terminal_ms":20,
+        "final_frame_ms":30,"final_frame_attempts":1,"final_frame_successes":1});
+    let mut common = DoorRecord::decode(saved.value().clone()).expect("common before reply");
+    common
+        .update_ending(&json!({"final_write":"succeeded-locally","workspace_route":route}))
+        .expect("common reply observation");
+    let local_unknown = DoorRecord::decode(saved.value().clone()).expect("local before reply");
+    let projected = local_unknown
+        .project(
+            &common,
+            DoorProjection {
+                common_id: "common:R:1a",
+                marked: true,
+                review_id: None,
+                review_at: None,
+                decision: None,
+                at: "42",
+            },
+        )
+        .expect("common observation survives local omission");
+    assert_eq!(
+        projected.value()["effect"]["ending"]["workspace_route"],
+        route
+    );
+    assert_eq!(
+        projected.value()["effect"]["ending"]["final_write"],
+        "succeeded-locally"
     );
 }
 

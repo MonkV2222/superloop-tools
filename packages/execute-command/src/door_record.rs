@@ -448,13 +448,15 @@ pub fn same_execution_effect(left: &Value, right: &Value) -> bool {
     left == right
 }
 
-/// Copy the two observations made while writing a reply.
-fn overlay_reply_observation(target: &mut Value, observed: &Value) {
-    target["final_write"] = observed["final_write"].clone();
+/// Copy the reply observations that the source supplies. Projection preserves a
+/// known common write when the local write is unknown; an ending update always
+/// records its supplied write. An omitted route preserves the target route.
+fn overlay_reply_observation(target: &mut Value, observed: &Value, known_only: bool) {
+    if !known_only || observed["final_write"] != "unknown" {
+        target["final_write"] = observed["final_write"].clone();
+    }
     if let Some(route) = observed.get("workspace_route") {
         target["workspace_route"] = route.clone();
-    } else if let Some(ending) = target.as_object_mut() {
-        ending.remove("workspace_route");
     }
 }
 
@@ -983,7 +985,7 @@ impl DoorRecord {
             let observed_ending = value["effect"]["ending"].clone();
             value["effect"] = saved.value()["effect"].clone();
             if same_effect {
-                overlay_reply_observation(&mut value["effect"]["ending"], &observed_ending);
+                overlay_reply_observation(&mut value["effect"]["ending"], &observed_ending, true);
             }
         }
         Self::decode(value)
@@ -995,7 +997,7 @@ impl DoorRecord {
     /// Refuses an ending that makes the full stored record invalid.
     pub fn update_ending(&mut self, ending: &Value) -> Result<(), RecordError> {
         let mut value = self.value().clone();
-        overlay_reply_observation(&mut value["effect"]["ending"], ending);
+        overlay_reply_observation(&mut value["effect"]["ending"], ending, false);
         *self = Self::decode(value)?;
         Ok(())
     }
