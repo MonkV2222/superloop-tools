@@ -2,9 +2,9 @@ use std::collections::BTreeSet;
 
 use execute_command::record::{
     Claim, ClaimReceipt, Completion, ConditionalCommit, DoorReplyAssociation, DoorReplyEvidence,
-    DoorReplyEvidenceError, DoorReplySource, EffectPublication, FinalWriteObservation, Intent,
-    Load, Loaded, Outcome, OutcomeRecord, Persistence, PersistenceResult, Refusal, Resolution,
-    Revision, Snapshot, Transition, UncertainCommit, validate_door_reply_evidence,
+    DoorReplyEvidenceError, EffectPublication, FinalWriteObservation, Intent, Load, Loaded,
+    Outcome, OutcomeRecord, Persistence, PersistenceResult, Refusal, Resolution, Revision,
+    Snapshot, Transition, UncertainCommit, validate_door_reply_evidence,
 };
 use execute_command::request::{Binding, Judgement, Text, Verdict};
 use serde_json::json;
@@ -637,10 +637,13 @@ fn door_reply_requires_the_checked_request_and_result() {
         named_request_id: "request-1",
         checked_request_id: "request-1",
         effect: EffectPublication::Recorded,
-        association: DoorReplyAssociation::ClaimedResult {
-            result: Some(&result),
-        },
-        source: DoorReplySource::ClaimedService,
+        association: DoorReplyAssociation::from_checked_row(
+            "door-before-effect",
+            Some("claim"),
+            Some(&result),
+            false,
+        )
+        .expect("claimed result"),
         final_write: FinalWriteObservation::SucceededLocally,
     };
     assert_eq!(
@@ -662,33 +665,46 @@ fn door_reply_requires_the_checked_request_and_result() {
         Err(DoorReplyEvidenceError::ResultNotRecorded),
     );
     assert_eq!(
-        validate_door_reply_evidence(DoorReplyEvidence {
-            association: DoorReplyAssociation::ClaimedResult { result: None },
-            ..evidence
-        }),
-        Err(DoorReplyEvidenceError::ResultNotRecorded),
+        DoorReplyAssociation::from_checked_row("door-before-effect", Some("claim"), None, false),
+        Err(DoorReplyEvidenceError::ResultNotRecorded)
     );
     assert!(
         validate_door_reply_evidence(DoorReplyEvidence {
-            source: DoorReplySource::UnclaimedService,
-            association: DoorReplyAssociation::UnclaimedWithdrawal,
+            association: DoorReplyAssociation::from_checked_row(
+                "door-before-effect",
+                None,
+                None,
+                true
+            )
+            .expect("withdrawn"),
             ..evidence
         })
         .is_ok()
     );
     assert!(
         validate_door_reply_evidence(DoorReplyEvidence {
-            source: DoorReplySource::NonService,
-            association: DoorReplyAssociation::NonServiceEnding,
+            association: DoorReplyAssociation::from_checked_row(
+                "door-after-effect",
+                None,
+                None,
+                false
+            )
+            .expect("nonservice"),
             ..evidence
         })
         .is_ok()
     );
     assert_eq!(
-        validate_door_reply_evidence(DoorReplyEvidence {
-            association: DoorReplyAssociation::UnclaimedWithdrawal,
-            ..evidence
-        }),
-        Err(DoorReplyEvidenceError::AssociationMismatch),
+        DoorReplyAssociation::from_checked_row("door-before-effect", None, None, false),
+        Err(DoorReplyEvidenceError::AssociationMismatch)
+    );
+    assert_eq!(
+        DoorReplyAssociation::from_checked_row(
+            "door-after-effect",
+            Some("claim"),
+            Some(&result),
+            false
+        ),
+        Err(DoorReplyEvidenceError::AssociationMismatch)
     );
 }

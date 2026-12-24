@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
-- Keep a workspace reply's final write and finished route observations when a later decision, mark or adjudication refreshes its request record.
+- After a workspace effect was recorded, `requests list`, `wait` and `status` showed its reply's `final_write` as `unknown` and omitted final-frame times, even after a delivered or failed reply. The next write to the same run could make that loss permanent; an older `unknown` cannot be distinguished from a genuine unknown observation. Other request kinds were unaffected. A running door retains the old behaviour until it is refreshed and restarted.
 
 ## [0.32.0] - 2026-12-24
 

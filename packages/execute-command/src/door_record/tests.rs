@@ -81,6 +81,19 @@ fn door_ending_update_preserves_effect_and_checks_observation() {
         record.value()["effect"]["ending"]["final_write"],
         "succeeded-locally"
     );
+    let observed = record.value().clone();
+    record
+        .update_ending(&json!({"final_write":"succeeded-locally"}))
+        .expect("same reply replay");
+    assert_eq!(record.value(), &observed);
+    assert_eq!(
+        record
+            .update_ending(&json!({"final_write":"failed"}))
+            .expect_err("changed reply")
+            .kind,
+        super::RecordErrorKind::RequestsStateRefusal,
+    );
+    assert_eq!(record.value(), &observed);
     assert!(
         record
             .update_ending(&json!({"final_write":"invented"}))
@@ -109,6 +122,32 @@ fn reply_observations_do_not_change_execution_identity() {
             assert!(!super::same_execution_effect(&original, &changed));
         }
     }
+}
+
+/// ´test:unit:execution-route-timing-remains-part-of-effect-identity´
+#[test]
+fn execution_route_timing_remains_part_of_effect_identity() {
+    let route = json!({"receipt_ms":0,"node_start_ms":10,"terminal_ms":20,
+        "final_frame_ms":null,"final_frame_attempts":null,"final_frame_successes":null});
+    let left = json!({"wall":null,"ending":{"final_write":"unknown","workspace_route":route}});
+    let mut reply = left.clone();
+    reply["ending"]["final_write"] = json!("succeeded-locally");
+    reply["ending"]["workspace_route"]["final_frame_ms"] = json!(30);
+    reply["ending"]["workspace_route"]["final_frame_attempts"] = json!(1);
+    reply["ending"]["workspace_route"]["final_frame_successes"] = json!(1);
+    assert!(super::same_execution_effect(&left, &reply));
+    let mut later_node = reply.clone();
+    later_node["ending"]["workspace_route"]["node_start_ms"] = json!(11);
+    assert!(!super::same_execution_effect(&left, &later_node));
+    let mut later_terminal = reply;
+    later_terminal["ending"]["workspace_route"]["terminal_ms"] = json!(21);
+    assert!(!super::same_execution_effect(&left, &later_terminal));
+    let mut absent = left.clone();
+    absent["ending"]
+        .as_object_mut()
+        .expect("ending")
+        .remove("workspace_route");
+    assert!(super::same_execution_effect(&left, &absent));
 }
 
 thread_local! {

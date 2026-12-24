@@ -170,6 +170,21 @@ fn workspace_reply_observation_survives_later_projection() {
     let absent = local.update_ending(&json!({"final_write":"succeeded-locally"}));
     assert!(absent.is_ok());
     assert_eq!(local.value()["effect"]["ending"]["workspace_route"], route);
+    let observed = local.value().clone();
+    local
+        .update_ending(&json!({"final_write":"succeeded-locally","workspace_route":route}))
+        .expect("same reply replay");
+    assert_eq!(local.value(), &observed);
+    let mut changed_route = route.clone();
+    changed_route["final_frame_ms"] = json!(31);
+    assert!(
+        local
+            .update_ending(
+                &json!({"final_write":"succeeded-locally","workspace_route":changed_route})
+            )
+            .is_err()
+    );
+    assert_eq!(local.value(), &observed);
     assert!(
         local
             .update_ending(&json!({"final_write":"failed"}))

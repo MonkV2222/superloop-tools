@@ -439,11 +439,24 @@ pub fn same_execution_effect(left: &Value, right: &Value) -> bool {
     let mut right = right.clone();
     left["ending"]["final_write"] = Value::Null;
     right["ending"]["final_write"] = Value::Null;
-    if let Some(ending) = left["ending"].as_object_mut() {
-        ending.remove("workspace_route");
-    }
-    if let Some(ending) = right["ending"].as_object_mut() {
-        ending.remove("workspace_route");
+    if left["ending"].get("workspace_route").is_some()
+        && right["ending"].get("workspace_route").is_some()
+    {
+        for key in [
+            "final_frame_ms",
+            "final_frame_attempts",
+            "final_frame_successes",
+        ] {
+            left["ending"]["workspace_route"][key] = Value::Null;
+            right["ending"]["workspace_route"][key] = Value::Null;
+        }
+    } else {
+        if let Some(ending) = left["ending"].as_object_mut() {
+            ending.remove("workspace_route");
+        }
+        if let Some(ending) = right["ending"].as_object_mut() {
+            ending.remove("workspace_route");
+        }
     }
     left == right
 }
@@ -985,7 +998,9 @@ impl DoorRecord {
             }
         }
         // The common commit may be newer than the compatibility custody projection.
-        // Only the door owner can supply this validated effect evidence.
+        // Only the door owner can supply this validated effect evidence. A checked
+        // reply records one observation, so two known writes cannot disagree;
+        // the lane wins only for older compatibility rows that do.
         if saved.value()["effect"]["state"] != "pending" {
             let same_effect = same_execution_effect(&value["effect"], &saved.value()["effect"]);
             let observed_ending = value["effect"]["ending"].clone();
@@ -1003,6 +1018,18 @@ impl DoorRecord {
     /// Refuses an ending that makes the full stored record invalid.
     pub fn update_ending(&mut self, ending: &Value) -> Result<(), RecordError> {
         let mut value = self.value().clone();
+        let current = &value["effect"]["ending"];
+        if current["final_write"] != "unknown"
+            && (current["final_write"] != ending["final_write"]
+                || ending
+                    .get("workspace_route")
+                    .is_some_and(|route| current.get("workspace_route") != Some(route)))
+        {
+            return Err(refusal(
+                RecordErrorKind::RequestsStateRefusal,
+                "reply observation differs",
+            ));
+        }
         overlay_reply_observation(&mut value["effect"]["ending"], ending, false);
         *self = Self::decode(value)?;
         Ok(())
