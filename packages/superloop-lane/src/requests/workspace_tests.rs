@@ -215,7 +215,12 @@ fn common_reply_observation_survives_local_omission() {
     common
         .update_ending(&json!({"final_write":"succeeded-locally","workspace_route":route}))
         .expect("common reply observation");
-    let local_unknown = DoorRecord::decode(saved.value().clone()).expect("local before reply");
+    let mut local_unknown = DoorRecord::decode(saved.value().clone()).expect("local before reply");
+    local_unknown
+        .update_ending(&json!({"final_write":"unknown","workspace_route":{
+            "receipt_ms":0,"node_start_ms":10,"terminal_ms":20,
+            "final_frame_ms":null,"final_frame_attempts":null,"final_frame_successes":null}}))
+        .expect("open local route");
     let projected = local_unknown
         .project(
             &common,

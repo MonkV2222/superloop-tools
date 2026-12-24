@@ -448,15 +448,21 @@ pub fn same_execution_effect(left: &Value, right: &Value) -> bool {
     left == right
 }
 
-/// Copy the reply observations that the source supplies. Projection preserves a
-/// known common write when the local write is unknown; an ending update always
-/// records its supplied write. An omitted route preserves the target route.
+/// Copy a reply observation as a pair; an update with an omitted route retains it.
 fn overlay_reply_observation(target: &mut Value, observed: &Value, known_only: bool) {
+    if known_only && observed["final_write"] == "unknown" && target["final_write"] != "unknown" {
+        return;
+    }
     if !known_only || observed["final_write"] != "unknown" {
         target["final_write"] = observed["final_write"].clone();
     }
     if let Some(route) = observed.get("workspace_route") {
         target["workspace_route"] = route.clone();
+    } else if known_only
+        && observed["final_write"] != "unknown"
+        && let Some(ending) = target.as_object_mut()
+    {
+        ending.remove("workspace_route");
     }
 }
 
