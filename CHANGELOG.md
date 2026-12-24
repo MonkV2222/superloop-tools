@@ -10,6 +10,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - After a workspace effect was recorded, `requests list`, `wait` and `status` showed its reply's `final_write` as `unknown` and omitted final-frame times, even after a delivered or failed reply. The next write to the same run could make that loss permanent; an older `unknown` cannot be distinguished from a genuine unknown observation. Other request kinds were unaffected. A running door retains the old behaviour until it is refreshed and restarted.
 
+### Changed
+
+- Persist each host lane's model selection across steps and append model evidence to run reports. Compatibility: an unchanged command resumes a legacy Claude or Agy run with the latest observed model, while a legacy Codex run adopts its supplied literal once. Fresh host Codex requires a model. Later steps accept omission or the recorded selection or original spelling, and an explicit `-m change:MODEL` replaces the selection. Readers encounter `model` followed by optional `model_requested`, `model_observed` and `model_changed_from` fields after the existing report fields. Boxed runs keep their protected selection.
+
 ## [0.32.0] - 2026-12-24
 
 ### Fixed

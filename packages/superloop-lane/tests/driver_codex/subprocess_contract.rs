@@ -95,6 +95,7 @@ fn host_model_selection_controls_child_arguments() {
     );
     assert!(result.status.success(), "{result:?}");
     let run_dir = harness.run_dir("first");
+    assert!(String::from_utf8_lossy(&result.stdout).ends_with(" model=original\n"));
     let path = run_dir.join("model-selection.json");
     assert_eq!(
         fs::read(&path).expect("selection"),
@@ -122,20 +123,34 @@ fn host_model_selection_controls_child_arguments() {
         let result = resume(name, request);
         assert!(result.status.success(), "{result:?}");
         assert!(String::from_utf8_lossy(&harness.read("argv")).contains("-m\nconcrete\n"));
+        assert!(
+            String::from_utf8_lossy(&result.stdout)
+                .ends_with(" model=concrete model_requested=original\n")
+        );
     }
     let result = resume("mismatch", Some("different"));
     assert_eq!(result.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&result.stdout).contains("refusal=model-resume-mismatch"));
     assert!(String::from_utf8_lossy(&result.stderr).contains("model-resume-mismatch:"));
+    assert!(
+        String::from_utf8_lossy(&result.stdout)
+            .ends_with(" refusal=model-resume-mismatch model=concrete model_requested=original\n")
+    );
     assert!(resume("mismatch", Some("concrete")).status.success());
     let result = resume("change", Some("change:new"));
     assert!(result.status.success(), "{result:?}");
+    assert!(
+        String::from_utf8_lossy(&result.stdout)
+            .ends_with(" model=new model_changed_from=concrete\n")
+    );
     let changed = fs::read(&path).expect("replacement");
     let value: serde_json::Value = serde_json::from_slice(&changed).expect("record JSON");
     assert_eq!(value["model"], "new");
     assert_eq!(value["changed_from"], "concrete");
     assert_eq!(value["changed_step"], "change");
-    assert!(resume("repeat", Some("change:new")).status.success());
+    let repeated = resume("repeat", Some("change:new"));
+    assert!(repeated.status.success());
+    assert!(String::from_utf8_lossy(&repeated.stdout).ends_with(" model=new\n"));
     assert_eq!(fs::read(&path).expect("unchanged record"), changed);
     fs::remove_file(&path).expect("simulate legacy run");
     assert_eq!(resume("legacy-omitted", None).status.code(), Some(2));
@@ -632,7 +647,7 @@ fn attempt_wall_reaches_the_driver_report_as_a_failure() {
         .expect("box directory")
         .join("20260828T120000Z-wall");
     let expected = format!(
-        "RUN-REPORT lane=wall exit=1 wall=0s budget=2s verdict=FAILED dir={} cause=attempt-wall attempt_elapsed_seconds=9 attempt_bound_seconds=8\n",
+        "RUN-REPORT lane=wall exit=1 wall=0s budget=2s verdict=FAILED dir={} cause=attempt-wall attempt_elapsed_seconds=9 attempt_bound_seconds=8 model=fixture-model\n",
         directory.display()
     );
     assert_eq!(without_settings(&result.stdout), expected.as_bytes());
@@ -670,7 +685,7 @@ fn host_child_neither_receives_nor_publishes_an_attempt_end() {
         b"attempt-wall wall_seconds=9 bound_seconds=8\n"
     );
     let expected = format!(
-        "RUN-REPORT lane=host exit=1 wall=0s budget=2s verdict=FAILED dir={} cause=client-ended-without-turn-result client_status=runtime-exit-1 client_cause=unknown-to-driver\n",
+        "RUN-REPORT lane=host exit=1 wall=0s budget=2s verdict=FAILED dir={} cause=client-ended-without-turn-result client_status=runtime-exit-1 client_cause=unknown-to-driver model=fixture-model\n",
         directory.display()
     );
     assert_eq!(without_settings(&result.stdout), expected.as_bytes());
@@ -729,10 +744,17 @@ fn without_settings(bytes: &[u8]) -> Vec<u8> {
         let digest = fields
             .split(" settings_sha256=")
             .nth(1)
-            .expect("settings digest");
+            .expect("settings digest")
+            .split_whitespace()
+            .next()
+            .expect("digest word");
         assert_eq!(digest.len(), 64);
         assert!(digest.bytes().all(|byte| byte.is_ascii_hexdigit()));
-        result.drain(start..end);
+        let settings_end = start
+            + fields.find(" settings_sha256=").expect("digest field")
+            + " settings_sha256=".len()
+            + digest.len();
+        result.drain(start..settings_end);
     }
     result
 }
@@ -1454,7 +1476,7 @@ fn the_awake_clock_not_the_boot_clock_drives_step_budget() {
     );
 
     assert_eq!(result.status.code(), Some(0));
-    let expected = b"RUN-REPORT lane=lane exit=0 wall=Ns budget=1s verdict=ok dir=$RUN_DIR\n";
+    let expected = b"RUN-REPORT lane=lane exit=0 wall=Ns budget=1s verdict=ok dir=$RUN_DIR model=fixture-model\n";
     assert_eq!(normalize(&harness, &run_dir, &result.stdout), expected);
 }
 
@@ -1744,7 +1766,7 @@ fn suspend_divergence_is_data_beside_the_earned_verdict() {
     assert_eq!(result.status.code(), Some(0));
     assert_eq!(result.stderr, Vec::<u8>::new());
     let expected =
-        b"RUN-REPORT lane=lane exit=0 wall=Ns budget=60s verdict=ok suspend_gap=900s dir=$RUN_DIR\n";
+        b"RUN-REPORT lane=lane exit=0 wall=Ns budget=60s verdict=ok suspend_gap=900s dir=$RUN_DIR model=fixture-model\n";
     assert_eq!(normalize(&harness, &run_dir, &result.stdout), expected);
     assert_eq!(
         normalize(
@@ -2317,11 +2339,13 @@ fn model_capacity_stops_at_the_fourth_attempt() {
         .split(" settings_sha256=")
         .nth(1)
         .expect("settings digest")
-        .trim();
+        .split_whitespace()
+        .next()
+        .expect("digest word");
     assert_eq!(
         report,
         format!(
-            "RUN-REPORT lane=lane exit=1 wall=420s budget=600s verdict=FAILED dir={} capacity_attempts=4 capacity_waits=60,120,240s cause=model-at-capacity backend_program={} settings={} settings_sha256={digest}\n",
+            "RUN-REPORT lane=lane exit=1 wall=420s budget=600s verdict=FAILED dir={} capacity_attempts=4 capacity_waits=60,120,240s cause=model-at-capacity backend_program={} settings={} settings_sha256={digest} model=fixture-model\n",
             run_dir.display(),
             evidence["program"].as_str().expect("program"),
             evidence["settings"]["path"].as_str().expect("path")
@@ -2536,7 +2560,7 @@ fn budget_expiry_leaves_codex_running_until_natural_completion() {
     let result = driver.wait_with_output().expect("natural completion");
     assert_eq!(result.status.code(), Some(0));
     let expected =
-        b"RUN-REPORT lane=lane exit=0 wall=Ns budget=10s verdict=OVER-BUDGET dir=$RUN_DIR\n";
+        b"RUN-REPORT lane=lane exit=0 wall=Ns budget=10s verdict=OVER-BUDGET dir=$RUN_DIR model=fixture-model\n";
     assert_eq!(normalize(&harness, &run_dir, &result.stdout), expected);
     assert_eq!(
         normalize(
@@ -2696,7 +2720,7 @@ fn codex_a_finished_turn_can_idle_past_budget_and_exit_naturally() {
 
     assert_eq!(result.status.code(), Some(0));
     let expected =
-        b"RUN-REPORT lane=lane exit=0 wall=Ns budget=1s verdict=OVER-BUDGET dir=$RUN_DIR\n";
+        b"RUN-REPORT lane=lane exit=0 wall=Ns budget=1s verdict=OVER-BUDGET dir=$RUN_DIR model=fixture-model\n";
     assert_eq!(normalize(&harness, &run_dir, &result.stdout), expected);
     assert_eq!(
         normalize(
@@ -2774,7 +2798,7 @@ fn codex_a_driver_asked_to_stop_takes_its_child_with_it() {
         .expect("codex-lane subprocess ends");
 
     assert_eq!(result.status.code(), Some(1));
-    let expected = b"RUN-REPORT lane=lane exit=1 wall=Ns budget=10s verdict=FAILED dir=$RUN_DIR cause=driver-signal-SIGTERM\n";
+    let expected = b"RUN-REPORT lane=lane exit=1 wall=Ns budget=10s verdict=FAILED dir=$RUN_DIR cause=driver-signal-SIGTERM model=fixture-model\n";
     assert_eq!(normalize(&harness, &run_dir, &result.stdout), expected);
     assert!(
         !Path::new("/proc").join(child.to_string()).exists(),
@@ -3232,7 +3256,7 @@ fn undeclared_child_status_is_mapped_to_shared_failure() {
     );
 
     assert_eq!(result.status.code(), Some(1));
-    let expected = b"RUN-REPORT lane=lane exit=1 wall=Ns budget=60s verdict=FAILED dir=$RUN_DIR cause=client-ended-without-turn-result client_status=runtime-exit-7 client_cause=unknown-to-driver\n";
+    let expected = b"RUN-REPORT lane=lane exit=1 wall=Ns budget=60s verdict=FAILED dir=$RUN_DIR cause=client-ended-without-turn-result client_status=runtime-exit-7 client_cause=unknown-to-driver model=fixture-model\n";
     assert_eq!(normalize(&harness, &run_dir, &result.stdout), expected);
 }
 
@@ -3250,7 +3274,7 @@ fn zero_exit_failed_turn_retains_failure_verdict() {
         &[OsStr::new("-t"), OsStr::new("60"), OsStr::new("prompt")],
     );
     assert_eq!(result.status.code(), Some(1));
-    let expected = b"RUN-REPORT lane=lane exit=1 wall=Ns budget=60s verdict=FAILED dir=$RUN_DIR\n";
+    let expected = b"RUN-REPORT lane=lane exit=1 wall=Ns budget=60s verdict=FAILED dir=$RUN_DIR model=fixture-model\n";
     assert_eq!(normalize(&harness, &run_dir, &result.stdout), expected);
 }
 
@@ -3416,7 +3440,7 @@ fn resume_recovers_dead_pid_lock_and_archives_crash() {
     assert_eq!(
         fs::read(run_dir.join("steps/gate/run-report.txt")).expect("read archived crash report"),
         format!(
-            "RUN-REPORT lane=gate exit=1 wall=0s budget=0s verdict=CRASHED-HOST-EXIT pid={dead_pid} dir={}\n",
+            "RUN-REPORT lane=gate exit=1 wall=0s budget=0s verdict=CRASHED-HOST-EXIT pid={dead_pid} dir={} model=unknown\n",
             run_dir.display()
         )
         .as_bytes()

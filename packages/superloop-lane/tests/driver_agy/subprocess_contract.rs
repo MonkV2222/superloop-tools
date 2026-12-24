@@ -748,7 +748,7 @@ fn agy_auth_preflight_timeout_is_bounded() {
     assert!(
         fs::read_to_string(fixture.fresh_run_dir("step").join("run-report.txt"))
             .expect("report")
-            .contains(" refusal=agy-auth-absent\n")
+            .contains(" refusal=agy-auth-absent model=unknown\n")
     );
 }
 
@@ -800,7 +800,7 @@ fn agy_input_ceiling_refuses_before_child() {
     assert!(
         fs::read_to_string(refused.fresh_run_dir("step").join("run-report.txt"))
             .expect("durable report")
-            .contains(" refusal=agy-input-too-large\n")
+            .contains(" refusal=agy-input-too-large model=unknown\n")
     );
     let pure_refused = Fixture::new();
     pure_refused.seed_pure_authority();
@@ -816,7 +816,7 @@ fn agy_input_ceiling_refuses_before_child() {
     assert!(
         fs::read_to_string(pure_refused.fresh_run_dir("step").join("run-report.txt"))
             .expect("report")
-            .contains(" refusal=agy-input-too-large\n")
+            .contains(" refusal=agy-input-too-large model=unknown\n")
     );
 }
 
@@ -971,7 +971,7 @@ fn agy_auth_preflight_refuses_before_child_step() {
     assert!(
         fs::read_to_string(fixture.fresh_run_dir("step").join("run-report.txt"))
             .expect("durable report")
-            .contains(" refusal=agy-auth-absent\n"),
+            .contains(" refusal=agy-auth-absent model=unknown\n"),
         "{output:?}"
     );
     assert!(!fixture.root.path().join("argv").exists());
@@ -1043,7 +1043,10 @@ fn agy_stream_policy_refusal_reaches_durable_report() {
             assert_eq!(output.status.code(), Some(1), "{output:?}");
             assert!(report.contains("exit=1"), "{report}");
             assert!(report.contains("verdict=FAILED"), "{report}");
-            assert!(report.contains(&format!(" refusal={code}\n")), "{report}");
+            assert!(
+                report.contains(&format!(" refusal={code} model=")),
+                "{report}"
+            );
             assert!(
                 String::from_utf8_lossy(&output.stdout)
                     .contains(&format!("runtime_failure: {code}")),
@@ -1091,7 +1094,7 @@ fn agy_workspace_mode_refuses_reported_drift() {
             "{init_case}: {report}"
         );
         assert!(
-            report.contains(" refusal=agy-unexpected-permission-mode\n"),
+            report.contains(" refusal=agy-unexpected-permission-mode model="),
             "{init_case}: {report}"
         );
         assert!(
@@ -1129,7 +1132,7 @@ fn agy_pure_version_and_action_refusals() {
     assert!(
         fs::read_to_string(old.fresh_run_dir("step").join("run-report.txt"))
             .expect("report")
-            .contains(" refusal=agy-pure-unmeasured-version\n")
+            .contains(" refusal=agy-pure-unmeasured-version model=unknown\n")
     );
     let current = Fixture::new();
     current.seed_pure_authority();
@@ -1160,7 +1163,10 @@ fn agy_pure_version_and_action_refusals() {
             .expect("report");
         if let Some(token) = expected {
             assert_eq!(output.status.code(), Some(1), "{output:?}");
-            assert!(report.contains(&format!(" refusal={token}\n")), "{report}");
+            assert!(
+                report.contains(&format!(" refusal={token} model=fixture-agy\n")),
+                "{report}"
+            );
         } else {
             assert_eq!(output.status.code(), Some(0), "{output:?}");
         }
@@ -1173,7 +1179,7 @@ fn agy_pure_version_and_action_refusals() {
     assert!(
         fs::read_to_string(dirty.fresh_run_dir("step").join("run-report.txt"))
             .expect("report")
-            .contains(" refusal=agy-pure-undenied-action\n")
+            .contains(" refusal=agy-pure-undenied-action model=fixture-agy\n")
     );
 }
 
@@ -1418,7 +1424,7 @@ fn agy_empty_denied_result_refuses() {
     assert!(report.contains("exit=1"), "{report}");
     assert!(report.contains("verdict=FAILED"), "{report}");
     assert!(
-        report.contains(" refusal=agy-denied-action-empty-result\n"),
+        report.contains(" refusal=agy-denied-action-empty-result model=fixture-agy\n"),
         "{report}"
     );
     assert!(report.contains(" denied_actions=1"), "{report}");
@@ -1450,7 +1456,7 @@ fn agy_empty_denied_result_refuses() {
     let report = fs::read_to_string(whitespace.fresh_run_dir("step").join("run-report.txt"))
         .expect("whitespace report");
     assert!(
-        report.contains(" refusal=agy-denied-action-empty-result\n"),
+        report.contains(" refusal=agy-denied-action-empty-result model=fixture-agy\n"),
         "{report}"
     );
     assert!(
@@ -1468,7 +1474,7 @@ fn agy_empty_denied_result_refuses() {
     let report =
         fs::read_to_string(pure.fresh_run_dir("step").join("run-report.txt")).expect("pure report");
     assert!(
-        report.contains(" refusal=agy-denied-action-empty-result\n"),
+        report.contains(" refusal=agy-denied-action-empty-result model=fixture-agy\n"),
         "{report}"
     );
 
@@ -1509,7 +1515,7 @@ fn agy_empty_denied_result_refuses() {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let report = fs::read_to_string(run_dir.join("run-report.txt")).expect("resume report");
     assert!(
-        report.contains(" refusal=agy-denied-action-empty-result\n"),
+        report.contains(" refusal=agy-denied-action-empty-result model=fixture-agy\n"),
         "{report}"
     );
 
@@ -1643,7 +1649,7 @@ fn agy_empty_denied_result_refuses() {
     let report = fs::read_to_string(danger.fresh_run_dir("step").join("run-report.txt"))
         .expect("danger report");
     assert!(
-        report.contains(" refusal=agy-denied-action-empty-result\n"),
+        report.contains(" refusal=agy-denied-action-empty-result model=fixture-agy\n"),
         "{report}"
     );
 }
@@ -1872,7 +1878,7 @@ fn pure_authority_refuses_missing_and_linked_sources_before_spawn() {
         let report = fs::read_to_string(fixture.fresh_run_dir("step").join("run-report.txt"))
             .expect("durable refusal");
         assert!(
-            report.contains(" refusal=agy-pure-custody-incomplete\n"),
+            report.contains(" refusal=agy-pure-custody-incomplete model=unknown\n"),
             "{report}"
         );
     }
@@ -1904,7 +1910,7 @@ fn pure_authority_refuses_missing_and_linked_sources_before_spawn() {
         assert!(
             fs::read_to_string(fixture.fresh_run_dir("step").join("run-report.txt"))
                 .expect("report")
-                .contains(" refusal=agy-pure-custody-incomplete\n")
+                .contains(" refusal=agy-pure-custody-incomplete model=unknown\n")
         );
     }
 }

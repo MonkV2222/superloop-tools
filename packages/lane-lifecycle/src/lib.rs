@@ -1864,7 +1864,16 @@ fn recover_dead_lock(
         })?;
         return Ok(Some(CrashRecovery::Reconstructed { path, pid }));
     }
-    let report = crashed_report_bytes(&prior_name, pid, run_text);
+    let mut report = crashed_report_bytes(&prior_name, pid, run_text);
+    let events = step_events(run_dir, Some(backend));
+    annotate_run_model(
+        &mut report,
+        backend,
+        run_text,
+        &prior_name,
+        None,
+        events.as_deref(),
+    );
     atomic_write(&report_path, &report)
         .and_then(|()| remove_optional(run_dir.join(RECONSTRUCTED_FILE)))
         .and_then(|()| fs::remove_file(&path))
@@ -1887,6 +1896,7 @@ fn settle_missing_step_policy(
 ) -> ResumeRefusal {
     let mut report = report_bytes(prior_name, 1, 0, 0, Verdict::Failed, 0, run_text);
     annotate_refusal(&mut report, "agy-step-policy-missing");
+    annotate_run_model(&mut report, backend, run_text, prior_name, None, None);
     let _ignored = OpenOptions::new()
         .create(true)
         .append(true)
@@ -2389,6 +2399,161 @@ fn model_record_notice(backend: &dyn Backend, run_dir: &Path, error: &io::Error)
     );
 }
 
+#[derive(Default)]
+struct ModelReport {
+    model: Option<String>,
+    requested: Option<String>,
+    observed: Option<String>,
+    changed_from: Option<String>,
+}
+
+impl ModelReport {
+    fn read(
+        backend: &dyn Backend,
+        run_dir: &Path,
+        name: &str,
+        request: Option<&str>,
+        events: Option<&[u8]>,
+    ) -> Self {
+        let evidence =
+            backend_settings_record(&run_dir.join("backend-settings.json")).unwrap_or_default();
+        let policy = &evidence["step_policy"];
+        let saved = |key: &str| {
+            if policy["name"].as_str() == Some(name) {
+                policy[key].as_str()
+            } else {
+                None
+            }
+        };
+        if backend.boxed_model_selection() {
+            return Self {
+                model: request.or_else(|| saved("model")).map(str::to_owned),
+                ..Self::default()
+            };
+        }
+        let record = ModelSelection::read(run_dir).ok().flatten();
+        let observed =
+            events.and_then(|events| observed_model(backend, events, None, false).ok().flatten());
+        let changed_from = record
+            .as_ref()
+            .filter(|record| record.changed_step.as_deref() == Some(name))
+            .map(|record| {
+                record
+                    .changed_from
+                    .clone()
+                    .unwrap_or_else(|| "unknown".into())
+            });
+        let requested = record.as_ref().map_or_else(
+            || {
+                request
+                    .or_else(|| saved("model_requested"))
+                    .map(str::to_owned)
+            },
+            |record| record.requested.clone(),
+        );
+        Self {
+            model: record.map(|record| record.model),
+            requested,
+            observed,
+            changed_from,
+        }
+    }
+
+    fn suffix(&self, base_len: usize) -> (String, bool) {
+        let fields = [
+            ("model", Some(self.model.as_deref().unwrap_or("unknown"))),
+            (
+                "model_requested",
+                self.requested
+                    .as_deref()
+                    .filter(|value| Some(*value) != self.model.as_deref()),
+            ),
+            (
+                "model_observed",
+                self.observed
+                    .as_deref()
+                    .filter(|value| Some(*value) != self.model.as_deref()),
+            ),
+            ("model_changed_from", self.changed_from.as_deref()),
+        ];
+        let minimum = fields
+            .iter()
+            .filter(|(_, value)| value.is_some())
+            .map(|(key, _)| key.len() + 2 + "unknown".len())
+            .sum::<usize>();
+        let mut available = MAX_RUN_REPORT_BYTES.saturating_sub(base_len + minimum);
+        let mut suffix = String::new();
+        let mut shortened = false;
+        for (key, value) in fields {
+            let Some(value) = value else { continue };
+            let encoded = execution_settings::token(value);
+            let encoded = if encoded.len() <= "unknown".len() + available {
+                available = available + "unknown".len() - encoded.len();
+                encoded
+            } else {
+                shortened = true;
+                "unknown".into()
+            };
+            let _ignored = write!(suffix, " {key}={encoded}");
+        }
+        (suffix, shortened)
+    }
+}
+
+fn append_model_suffix(report: &mut Vec<u8>, suffix: &str) {
+    if report.last() == Some(&b'\n') {
+        report.pop();
+    }
+    report.extend_from_slice(suffix.as_bytes());
+    report.push(b'\n');
+}
+
+fn report_model_notice(backend: &dyn Backend, run_dir: &Path) {
+    let _ignored = writeln!(
+        io::stderr().lock(),
+        "{}: model name exceeds report bound; see {}/model-selection.json, events.jsonl and backend-settings.json",
+        backend.name(),
+        run_dir.display()
+    );
+}
+
+fn annotate_run_model(
+    report: &mut Vec<u8>,
+    backend: &dyn Backend,
+    run_text: &str,
+    name: &str,
+    request: Option<&str>,
+    events: Option<&[u8]>,
+) {
+    if run_text == "unknown" {
+        return;
+    }
+    let run_dir = Path::new(run_text);
+    let model = ModelReport::read(backend, run_dir, name, request, events);
+    let (suffix, shortened) = model.suffix(report.len());
+    if shortened {
+        report_model_notice(backend, run_dir);
+    }
+    append_model_suffix(report, &suffix);
+}
+
+fn with_run_model(
+    mut result: LaneResult,
+    backend: &dyn Backend,
+    config: &Config,
+    run_text: &str,
+) -> LaneResult {
+    annotate_run_model(
+        &mut result.report,
+        backend,
+        run_text,
+        config.name(),
+        config.model().and_then(OsStr::to_str),
+        None,
+    );
+    result
+}
+
 fn model_refusal(
     backend: &dyn Backend,
     config: &Config,
@@ -2409,6 +2574,14 @@ fn model_refusal(
     if class != "settings-evidence" {
         annotate_refusal(&mut report, class);
     }
+    annotate_run_model(
+        &mut report,
+        backend,
+        run_text,
+        config.name(),
+        config.model().and_then(OsStr::to_str),
+        None,
+    );
     LaneResult {
         status,
         report,
@@ -2440,6 +2613,9 @@ fn record_step_policy(config: &Config, run_dir: &Path, host_model: bool) -> io::
             serde_json::json!(config.model().and_then(OsStr::to_str));
         evidence["step_policy"]["model_requested"] = serde_json::json!(requested);
         evidence["step_policy"]["model_changed_from"] = serde_json::json!(changed_from);
+    } else if config.model().is_some() {
+        evidence["step_policy"]["model"] =
+            serde_json::json!(config.model().and_then(OsStr::to_str));
     }
     atomic_write(&path, evidence.to_string().as_bytes())
 }
@@ -2764,6 +2940,10 @@ fn reconstruct_finish(
             .open(run_dir.join("stderr.txt"))?;
         writeln!(stderr, "{}: {notice}", backend.name())?;
     }
+    if status == 0 {
+        let model = ModelReport::read(backend, run_dir, prior_name, None, Some(events));
+        model_observation_notice(backend, run_dir, &model);
+    }
     let (wall, derivation) =
         result
             .duration_ms()
@@ -2790,6 +2970,14 @@ fn reconstruct_finish(
     {
         annotate_refusal(&mut report, &token);
     }
+    annotate_run_model(
+        &mut report,
+        backend,
+        run_text,
+        prior_name,
+        None,
+        Some(events),
+    );
     atomic_write(&run_dir.join("run-report.txt"), &report)?;
     fs::remove_file(run_dir.join(backend.lock_file()))?;
     sync_directory(run_dir)
@@ -2887,7 +3075,7 @@ fn execute_with_clock(
                 fallback_report(2, config.budget, config.name(), refused_dir(config), 0);
             refusal.stderr_diagnostic =
                 Some(diagnostic_line(backend.name(), "missing-setting", &detail));
-            return refusal;
+            return with_run_model(refusal, backend, config, refused_dir(config));
         }
     };
     // The pool state is read before anything is allocated, so a dispatch the
@@ -2900,7 +3088,7 @@ fn execute_with_clock(
     {
         let mut refusal = fallback_report(2, config.budget, config.name(), refused_dir(config), 0);
         refusal.stderr_diagnostic = Some(diagnostic);
-        return refusal;
+        return with_run_model(refusal, backend, config, refused_dir(config));
     }
     let Ok(mut run_dir) = resolve_run_dir(config) else {
         return fallback_result(
@@ -2954,13 +3142,18 @@ fn execute_with_clock(
     }
 
     let Ok(lock) = StepLock::acquire(backend, &run_dir) else {
-        let result = fallback_result(
-            1,
-            config.budget,
-            runtime_diagnostic(backend.name()),
-            config.name(),
+        let result = with_run_model(
+            fallback_result(
+                1,
+                config.budget,
+                runtime_diagnostic(backend.name()),
+                config.name(),
+                &run_text,
+                0,
+            ),
+            backend,
+            config,
             &run_text,
-            0,
         );
         if fresh {
             let _ignored = atomic_write(&run_dir.join("run-report.txt"), result.report());
@@ -2972,13 +3165,18 @@ fn execute_with_clock(
         && let Some(session) = config.session()
         && let Err(error) = check_resume_boundary(backend, &run_dir, session, config.name())
     {
-        return fallback_result(
-            2,
-            config.budget,
-            error.diagnostic(backend.name()),
-            config.name(),
+        return with_run_model(
+            fallback_result(
+                2,
+                config.budget,
+                error.diagnostic(backend.name()),
+                config.name(),
+                &run_text,
+                0,
+            ),
+            backend,
+            config,
             &run_text,
-            0,
         );
     }
     let mut effective = config.clone();
@@ -3007,7 +3205,7 @@ fn execute_with_clock(
     };
     if let Err(kind) = prepared {
         let status = kind.status();
-        let report = report_bytes(
+        let mut report = report_bytes(
             config.name(),
             status,
             0,
@@ -3015,6 +3213,14 @@ fn execute_with_clock(
             Verdict::Failed,
             0,
             &run_text,
+        );
+        annotate_run_model(
+            &mut report,
+            backend,
+            &run_text,
+            config.name(),
+            config.model().and_then(OsStr::to_str),
+            None,
         );
         if fresh || kind.live() {
             let _ignored = atomic_write(&run_dir.join("run-report.txt"), &report);
@@ -3037,13 +3243,18 @@ fn execute_with_clock(
     {
         backend.step_released(&run_dir);
         drop(lock);
-        return fallback_result(
-            1,
-            config.budget,
-            diagnostic_line(backend.name(), "settings-evidence", &error.to_string()),
-            config.name(),
+        return with_run_model(
+            fallback_result(
+                1,
+                config.budget,
+                diagnostic_line(backend.name(), "settings-evidence", &error.to_string()),
+                config.name(),
+                &run_text,
+                0,
+            ),
+            backend,
+            config,
             &run_text,
-            0,
         );
     }
     if effective.pure
@@ -3064,6 +3275,14 @@ fn execute_with_clock(
         {
             annotate_refusal(&mut report, &token);
         }
+        annotate_run_model(
+            &mut report,
+            backend,
+            &run_text,
+            config.name(),
+            config.model().and_then(OsStr::to_str),
+            None,
+        );
         let _ignored = atomic_write(&run_dir.join("run-report.txt"), &report);
         backend.step_released(&run_dir);
         drop(lock);
@@ -3080,7 +3299,7 @@ fn execute_with_clock(
     }
 
     let Ok(start) = clock.sample() else {
-        let report = report_bytes(
+        let mut report = report_bytes(
             effective.name(),
             1,
             0,
@@ -3088,6 +3307,14 @@ fn execute_with_clock(
             Verdict::Failed,
             0,
             &run_text,
+        );
+        annotate_run_model(
+            &mut report,
+            backend,
+            &run_text,
+            config.name(),
+            config.model().and_then(OsStr::to_str),
+            None,
         );
         let _ignored = atomic_write(&run_dir.join("run-report.txt"), &report);
         backend.step_released(&run_dir);
@@ -3300,6 +3527,13 @@ fn execute_with_clock(
     } else {
         None
     };
+    let model = ModelReport::read(
+        backend,
+        &run_dir,
+        config.name(),
+        config.model().and_then(OsStr::to_str),
+        step_region.as_deref(),
+    );
     let zero_exit_terminal_error = if matches!(&child_result, Ok(ChildResult::Natural(exit)) if exit.success())
         && let Some(result) = step_region
             .as_deref()
@@ -3373,6 +3607,9 @@ fn execute_with_clock(
             .append(true)
             .open(run_dir.join("stderr.txt"))
             .and_then(|mut file| writeln!(file, "{}: {notice}", backend.name()));
+    }
+    if policy_eligible && policy_refusal.is_none() {
+        model_observation_notice(backend, &run_dir, &model);
     }
     let refusal = policy_refusal
         .as_deref()
@@ -3579,12 +3816,15 @@ fn execute_with_clock(
     if let Some(evidence) = &execution_evidence {
         execution_settings::annotate(&mut report, evidence);
     }
-    if let Some(evidence) = &session_load {
-        annotate_session_load(&mut report, evidence, session_load_written);
-    }
-    if let Some(refusal) = &refusal {
-        annotate_refusal(&mut report, refusal);
-    }
+    annotate_model_and_session(
+        &mut report,
+        &model,
+        session_load.as_ref(),
+        session_load_written,
+        refusal.as_deref(),
+        backend,
+        &run_dir,
+    );
     let publication = atomic_write(&run_dir.join("run-report.txt"), &report);
     if publication.is_ok() {
         let _ignored = lock.record_finished(&run_dir);
@@ -3615,12 +3855,15 @@ fn execute_with_clock(
         if let Some(evidence) = &execution_evidence {
             execution_settings::annotate(&mut failed_report, evidence);
         }
-        if let Some(evidence) = &session_load {
-            annotate_session_load(&mut failed_report, evidence, session_load_written);
-        }
-        if let Some(refusal) = &refusal {
-            annotate_refusal(&mut failed_report, refusal);
-        }
+        annotate_model_and_session(
+            &mut failed_report,
+            &model,
+            session_load.as_ref(),
+            session_load_written,
+            refusal.as_deref(),
+            backend,
+            &run_dir,
+        );
         return LaneResult {
             status: 1,
             report: failed_report,
@@ -3671,13 +3914,92 @@ fn annotate_suspend_resumes(report: &mut Vec<u8>, count: u8) {
 
 /// Append bounded start-record names without breaking the 4096-byte report reader.
 pub fn annotate_session_load(report: &mut Vec<u8>, evidence: &serde_json::Value, written: bool) {
-    let state = if written {
+    annotate_session_load_reserved(report, evidence, written, 0);
+}
+
+fn session_load_state(evidence: &serde_json::Value, written: bool) -> &str {
+    if written {
         evidence["state"].as_str().unwrap_or("unmeasured")
     } else {
         "unwritten"
-    };
+    }
+}
+
+fn session_load_suffix(state: &str, selected: &[Vec<String>; 2], totals: [usize; 2]) -> String {
+    let mut suffix = format!(" session_load={state}");
+    for (index, label) in ["loaded_plugins", "loaded_mcp_servers"].iter().enumerate() {
+        if !selected[index].is_empty() {
+            let _ignored = write!(suffix, " {label}={}", selected[index].join(","));
+        }
+        let omitted = totals[index] - selected[index].len();
+        if omitted > 0 {
+            let _ignored = write!(suffix, " {label}_omitted={omitted}");
+        }
+    }
+    suffix
+}
+
+fn annotate_model_and_session(
+    report: &mut Vec<u8>,
+    model: &ModelReport,
+    session: Option<&serde_json::Value>,
+    written: bool,
+    refusal: Option<&str>,
+    backend: &dyn Backend,
+    run_dir: &Path,
+) {
+    let refusal_len = refusal.map_or(0, |token| " refusal=".len() + token.len());
+    let session_min = session.map_or(0, |evidence| {
+        let totals =
+            ["plugins", "mcp_servers"].map(|field| evidence[field].as_array().map_or(0, Vec::len));
+        session_load_suffix(
+            session_load_state(evidence, written),
+            &[Vec::new(), Vec::new()],
+            totals,
+        )
+        .len()
+    });
+    let (suffix, shortened) = model.suffix(report.len() + refusal_len + session_min);
+    if let Some(evidence) = session {
+        annotate_session_load_reserved(report, evidence, written, refusal_len + suffix.len());
+    }
+    if let Some(token) = refusal {
+        annotate_refusal(report, token);
+    }
+    if shortened {
+        report_model_notice(backend, run_dir);
+    }
+    append_model_suffix(report, &suffix);
+}
+
+fn model_observation_notice(backend: &dyn Backend, run_dir: &Path, model: &ModelReport) {
+    if let (Some(selected), Some(observed)) = (&model.model, &model.observed)
+        && selected != observed
+    {
+        let _ignored = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(run_dir.join("stderr.txt"))
+            .and_then(|mut file| {
+                writeln!(
+                    file,
+                    "{}: observed model {} differs from selected model {}",
+                    backend.name(),
+                    execution_settings::token(observed),
+                    execution_settings::token(selected)
+                )
+            });
+    }
+}
+
+fn annotate_session_load_reserved(
+    report: &mut Vec<u8>,
+    evidence: &serde_json::Value,
+    written: bool,
+    reserve: usize,
+) {
+    let state = session_load_state(evidence, written);
     let fields = ["plugins", "mcp_servers"];
-    let labels = ["loaded_plugins", "loaded_mcp_servers"];
     let mut selected = [Vec::<String>::new(), Vec::<String>::new()];
     let mut totals = [0_usize; 2];
     for (index, field) in fields.iter().enumerate() {
@@ -3697,18 +4019,9 @@ pub fn annotate_session_load(report: &mut Vec<u8>, evidence: &serde_json::Value,
     }
     let base_len = report.len() - usize::from(report.last() == Some(&b'\n'));
     loop {
-        let mut suffix = format!(" session_load={state}");
-        for (index, label) in labels.iter().enumerate() {
-            if !selected[index].is_empty() {
-                let _ignored = write!(suffix, " {label}={}", selected[index].join(","));
-            }
-            let omitted = totals[index] - selected[index].len();
-            if omitted > 0 {
-                let _ignored = write!(suffix, " {label}_omitted={omitted}");
-            }
-        }
+        let suffix = session_load_suffix(state, &selected, totals);
         if suffix.len() <= MAX_SESSION_STATUS_BYTES
-            && base_len + suffix.len() < MAX_RUN_REPORT_BYTES
+            && base_len + suffix.len() + reserve < MAX_RUN_REPORT_BYTES
         {
             report.truncate(base_len);
             report.extend_from_slice(suffix.as_bytes());
@@ -7182,6 +7495,62 @@ mod tests {
         );
     }
 
+    /// # Panics
+    /// Panics if report names are lost, misencoded or exceed the reader's bound.
+    /// ´claim:lifecycle:model-report-fields-are-bounded-and-ordered´
+    /// ´test:unit:model-report-fields-are-bounded-and-ordered´
+    #[test]
+    fn model_report_fields_are_bounded_and_ordered() {
+        let model = super::ModelReport {
+            model: Some("model [large]".into()),
+            requested: Some("alias".into()),
+            observed: Some("other model".into()),
+            changed_from: Some("old%model".into()),
+        };
+        let (suffix, shortened) = model.suffix(100);
+        assert_eq!(
+            suffix,
+            " model=model%20%5Blarge%5D model_requested=alias model_observed=other%20model model_changed_from=old%25model"
+        );
+        assert!(!shortened);
+        let long = super::ModelReport {
+            model: Some("x".repeat(9000)),
+            requested: Some("alias".into()),
+            observed: Some("other".into()),
+            changed_from: None,
+        };
+        let (suffix, shortened) = long.suffix(4000);
+        assert!(shortened);
+        assert_eq!(
+            suffix,
+            " model=unknown model_requested=alias model_observed=other"
+        );
+        assert!(4000 + suffix.len() <= super::MAX_RUN_REPORT_BYTES);
+        let matching = super::ModelReport {
+            model: Some("same".into()),
+            requested: Some("same".into()),
+            observed: Some("same".into()),
+            changed_from: None,
+        };
+        assert_eq!(matching.suffix(0).0, " model=same");
+        assert_eq!(super::ModelReport::default().suffix(0).0, " model=unknown");
+        let evidence = serde_json::json!({"state":"measured", "plugins":["p".repeat(60), "q".repeat(60)], "mcp_servers":["s".repeat(60)]});
+        let mut report = vec![b'x'; 3700];
+        report.push(b'\n');
+        let long = super::ModelReport {
+            model: Some("m".repeat(300)),
+            ..super::ModelReport::default()
+        };
+        let (suffix, shortened) = long.suffix(report.len() + 80);
+        assert!(!shortened);
+        super::annotate_session_load_reserved(&mut report, &evidence, true, suffix.len());
+        super::append_model_suffix(&mut report, &suffix);
+        assert!(report.len() <= super::MAX_RUN_REPORT_BYTES);
+        let text = std::str::from_utf8(&report).expect("report text");
+        assert!(text.contains("loaded_plugins_omitted="));
+        assert!(text.ends_with(&format!("{suffix}\n")));
+    }
+
     impl Drop for FreshRunFixture {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).expect("remove fresh run fixture");
@@ -7496,7 +7865,7 @@ mod tests {
         assert_eq!(
             report,
             format!(
-                "RUN-REPORT lane=dispatch exit=2 wall=0s budget=60s verdict=FAILED dir={} cause=pool-reading\n",
+                "RUN-REPORT lane=dispatch exit=2 wall=0s budget=60s verdict=FAILED dir={} cause=pool-reading model=unknown\n",
                 run_dir.display()
             )
         );
@@ -7609,7 +7978,7 @@ mod tests {
                 assert_eq!(
                     report,
                     format!(
-                        "RUN-REPORT lane=dispatch exit=1 wall=0s budget=60s verdict=FAILED dir={} refusal=test-input-too-large\n",
+                        "RUN-REPORT lane=dispatch exit=1 wall=0s budget=60s verdict=FAILED dir={} refusal=test-input-too-large model=unknown\n",
                         run_dir.display()
                     )
                 );
