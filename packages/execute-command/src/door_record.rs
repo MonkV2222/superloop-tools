@@ -26,6 +26,8 @@ pub enum RecordErrorKind {
     DoorAgentInputLimit,
     RequestsReviewIdRefusal,
     RequestsRewriteRequired,
+    RequestsSourceConflict,
+    RequestsAnswer,
 }
 
 impl RecordErrorKind {
@@ -44,6 +46,8 @@ impl RecordErrorKind {
             "door-agent-input-limit" => Self::DoorAgentInputLimit,
             "requests-review-id-refusal" => Self::RequestsReviewIdRefusal,
             "requests-rewrite-required" => Self::RequestsRewriteRequired,
+            "requests-source-conflict" => Self::RequestsSourceConflict,
+            "requests-answer" => Self::RequestsAnswer,
             _ => return None,
         })
     }
@@ -64,6 +68,8 @@ impl RecordErrorKind {
             Self::DoorAgentInputLimit => "door-agent-input-limit",
             Self::RequestsReviewIdRefusal => "requests-review-id-refusal",
             Self::RequestsRewriteRequired => "requests-rewrite-required",
+            Self::RequestsSourceConflict => "requests-source-conflict",
+            Self::RequestsAnswer => "requests-answer",
         }
     }
 }
@@ -475,6 +481,36 @@ impl ModeSetting {
 /// A checked legacy schema-six or workspace schema-seven door request.
 #[derive(Clone, Debug)]
 pub struct DoorRecord(Value);
+
+/// Checked common decision facts supplied by the lane's common-row adapter.
+pub struct DoorDecision<'a> {
+    pub outcome: &'a Value,
+    pub reason: &'a str,
+    pub adjudicated: bool,
+}
+
+/// Checked common state and review facts for one door projection.
+pub struct DoorProjection<'a> {
+    pub common_id: &'a str,
+    pub marked: bool,
+    pub review_id: Option<&'a str>,
+    pub review_at: Option<&'a str>,
+    pub decision: Option<DoorDecision<'a>>,
+    pub at: &'a str,
+}
+
+/// Compare execution effects while ignoring only the final-write observation.
+/// This retains the lane's current retry rule, including its workspace-route comparison.
+/// A reply retry will also need to ignore the route observation; this move keeps
+/// the existing comparison until that owner route is introduced.
+#[must_use]
+pub fn same_execution_effect(left: &Value, right: &Value) -> bool {
+    let mut left = left.clone();
+    let mut right = right.clone();
+    left["ending"]["final_write"] = Value::Null;
+    right["ending"]["final_write"] = Value::Null;
+    left == right
+}
 
 /// Maximum raw frame prefix retained by a workspace preflight refusal.
 pub const MAX_WORKSPACE_PREFLIGHT_BYTES: usize = 65_536;
@@ -928,6 +964,99 @@ fn valid_ending(value: &Value) -> bool {
 }
 
 impl DoorRecord {
+    /// Check immutable source fields before projecting common state.
+    ///
+    /// # Errors
+    /// Refuses a changed source identity.
+    pub fn check_source(&self, saved: &Self) -> Result<(), RecordError> {
+        for field in [
+            "id",
+            "loop",
+            "run",
+            "worker_uid",
+            "class",
+            "operation",
+            "shape_key",
+            "filed_at",
+        ] {
+            if self.value()[field] != saved.value()[field] {
+                return Err(refusal("requests-source-conflict", self.id()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Project a checked common decision and retained execution effect onto this record.
+    ///
+    /// # Errors
+    /// Refuses changed source identity, oversized decision reasons or an invalid result.
+    pub fn project(
+        &self,
+        saved: &Self,
+        projection: DoorProjection<'_>,
+    ) -> Result<Self, RecordError> {
+        self.check_source(saved)?;
+        if !self.value()["label"].is_null() && projection.decision.is_none() {
+            return Err(refusal("requests-source-conflict", self.id()));
+        }
+        let mut value = self.value().clone();
+        let review = projection
+            .review_id
+            .zip(projection.review_at)
+            .map_or(Value::Null, |(id, at)| json!({"id":id,"at":at}));
+        if projection.marked {
+            value["state"] = json!("marked");
+            value["mark_reason"] = json!("common request review");
+            value["review"] = review;
+        } else if let Some(decision) = projection.decision {
+            if decision.reason.len() > 1024 {
+                return Err(refusal("requests-answer", projection.common_id));
+            }
+            let label_at = saved.value()["label"]["at"]
+                .as_str()
+                .unwrap_or(projection.at);
+            let review_id = if decision.adjudicated {
+                projection.review_id
+            } else {
+                None
+            };
+            value["label"] = json!({"treatment":decision.outcome,"reason":decision.reason,"adjudicator":"requests-helper","at":label_at,"request_id":self.id(),"shape_key":value["shape_key"],"would_do":value["would_do"],"review_id":review_id});
+            value["state"] = json!("adjudicated");
+            value["decision_tier"] = json!("superloop");
+            if decision.adjudicated {
+                value["review"] = review;
+            }
+        }
+        if saved.value()["effect"]["state"] != "pending" {
+            let final_write = value["effect"]["ending"]["final_write"].clone();
+            let same_effect = same_execution_effect(&value["effect"], &saved.value()["effect"]);
+            value["effect"] = saved.value()["effect"].clone();
+            if same_effect
+                && matches!(
+                    final_write.as_str(),
+                    Some("not-attempted" | "failed" | "succeeded-locally")
+                )
+            {
+                value["effect"]["ending"]["final_write"] = final_write;
+            }
+        }
+        Self::decode(value)
+    }
+
+    /// Overlay observed ending fields without changing the execution outcome.
+    ///
+    /// # Errors
+    /// Refuses an ending that makes the full stored record invalid.
+    pub fn update_ending(&mut self, ending: &Value) -> Result<(), RecordError> {
+        let mut value = self.value().clone();
+        value["effect"]["ending"]["final_write"] = ending["final_write"].clone();
+        if ending.get("workspace_route").is_some() {
+            value["effect"]["ending"]["workspace_route"] = ending["workspace_route"].clone();
+        }
+        *self = Self::decode(value)?;
+        Ok(())
+    }
+
     /// Decode the one record shape used by the door and request tools.
     ///
     /// # Errors

@@ -2,7 +2,79 @@ use std::cell::Cell;
 
 use serde_json::{Value, json};
 
-use super::{DoorRecord, Mode, ModeSetting};
+use super::{DoorDecision, DoorProjection, DoorRecord, Mode, ModeSetting};
+
+/// ´test:unit:door-record-effect-transition-checks-full-record´
+#[test]
+fn door_record_effect_transition_checks_full_record() {
+    let mut record = waiting("R", "1a", 3000, Mode::Audit);
+    let mut effect = record.value()["effect"].clone();
+    effect["state"] = json!("completed");
+    effect["ref_check"] = json!("not-applicable");
+    record.record_effect(effect).expect("first effect");
+    assert_eq!(record.value()["effect"]["state"], "completed");
+    assert_eq!(
+        record
+            .record_effect(record.value()["effect"].clone())
+            .unwrap_err()
+            .kind,
+        "requests-state-refusal"
+    );
+}
+
+/// ´test:unit:door-decision-projection-retains-prior-label-time´
+#[test]
+fn door_decision_projection_retains_prior_label_time() {
+    let original = waiting("R", "1a", 3000, Mode::Audit);
+    let mut saved = original.value().clone();
+    saved["label"] = json!({"treatment":"allow","reason":"old","adjudicator":"requests-helper","at":"41","request_id":"R:1a","shape_key":saved["shape_key"],"would_do":saved["would_do"],"review_id":null});
+    saved["state"] = json!("adjudicated");
+    saved["decision_tier"] = json!("superloop");
+    let saved = DoorRecord::decode(saved).expect("prior label");
+    let projected = original
+        .project(
+            &saved,
+            DoorProjection {
+                common_id: "common:R:1a",
+                marked: false,
+                review_id: None,
+                review_at: None,
+                decision: Some(DoorDecision {
+                    outcome: &json!("refuse"),
+                    reason: "new",
+                    adjudicated: false,
+                }),
+                at: "42",
+            },
+        )
+        .expect("decision projection");
+    assert_eq!(projected.value()["label"]["at"], "41");
+    assert_eq!(projected.value()["label"]["treatment"], "refuse");
+}
+
+/// ´test:unit:door-ending-update-preserves-effect-and-checks-observation´
+#[test]
+fn door_ending_update_preserves_effect_and_checks_observation() {
+    let mut record = waiting("R", "1a", 3000, Mode::Audit);
+    let mut effect = record.value()["effect"].clone();
+    effect["state"] = json!("completed");
+    effect["ref_check"] = json!("not-applicable");
+    record.record_effect(effect).expect("effect");
+    let before = record.value()["effect"]["state"].clone();
+    record
+        .update_ending(&json!({"final_write":"succeeded-locally"}))
+        .expect("local write");
+    assert_eq!(record.value()["effect"]["state"], before);
+    assert_eq!(
+        record.value()["effect"]["ending"]["final_write"],
+        "succeeded-locally"
+    );
+    assert!(
+        record
+            .update_ending(&json!({"final_write":"invented"}))
+            .is_err()
+    );
+}
 
 thread_local! {
     static HASHED_BYTES: Cell<usize> = const { Cell::new(0) };

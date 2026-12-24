@@ -2730,12 +2730,7 @@ impl Store {
             }
         }
         let (record, _) = view.change_one_locked(id, false, |row| {
-            let mut value = row.value().clone();
-            value["effect"]["ending"]["final_write"] = ending["final_write"].clone();
-            if ending.get("workspace_route").is_some() {
-                value["effect"]["ending"]["workspace_route"] = ending["workspace_route"].clone();
-            }
-            *row = DoorRecord::decode(value)?;
+            row.update_ending(ending)?;
             Ok(())
         })?;
         request_end(&record);

@@ -7,8 +7,9 @@ use execute_command::record::{CompletionDisposition, completion_disposition};
 use request_core::{Collection, Decision, Kind, Request, State};
 use serde_json::{Value, json};
 
-use super::{LaneError, DoorRecord, Store, problem, read_leaf, replace_leaf};
+use super::{DoorRecord, LaneError, Store, problem, read_leaf, replace_leaf};
 use client::Client;
+use execute_command::door_record::{DoorDecision, DoorProjection, same_execution_effect};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -106,29 +107,7 @@ pub(super) fn source(row: &Request) -> Result<DoorRecord, LaneError> {
 }
 
 fn check_source(record: &DoorRecord, saved: &DoorRecord) -> Result<(), LaneError> {
-    for field in [
-        "id",
-        "loop",
-        "run",
-        "worker_uid",
-        "class",
-        "operation",
-        "shape_key",
-        "filed_at",
-    ] {
-        if record.value()[field] != saved.value()[field] {
-            return Err(problem("requests-source-conflict", record.id()));
-        }
-    }
-    Ok(())
-}
-
-fn same_execution_effect(left: &Value, right: &Value) -> bool {
-    let mut left = left.clone();
-    let mut right = right.clone();
-    left["ending"]["final_write"] = Value::Null;
-    right["ending"]["final_write"] = Value::Null;
-    left == right
+    Ok(record.check_source(saved)?)
 }
 
 pub(super) fn project(
@@ -136,55 +115,22 @@ pub(super) fn project(
     row: &Request,
     at: &str,
 ) -> Result<DoorRecord, LaneError> {
-    check_source(record, &source(row)?)?;
-    if !record.value()["label"].is_null() && row.decision.is_none() {
-        return Err(problem("requests-source-conflict", record.id()));
-    }
-    let mut value = record.value().clone();
-    if matches!(row.state, State::Marked) {
-        value["state"] = json!("marked");
-        value["mark_reason"] = json!("common request review");
-        value["review"] = row.review.as_ref().map_or(
-            Value::Null,
-            |review| json!({"id":review.review_id,"at":review.at}),
-        );
-    } else if let Some(decision) = &row.decision {
-        if decision.reason.len() > 1024 {
-            return Err(problem("requests-answer", &row.id));
-        }
-        let prior = &row.body["record"]["label"];
-        let label_at = prior["at"].as_str().unwrap_or(at);
-        let review_id = if row.decision_state == Some(State::Adjudicated) {
-            row.review.as_ref().map(|review| review.review_id.as_str())
-        } else {
-            None
-        };
-        value["label"] = json!({"treatment":decision.answer["outcome"],"reason":decision.reason,"adjudicator":"requests-helper","at":label_at,"request_id":record.id(),"shape_key":value["shape_key"],"would_do":value["would_do"],"review_id":review_id});
-        value["state"] = json!("adjudicated");
-        value["decision_tier"] = json!("superloop");
-        if row.decision_state == Some(State::Adjudicated) {
-            value["review"] = row.review.as_ref().map_or(
-                Value::Null,
-                |review| json!({"id":review.review_id,"at":review.at}),
-            );
-        }
-    }
-    // The common commit may be newer than the compatibility custody projection.
-    // Only the door owner can supply this validated effect evidence.
-    if row.body["record"]["effect"]["state"] != "pending" {
-        let final_write = value["effect"]["ending"]["final_write"].clone();
-        let same_effect = same_execution_effect(&value["effect"], &row.body["record"]["effect"]);
-        value["effect"] = row.body["record"]["effect"].clone();
-        if same_effect
-            && matches!(
-                final_write.as_str(),
-                Some("not-attempted" | "failed" | "succeeded-locally")
-            )
-        {
-            value["effect"]["ending"]["final_write"] = final_write;
-        }
-    }
-    Ok(DoorRecord::decode(value)?)
+    let saved = source(row)?;
+    Ok(record.project(
+        &saved,
+        DoorProjection {
+            common_id: &row.id,
+            marked: row.state == State::Marked,
+            review_id: row.review.as_ref().map(|review| review.review_id.as_str()),
+            review_at: row.review.as_ref().map(|review| review.at.as_str()),
+            decision: row.decision.as_ref().map(|decision| DoorDecision {
+                outcome: &decision.answer["outcome"],
+                reason: &decision.reason,
+                adjudicated: row.decision_state == Some(State::Adjudicated),
+            }),
+            at,
+        },
+    )?)
 }
 
 fn imported(record: &DoorRecord, loop_name: &str) -> Result<Request, LaneError> {
@@ -1209,12 +1155,7 @@ impl Store {
         }
     }
 
-    fn channel_maintenance(
-        &self,
-        changed: &[DoorRecord],
-        mut index: Value,
-        before: &Collection,
-    ) {
+    fn channel_maintenance(&self, changed: &[DoorRecord], mut index: Value, before: &Collection) {
         use std::io::Write as _;
         for record in changed {
             let prior = before
