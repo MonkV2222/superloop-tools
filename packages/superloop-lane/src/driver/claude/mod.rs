@@ -397,6 +397,25 @@ impl Backend for ClaudeBackend {
         }
     }
 
+    fn records_client_model(&self) -> bool {
+        true
+    }
+
+    fn boxed_model_selection(&self) -> bool {
+        std::env::var("LANE_BOXED_RUNTIME").as_deref() == Ok("1")
+    }
+
+    fn client_model_init(&self, line: &[u8]) -> Option<(String, Option<String>)> {
+        let event: Value = serde_json::from_slice(line).ok()?;
+        if event["type"] != "system" || event["subtype"] != "init" {
+            return None;
+        }
+        Some((
+            event["session_id"].as_str()?.to_owned(),
+            event["model"].as_str().map(str::to_owned),
+        ))
+    }
+
     fn thread_id(&self, events: &[u8]) -> Option<String> {
         events.split(|byte| *byte == b'\n').find_map(|line| {
             (top_level_string_value(line, "type").as_deref() == Some("system")

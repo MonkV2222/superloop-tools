@@ -321,7 +321,7 @@ impl Harness {
         fs::create_dir_all(&run_dir).expect("create resume run directory");
         fs::write(
             run_dir.join("events.jsonl"),
-            format!("{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"{session}\"}}\n"),
+            format!("{{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"fixture-claude\",\"session_id\":\"{session}\"}}\n"),
         )
         .expect("seed prior events");
         fs::write(run_dir.join("last-message.txt"), b"first").expect("seed prior message");

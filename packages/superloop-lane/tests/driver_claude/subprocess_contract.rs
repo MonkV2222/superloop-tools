@@ -287,7 +287,193 @@ const POOL_FILE: &str = "lane-pool.json";
 /// The reset epoch the committed stub emits unless a case chooses its own.
 const STUB_RESET_EPOCH: u64 = 1_789_820_400;
 
-const INIT_EVENT: &str = r#"{"type":"system","subtype":"init","session_id":"session-1"}"#;
+const INIT_EVENT: &str =
+    r#"{"type":"system","subtype":"init","model":"fixture-claude","session_id":"session-1"}"#;
+
+/// # Panics
+/// Panics if a client substitution replaces a saved or adopted model.
+/// ´test:integration:claude-model-continuity-and-legacy-adoption´
+#[test]
+fn claude_model_continuity_and_legacy_adoption() {
+    let fresh = Harness::new("model-fresh");
+    let result = fresh.run(&[
+        OsStr::new("-t60"),
+        OsStr::new("-nfirst"),
+        OsStr::new("-mopus"),
+        OsStr::new("hello"),
+    ]);
+    assert!(result.status.success(), "{result:?}");
+    let record: serde_json::Value = serde_json::from_slice(
+        &fs::read(fresh.run_dir("first").join("model-selection.json")).expect("fresh record"),
+    )
+    .expect("JSON record");
+    assert_eq!(record["model"], "claude-haiku-4-5-20251001");
+    assert_eq!(record["requested"], "opus");
+    let concrete = "old-model [large context]".repeat(5);
+    for request in ["opus", concrete.as_str()] {
+        let legacy = Harness::new("model-legacy");
+        let run = legacy.seed_resume("run", "session-1");
+        fs::write(run.join("events.jsonl"), format!("{INIT_EVENT}\n{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"session-1\",\"model\":\"{concrete}\"}}\n{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"session-1\",\"model\":\"incomplete\"}}")).expect("legacy events");
+        let mut command = legacy.command();
+        command.env("ORACLE_MODE", "resume");
+        let result = output(
+            &mut command,
+            &[
+                OsStr::new("-t60"),
+                OsStr::new("-rsession-1"),
+                OsStr::new("-d"),
+                argument(&run),
+                OsStr::new("-nwork"),
+                OsStr::new("-m"),
+                OsStr::new(request),
+                OsStr::new("hello"),
+            ],
+        );
+        assert!(result.status.success(), "{result:?}");
+        assert!(argv(&legacy).contains(&format!("--model\n{concrete}\n")));
+        let record: serde_json::Value = serde_json::from_slice(
+            &fs::read(run.join("model-selection.json")).expect("adopted record"),
+        )
+        .expect("JSON record");
+        assert_eq!(record["model"], concrete);
+        assert_eq!(record["requested"], request);
+    }
+}
+
+/// # Panics
+/// Panics if a crashed fresh step invents a model or loses its first init.
+/// ´test:integration:claude-model-recovery-retains-first-init´
+#[test]
+fn claude_model_recovery_retains_first_init() {
+    for (name, events, expected) in [
+        ("before-init", String::new(), false),
+        ("after-init", format!("{INIT_EVENT}\n"), true),
+        ("after-result", finished_events(), true),
+    ] {
+        let harness = Harness::new(name);
+        let run = harness.seed_interrupted_step("run", "session-1", &events);
+        fs::write(run.join(".claude-lane.lock"), b"4294967295\n").expect("dead lock");
+        fs::write(
+            run.join("backend-settings.json"),
+            br#"{"step_policy":{"name":"gate","model_requested":"opus"}}"#,
+        )
+        .expect("prior request");
+        let mut command = harness.command();
+        command.env("ORACLE_MODE", "resume");
+        let result = output(
+            &mut command,
+            &[
+                OsStr::new("-t60"),
+                OsStr::new("-rsession-1"),
+                OsStr::new("-d"),
+                argument(&run),
+                OsStr::new("-nwork"),
+                OsStr::new("-mopus"),
+                OsStr::new("hello"),
+            ],
+        );
+        let path = run.join("model-selection.json");
+        assert_eq!(path.exists(), expected, "{result:?}");
+        if expected {
+            assert!(result.status.success(), "{result:?}");
+            let record: serde_json::Value =
+                serde_json::from_slice(&fs::read(path).expect("recovered selection"))
+                    .expect("JSON record");
+            assert_eq!(record["model"], "fixture-claude");
+            assert_eq!(record["requested"], "opus");
+            let change = harness.run(&[
+                OsStr::new("-t60"),
+                OsStr::new("-rsession-1"),
+                OsStr::new("-d"),
+                argument(&run),
+                OsStr::new("-nchange"),
+                OsStr::new("-mchange:new"),
+                OsStr::new("hello"),
+            ]);
+            assert!(change.status.success(), "{change:?}");
+            let path = run.join("model-selection.json");
+            let changed = fs::read(&path).expect("completed replacement");
+            fs::remove_file(run.join("run-report.txt")).expect("crash after change");
+            fs::write(run.join(".claude-lane.lock"), b"4294967295\n").expect("dead lock");
+            let resumed = harness.run(&[
+                OsStr::new("-t60"),
+                OsStr::new("-rsession-1"),
+                OsStr::new("-d"),
+                argument(&run),
+                OsStr::new("-nnext"),
+                OsStr::new("hello"),
+            ]);
+            assert!(resumed.status.success(), "{resumed:?}");
+            assert_eq!(fs::read(path).expect("unchanged selection"), changed);
+        } else {
+            assert_eq!(result.status.code(), Some(2));
+        }
+    }
+}
+
+/// # Panics
+/// Panics if a protected invocation writes a host model record or accepts a change.
+/// ´test:integration:claude-boxed-model-selection-is-protected´
+#[test]
+fn claude_boxed_model_selection_is_protected() {
+    let harness = Harness::new("boxed-model");
+    let mut command = harness.command();
+    command.env("LANE_BOXED_RUNTIME", "1");
+    let result = output(
+        &mut command,
+        &[
+            OsStr::new("-t60"),
+            OsStr::new("-nfirst"),
+            OsStr::new("-mopus"),
+            OsStr::new("hello"),
+        ],
+    );
+    assert!(result.status.success(), "{result:?}");
+    let run = harness.run_dir("first");
+    assert!(!run.join("model-selection.json").exists());
+    let mut command = harness.command();
+    command.env("LANE_BOXED_RUNTIME", "1");
+    let result = output(
+        &mut command,
+        &[
+            OsStr::new("-t60"),
+            OsStr::new("-r22222222-2222-4222-8222-222222222222"),
+            OsStr::new("-d"),
+            argument(&run),
+            OsStr::new("-nchange"),
+            OsStr::new("-mchange:new"),
+            OsStr::new("hello"),
+        ],
+    );
+    assert_eq!(result.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&result.stdout).contains("refusal=model-selector-invalid"));
+    assert!(!run.join("model-selection.json").exists());
+}
+
+/// # Panics
+/// Panics if absent or non-text legacy model evidence launches another child.
+/// ´test:integration:claude-legacy-model-evidence-refuses-missing-or-nontext´
+#[test]
+fn claude_legacy_model_evidence_refuses_missing_or_nontext() {
+    for model in ["null", "17"] {
+        let harness = Harness::new("bad-legacy-model");
+        let run = harness.seed_resume("run", "session-1");
+        fs::write(run.join("events.jsonl"), format!("{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"session-1\",\"model\":{model}}}\n")).expect("bad init evidence");
+        let result = harness.run(&[
+            OsStr::new("-t60"),
+            OsStr::new("-rsession-1"),
+            OsStr::new("-d"),
+            argument(&run),
+            OsStr::new("-nwork"),
+            OsStr::new("hello"),
+        ]);
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains("settings-evidence:"));
+        assert_eq!(harness.read("argv"), b"");
+        assert!(!run.join("model-selection.json").exists());
+        assert!(!run.join("step-work.txt").exists());
+    }
+}
 const ASSISTANT_EVENT: &str =
     r#"{"type":"assistant","message":{"content":[{"type":"text","text":"interim"}]}}"#;
 const RESULT_EVENT: &str = r#"{"type":"result","subtype":"success","is_error":false,"duration_ms":12345,"result":"finished text"}"#;
@@ -768,6 +954,12 @@ fn session_start_names_extensions_and_absence() {
     .expect("JSON evidence");
     assert_eq!(evidence["state"], "unmeasured");
     assert!(evidence.get("plugins").is_none());
+    assert!(
+        !absent
+            .run_dir("absent")
+            .join("model-selection.json")
+            .exists()
+    );
 }
 
 /// A failed start-record sidecar leaves the child's completed verdict intact.
@@ -1295,7 +1487,7 @@ fn resume_has_exact_argv_and_refuses_thread_mismatch() {
     assert_eq!(
         argv(&harness),
         format!(
-            "-p\n--output-format\nstream-json\n--verbose\n--strict-mcp-config\n--settings\n{}\n--permission-mode\nacceptEdits\n--resume\nsession-1\n",
+            "-p\n--output-format\nstream-json\n--verbose\n--strict-mcp-config\n--settings\n{}\n--permission-mode\nacceptEdits\n--model\nfixture-claude\n--resume\nsession-1\n",
             run_dir.join("claude-session-settings.json").display()
         )
     );

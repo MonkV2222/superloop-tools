@@ -225,6 +225,21 @@ pub trait Backend {
         false
     }
 
+    /// Whether the initial client event supplies a host selection.
+    fn records_client_model(&self) -> bool {
+        false
+    }
+
+    /// Whether model selection belongs to the protected runtime entry.
+    fn boxed_model_selection(&self) -> bool {
+        self.boxed_runtime()
+    }
+
+    /// Extract thread identity and model from a complete client init line.
+    fn client_model_init(&self, _line: &[u8]) -> Option<(String, Option<String>)> {
+        None
+    }
+
     /// Resolve the child program from its configured argument vector.
     fn program(&self) -> Option<OsString>;
 
@@ -894,6 +909,7 @@ enum ResumeRefusal {
         cause: String,
     },
     ContextRecord(String),
+    SettingsEvidence(String),
     MissingEvents(PathBuf),
     UnreadableEvents(PathBuf),
     ThreadMismatch(PathBuf),
@@ -953,6 +969,7 @@ impl ResumeRefusal {
                 &mut diagnostic,
                 "{backend_name}: resume_context_record: {detail}"
             ),
+            Self::SettingsEvidence(detail) => writeln!(&mut diagnostic, "{backend_name}: settings-evidence: {detail}"),
             Self::MissingEvents(path) => writeln!(
                 &mut diagnostic,
                 "{backend_name}: resume_thread_mismatch: event stream is missing: {}",
@@ -1816,6 +1833,8 @@ fn recover_dead_lock(
             path: path.clone(),
             pid: Some(pid),
         })?;
+    recover_client_model(backend, run_dir, &prior_name)
+        .map_err(|error| ResumeRefusal::SettingsEvidence(error.to_string()))?;
     if let Some((events, result)) = transcript_terminal_result(backend, run_dir, false) {
         if !result.is_error()
             && backend.reconstruction_requires_recorded_mode()
@@ -2119,13 +2138,12 @@ impl ModelSelection {
             value
                 .get(key)
                 .and_then(serde_json::Value::as_str)
-                .filter(|text| !text.is_empty())
                 .map(str::to_owned)
                 .ok_or_else(invalid)
         };
         let optional = |key: &str| match value.get(key) {
             Some(serde_json::Value::Null) => Ok(None),
-            Some(serde_json::Value::String(text)) if !text.is_empty() => Ok(Some(text.clone())),
+            Some(serde_json::Value::String(text)) => Ok(Some(text.clone())),
             _ => Err(invalid()),
         };
         let model = required("model")?;
@@ -2170,10 +2188,10 @@ impl ModelSelection {
     }
 }
 
-fn select_driver_model(
-    config: &mut Config,
-    run_dir: &Path,
+fn validate_model_selector(
+    config: &Config,
     boxed: bool,
+    driver_model: bool,
 ) -> Result<(), (&'static str, String)> {
     let invalid = || {
         (
@@ -2181,8 +2199,6 @@ fn select_driver_model(
             "invalid model selector".to_owned(),
         )
     };
-    let required = || ("model-required", "select a model with -m MODEL".to_owned());
-    let settings = |error: io::Error| ("settings-evidence", error.to_string());
     let request = config
         .model
         .as_ref()
@@ -2197,9 +2213,25 @@ fn select_driver_model(
     {
         return Err(invalid());
     }
+    if driver_model && !boxed && !config.is_resume() && request.is_none() {
+        return Err(("model-required", "select a model with -m MODEL".to_owned()));
+    }
+    Ok(())
+}
+
+fn select_driver_model(
+    config: &mut Config,
+    run_dir: &Path,
+    boxed: bool,
+) -> Result<(), (&'static str, String)> {
+    validate_model_selector(config, boxed, true)?;
     if boxed {
         return Ok(());
     }
+    let required = || ("model-required", "select a model with -m MODEL".to_owned());
+    let settings = |error: io::Error| ("settings-evidence", error.to_string());
+    let request = config.model.as_ref().and_then(|model| model.to_str());
+    let change = request.and_then(|model| model.strip_prefix("change:"));
     let prior = ModelSelection::read(run_dir).map_err(settings)?;
     let selection = if let Some(model) = change {
         if prior.as_ref().is_some_and(|record| record.model == model) {
@@ -2249,7 +2281,128 @@ fn select_driver_model(
     Ok(())
 }
 
-fn record_step_policy(config: &Config, run_dir: &Path) -> io::Result<()> {
+fn observed_model(
+    backend: &dyn Backend,
+    events: &[u8],
+    session: Option<&str>,
+    latest: bool,
+) -> io::Result<Option<String>> {
+    let mut inits = events
+        .split_inclusive(|byte| *byte == b'\n')
+        .filter(|line| line.ends_with(b"\n"))
+        .filter_map(|line| backend.client_model_init(line))
+        .filter(|(thread, _)| session.is_none_or(|session| thread == session));
+    let init = if latest { inits.last() } else { inits.next() };
+    init.map(|(_, model)| {
+        model.ok_or_else(|| io::Error::other("client init model is absent or not text"))
+    })
+    .transpose()
+}
+
+fn settle_client_model(
+    backend: &dyn Backend,
+    run_dir: &Path,
+    events: &[u8],
+    requested: Option<String>,
+) -> io::Result<()> {
+    if backend.records_client_model()
+        && !backend.boxed_model_selection()
+        && ModelSelection::read(run_dir)?.is_none()
+        && let Some(model) = observed_model(backend, events, None, false)?
+    {
+        ModelSelection {
+            model,
+            requested,
+            basis: "client-init".into(),
+            changed_from: None,
+            changed_step: None,
+        }
+        .write(run_dir)?;
+    }
+    Ok(())
+}
+
+fn recover_client_model(backend: &dyn Backend, run_dir: &Path, prior_name: &str) -> io::Result<()> {
+    if backend.records_client_model()
+        && !backend.boxed_model_selection()
+        && fs::read(run_dir.join(EVENT_START_FILE)).is_ok_and(|start| start == b"0\n")
+        && ModelSelection::read(run_dir)?.is_none()
+        && let Some(events) = step_events(run_dir, Some(backend))
+    {
+        let evidence = backend_settings_record(&run_dir.join("backend-settings.json"))?;
+        let policy = &evidence["step_policy"];
+        let requested = if policy["name"].as_str() == Some(prior_name) {
+            policy["model_requested"].as_str().map(str::to_owned)
+        } else {
+            None
+        };
+        settle_client_model(backend, run_dir, &events, requested)?;
+    }
+    Ok(())
+}
+
+fn select_client_resume(
+    backend: &dyn Backend,
+    config: &mut Config,
+    run_dir: &Path,
+) -> Result<(), (&'static str, String)> {
+    let settings = |error: io::Error| ("settings-evidence", error.to_string());
+    if ModelSelection::read(run_dir).map_err(settings)?.is_none() {
+        let events = fs::read(run_dir.join("events.jsonl")).map_err(settings)?;
+        let model = observed_model(backend, &events, config.session(), true)
+            .map_err(settings)?
+            .ok_or_else(|| {
+                settings(io::Error::other(
+                    "validated thread has no complete init model",
+                ))
+            })?;
+        let requested = config
+            .model
+            .as_ref()
+            .and_then(|model| model.to_str())
+            .map(str::to_owned);
+        ModelSelection {
+            model,
+            requested,
+            basis: "client-init".into(),
+            changed_from: None,
+            changed_step: None,
+        }
+        .write(run_dir)
+        .map_err(settings)?;
+    }
+    select_driver_model(config, run_dir, false)
+}
+
+fn model_refusal(
+    backend: &dyn Backend,
+    config: &Config,
+    run_text: &str,
+    class: &str,
+    detail: &str,
+) -> LaneResult {
+    let status = if class == "settings-evidence" { 1 } else { 2 };
+    let mut report = report_bytes(
+        config.name(),
+        status,
+        0,
+        config.budget,
+        Verdict::Failed,
+        0,
+        run_text,
+    );
+    if class != "settings-evidence" {
+        annotate_refusal(&mut report, class);
+    }
+    LaneResult {
+        status,
+        report,
+        diagnostic: None,
+        stderr_diagnostic: Some(diagnostic_line(backend.name(), class, detail)),
+    }
+}
+
+fn record_step_policy(config: &Config, run_dir: &Path, host_model: bool) -> io::Result<()> {
     let path = run_dir.join("backend-settings.json");
     let mut evidence = backend_settings_record(&path)?;
     evidence["step_policy"] = serde_json::json!({
@@ -2258,6 +2411,21 @@ fn record_step_policy(config: &Config, run_dir: &Path) -> io::Result<()> {
         "sandbox": config.sandbox().as_bytes(),
         "workdir": config.workdir().as_os_str().as_bytes(),
     });
+    if host_model {
+        let selection = ModelSelection::read(run_dir)?;
+        let requested = selection.as_ref().map_or_else(
+            || config.model().and_then(OsStr::to_str),
+            |record| record.requested.as_deref(),
+        );
+        let changed_from = selection
+            .as_ref()
+            .filter(|record| record.changed_step.as_deref() == Some(config.name()))
+            .map(|record| record.changed_from.as_deref().unwrap_or("unknown"));
+        evidence["step_policy"]["model"] =
+            serde_json::json!(config.model().and_then(OsStr::to_str));
+        evidence["step_policy"]["model_requested"] = serde_json::json!(requested);
+        evidence["step_policy"]["model_changed_from"] = serde_json::json!(changed_from);
+    }
     atomic_write(&path, evidence.to_string().as_bytes())
 }
 
@@ -2687,6 +2855,16 @@ fn execute_with_clock(
     clock: &mut Clock,
 ) -> LaneResult {
     let initial_parent = nix::unistd::getppid();
+    let tracks_model = backend.records_driver_model() || backend.records_client_model();
+    if tracks_model
+        && let Err((class, detail)) = validate_model_selector(
+            config,
+            backend.boxed_model_selection(),
+            backend.records_driver_model(),
+        )
+    {
+        return model_refusal(backend, config, refused_dir(config), class, &detail);
+    }
     let execution_evidence = match backend.execution_evidence() {
         Ok(evidence) => evidence,
         Err(detail) => {
@@ -2774,8 +2952,8 @@ fn execute_with_clock(
         }
         return result;
     };
-    if backend.records_driver_model()
-        && !backend.boxed_runtime()
+    if tracks_model
+        && !backend.boxed_model_selection()
         && let Some(session) = config.session()
         && let Err(error) = check_resume_boundary(backend, &run_dir, session, config.name())
     {
@@ -2787,6 +2965,25 @@ fn execute_with_clock(
             &run_text,
             0,
         );
+    }
+    let mut effective = config.clone();
+    let selection = if backend.boxed_model_selection() {
+        Ok(())
+    } else if backend.records_driver_model() {
+        select_driver_model(&mut effective, &run_dir, false)
+    } else if backend.records_client_model() && !fresh {
+        select_client_resume(backend, &mut effective, &run_dir)
+    } else {
+        Ok(())
+    };
+    if let Err((class, detail)) = selection {
+        let result = model_refusal(backend, config, &run_text, class, &detail);
+        if fresh {
+            let _ignored = atomic_write(&run_dir.join("run-report.txt"), result.report());
+        }
+        backend.step_released(&run_dir);
+        drop(lock);
+        return result;
     }
     let prepared = if fresh {
         prepare_fresh(config, prompt, &run_dir)
@@ -2833,34 +3030,6 @@ fn execute_with_clock(
             &run_text,
             0,
         );
-    }
-    let mut effective = config.clone();
-    if backend.records_driver_model()
-        && let Err((class, detail)) =
-            select_driver_model(&mut effective, &run_dir, backend.boxed_runtime())
-    {
-        let status = if class == "settings-evidence" { 1 } else { 2 };
-        let mut report = report_bytes(
-            config.name(),
-            status,
-            0,
-            config.budget,
-            Verdict::Failed,
-            0,
-            &run_text,
-        );
-        if class != "settings-evidence" {
-            annotate_refusal(&mut report, class);
-        }
-        let _ignored = atomic_write(&run_dir.join("run-report.txt"), &report);
-        backend.step_released(&run_dir);
-        drop(lock);
-        return LaneResult {
-            status,
-            report,
-            diagnostic: None,
-            stderr_diagnostic: Some(diagnostic_line(backend.name(), class, &detail)),
-        };
     }
     if effective.pure
         && let Err(reason) = backend.configure_pure(&mut effective, &run_dir)
@@ -3105,6 +3274,17 @@ fn execute_with_clock(
     }
     // Only this step's region can supply its terminal result or refusal.
     let step_region = step_events(&run_dir, Some(backend));
+    let model_error = if fresh {
+        settle_client_model(
+            backend,
+            &run_dir,
+            step_region.as_deref().unwrap_or_default(),
+            config.model().and_then(OsStr::to_str).map(str::to_owned),
+        )
+        .err()
+    } else {
+        None
+    };
     let zero_exit_terminal_error = if matches!(&child_result, Ok(ChildResult::Natural(exit)) if exit.success())
         && let Some(result) = step_region
             .as_deref()
@@ -3269,7 +3449,7 @@ fn execute_with_clock(
         _ => None,
     };
     let parent_lost = initial_parent != nix::unistd::getppid();
-    let (status, verdict, diagnostic, mut stderr_diagnostic) = match child_result {
+    let (mut status, mut verdict, diagnostic, mut stderr_diagnostic) = match child_result {
         Ok(ChildResult::Natural(exit)) if exit.success() && wall > effective.budget => {
             (0, Verdict::OverBudget, None, None)
         }
@@ -3298,6 +3478,15 @@ fn execute_with_clock(
             let detail = cause.trim_start_matches("dispatch_rate_limited: ");
             (2, Verdict::Failed, None, Some(detail.as_bytes().to_vec()))
         }
+        Err(cause) if cause.starts_with("settings-evidence: ") => {
+            let detail = cause.trim_start_matches("settings-evidence: ");
+            (
+                1,
+                Verdict::Failed,
+                None,
+                Some(diagnostic_line(backend.name(), "settings-evidence", detail)),
+            )
+        }
         Err(cause) => {
             let mut diagnostic = runtime_diagnostic(backend.name());
             diagnostic.extend_from_slice(
@@ -3311,6 +3500,16 @@ fn execute_with_clock(
             (1, Verdict::Failed, Some(diagnostic), None)
         }
     };
+
+    if let Some(error) = model_error {
+        status = 1;
+        verdict = Verdict::Failed;
+        stderr_diagnostic = Some(diagnostic_line(
+            backend.name(),
+            "settings-evidence",
+            &error.to_string(),
+        ));
+    }
 
     if finished && policy_refusal.is_none() {
         match settle_last_message(backend, &run_dir, step_region.as_deref()) {
@@ -4928,7 +5127,12 @@ fn run_child(
         return Ok(ChildResult::NotStarted(signal));
     }
     let _observation_write = record_charter_observation(backend, config, run_dir);
-    let _policy_write = record_step_policy(config, run_dir);
+    let host_model = (backend.records_driver_model() || backend.records_client_model())
+        && !backend.boxed_model_selection();
+    let policy_write = record_step_policy(config, run_dir, host_model);
+    if host_model && let Err(error) = policy_write {
+        return Err(format!("settings-evidence: {error}"));
+    }
     let mut child = command
         .stdin(Stdio::from(input))
         .stdout(Stdio::from(events))
@@ -9280,7 +9484,7 @@ mod tests {
             br#"{"keep":"value"}"#,
         )
         .expect("existing backend evidence");
-        super::record_step_policy(&config, &fixture.0).expect("prior mode");
+        super::record_step_policy(&config, &fixture.0, false).expect("prior mode");
         let settings: serde_json::Value = serde_json::from_slice(
             &fs::read(fixture.0.join("backend-settings.json")).expect("backend evidence"),
         )

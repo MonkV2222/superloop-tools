@@ -28,7 +28,7 @@ fi
 case "$ORACLE_MODE" in
     suspend-resume)
         clock=${CODEX_LANE_TEST_CLOCK#@}
-        printf '%s\n' '{"type":"system","subtype":"init","session_id":"session-1"}'
+        printf '%s\n' '{"type":"system","subtype":"init","model":"fixture-claude","session_id":"session-1"}'
         if [ ! -e "$clock.count" ]; then
             : > "$clock.count"
             printf '%s\n' '1:901' > "$clock.next"
@@ -42,51 +42,51 @@ case "$ORACLE_MODE" in
         printf '%s\n' '{"duration_api_ms":0,"stop_reason":"stop_sequence","session_id":"22222222-2222-4222-8222-222222222222","total_cost_usd":0,"type":"result","subtype":"success","is_error":false,"duration_ms":415,"num_turns":1,"result":"final text"}'
         ;;
     zero-terminal-error|zero-terminal-rate)
-        printf '%s\n' '{"type":"system","subtype":"init","session_id":"session-1"}'
+        printf '%s\n' '{"type":"system","subtype":"init","model":"fixture-claude","session_id":"session-1"}'
         if [ "$ORACLE_MODE" = zero-terminal-rate ]; then
             printf '%s\n' '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1789820400,"rateLimitType":"five_hour"},"session_id":"session-1"}'
         fi
         printf '%s\n' '{"type":"result","is_error":true,"result":"failed turn"}'
         ;;
     session-load)
-        printf '%s\n' '{"type":"system","subtype":"init","session_id":"22222222-2222-4222-8222-222222222222","plugins":[{"name":"bundled-one","path":"/built-in"},{"name":"other-one","path":"/synced"}],"mcp_servers":[{"name":"remote-one","status":"connected"}],"skills":[{"name":"local-skill"},"second-skill"]}'
+        printf '%s\n' '{"type":"system","subtype":"init","model":"fixture-claude","session_id":"22222222-2222-4222-8222-222222222222","plugins":[{"name":"bundled-one","path":"/built-in"},{"name":"other-one","path":"/synced"}],"mcp_servers":[{"name":"remote-one","status":"connected"}],"skills":[{"name":"local-skill"},"second-skill"]}'
         printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"final text"}'
         ;;
     no-init)
         printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"final text"}'
         ;;
     fallback)
-        printf '%s\n' '{"type":"system","subtype":"init","session_id":"22222222-2222-4222-8222-222222222222"}'
+        printf '%s\n' '{"type":"system","subtype":"init","model":"fixture-claude","session_id":"22222222-2222-4222-8222-222222222222"}'
         printf '%s\n' '{"type":"assistant","message":{"id":"m1","role":"assistant","type":"message","content":[{"type":"text","text":"kept answer"}]},"session_id":"22222222-2222-4222-8222-222222222222"}'
         printf '%s\n' '{"duration_api_ms":0,"type":"result","subtype":"success","result":""}'
         ;;
     growing)
-        printf '%s\n' '{"type":"system","subtype":"init","session_id":"22222222-2222-4222-8222-222222222222"}'
+        printf '%s\n' '{"type":"system","subtype":"init","model":"fixture-claude","session_id":"22222222-2222-4222-8222-222222222222"}'
         printf '%s\n' '{"type":"result","subtype":"success","result":"late text"}'
         ;;
     budget-wait)
         while [ ! -e "$ORACLE_RELEASE" ]; do sleep 0.01; done
-        printf '%s\n' '{"type":"system","subtype":"init","session_id":"session-1"}'
+        printf '%s\n' '{"type":"system","subtype":"init","model":"fixture-claude","session_id":"session-1"}'
         printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"late text"}'
         ;;
     rate-limited)
         : "$ORACLE_RESETS_AT"
         printf '%s\n' '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":'"$ORACLE_RESETS_AT"',"rateLimitType":"five_hour","overageStatus":"rejected","overageDisabledReason":"org_level_disabled","isUsingOverage":false,"unifiedWindows":{"five_hour":{"utilization":1,"resetsAt":'"$ORACLE_RESETS_AT"'},"seven_day":{"utilization":0.28,"resetsAt":1790301600}}},"uuid":"33333333-3333-4333-8333-333333333333","session_id":"22222222-2222-4222-8222-222222222222"}'
-        printf '%s\n' '{"type":"system","subtype":"init","session_id":"22222222-2222-4222-8222-222222222222"}'
+        printf '%s\n' '{"type":"system","subtype":"init","model":"fixture-claude","session_id":"22222222-2222-4222-8222-222222222222"}'
         exit 1
         ;;
     warning)
         : "$ORACLE_RESETS_AT"
-        printf '%s\n' '{"type":"system","subtype":"init","session_id":"22222222-2222-4222-8222-222222222222"}'
+        printf '%s\n' '{"type":"system","subtype":"init","model":"fixture-claude","session_id":"22222222-2222-4222-8222-222222222222"}'
         printf '%s\n' '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","surpassedThreshold":0.9,"resetsAt":'"$ORACLE_RESETS_AT"',"rateLimitType":"five_hour","overageStatus":"rejected","overageDisabledReason":"org_level_disabled","isUsingOverage":false,"unifiedWindows":{"five_hour":{"utilization":0.97,"resetsAt":'"$ORACLE_RESETS_AT"'},"seven_day":{"utilization":0.28,"resetsAt":1790301600}}},"uuid":"33333333-3333-4333-8333-333333333333","session_id":"22222222-2222-4222-8222-222222222222"}'
         printf '%s\n' '{"duration_api_ms":0,"stop_reason":"stop_sequence","session_id":"22222222-2222-4222-8222-222222222222","total_cost_usd":0,"type":"result","subtype":"success","is_error":false,"duration_ms":415,"num_turns":1,"result":"final text"}'
         ;;
     failing)
-        printf '%s\n' '{"type":"system","subtype":"init","session_id":"session-1"}'
+        printf '%s\n' '{"type":"system","subtype":"init","model":"fixture-claude","session_id":"session-1"}'
         exit 1
         ;;
     silent)
-        printf '%s\n' '{"type":"system","subtype":"init","session_id":"session-1"}'
+        printf '%s\n' '{"type":"system","subtype":"init","model":"fixture-claude","session_id":"session-1"}'
         ;;
     hung)
         while :; do sleep 0.01; done
@@ -94,7 +94,7 @@ case "$ORACLE_MODE" in
     result-then-idle)
         # A turn that finished and a child that has not yet gone away: the
         # shape a driver meets when it decides a step has stopped growing.
-        printf '%s\n' '{"type":"system","subtype":"init","session_id":"session-1"}'
+        printf '%s\n' '{"type":"system","subtype":"init","model":"fixture-claude","session_id":"session-1"}'
         printf '%s\n' '{"duration_api_ms":0,"stop_reason":"stop_sequence","session_id":"session-1","type":"result","subtype":"success","is_error":false,"duration_ms":415,"num_turns":1,"result":"final text"}'
         while [ ! -e "$ORACLE_RELEASE" ]; do sleep 0.01; done
         ;;
@@ -106,7 +106,7 @@ case "$ORACLE_MODE" in
         printf '%s\n' '{"duration_api_ms":0,"stop_reason":"stop_sequence","session_id":"22222222-2222-4222-8222-222222222222","total_cost_usd":0,"type":"result","subtype":"success","is_error":false,"duration_ms":415,"num_turns":1,"result":"final text"}'
         ;;
     resume)
-        printf '%s\n' '{"type":"system","subtype":"init","session_id":"session-1"}'
+        printf '%s\n' '{"type":"system","subtype":"init","model":"fixture-claude","session_id":"session-1"}'
         printf '%s\n' '{"type":"result","subtype":"success","result":"resumed text"}'
         ;;
     *)

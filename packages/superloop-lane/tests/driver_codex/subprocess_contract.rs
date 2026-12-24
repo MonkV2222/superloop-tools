@@ -20,11 +20,11 @@ const RUNTIME_DIAGNOSTIC: &[u8] = b"codex-lane: runtime_failure: lane execution 
 const INTERNAL_DIAGNOSTIC: &[u8] = b"codex-lane: internal_failure: unexpected internal failure\n";
 
 /// # Panics
-/// Panics if selection is missing or changes without an explicit request.
-/// ´test:integration:host-model-selection-controls-child-arguments´
+/// Panics if a refused selector allocates a fresh directory or consumes its name.
+/// ´test:integration:host-model-selector-refusal-preserves-fresh-name´
 #[test]
-fn host_model_selection_controls_child_arguments() {
-    let harness = Harness::new("model-selection");
+fn host_model_selector_refusal_preserves_fresh_name() {
+    let harness = Harness::new("model-refusal");
     let default_command = harness.command();
     let driver = Path::new(default_command.get_program());
     let mut missing = harness.command_without_model(driver, "start");
@@ -40,6 +40,25 @@ fn host_model_selection_controls_child_arguments() {
     assert!(String::from_utf8_lossy(&result.stdout).contains("refusal=model-required"));
     assert!(String::from_utf8_lossy(&result.stderr).contains("model-required:"));
     assert_eq!(harness.read("argv"), b"");
+    assert!(!harness.run_dir("missing").exists());
+    let mut corrected = harness.command_without_model(driver, "start");
+    corrected.env("ORACLE_EXIT", "0");
+    let result = output(
+        &mut corrected,
+        &[
+            OsStr::new("-t60"),
+            OsStr::new("-nmissing"),
+            OsStr::new("-mcorrected"),
+            OsStr::new("hello"),
+        ],
+    );
+    assert!(result.status.success(), "{result:?}");
+    assert!(
+        harness
+            .run_dir("missing")
+            .join("model-selection.json")
+            .exists()
+    );
 
     for (name, model) in [("fresh-change", "change:new"), ("series", "series:example")] {
         let mut invalid = harness.command_without_model(driver, "start");
@@ -48,8 +67,18 @@ fn host_model_selection_controls_child_arguments() {
         assert_eq!(result.status.code(), Some(2));
         assert!(String::from_utf8_lossy(&result.stdout).contains("refusal=model-selector-invalid"));
         assert!(String::from_utf8_lossy(&result.stderr).contains("model-selector-invalid:"));
+        assert!(!harness.run_dir(name).exists());
     }
+}
 
+/// # Panics
+/// Panics if selection is missing or changes without an explicit request.
+/// ´test:integration:host-model-selection-controls-child-arguments´
+#[test]
+fn host_model_selection_controls_child_arguments() {
+    let harness = Harness::new("model-selection");
+    let default_command = harness.command();
+    let driver = Path::new(default_command.get_program());
     let marker = harness.root().join("child-model-record.json");
     let mut fresh = harness.command_without_model(driver, "start");
     fresh
@@ -98,6 +127,7 @@ fn host_model_selection_controls_child_arguments() {
     assert_eq!(result.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&result.stdout).contains("refusal=model-resume-mismatch"));
     assert!(String::from_utf8_lossy(&result.stderr).contains("model-resume-mismatch:"));
+    assert!(resume("mismatch", Some("concrete")).status.success());
     let result = resume("change", Some("change:new"));
     assert!(result.status.success(), "{result:?}");
     let changed = fs::read(&path).expect("replacement");
@@ -109,7 +139,7 @@ fn host_model_selection_controls_child_arguments() {
     assert_eq!(fs::read(&path).expect("unchanged record"), changed);
     fs::remove_file(&path).expect("simulate legacy run");
     assert_eq!(resume("legacy-omitted", None).status.code(), Some(2));
-    assert!(resume("legacy-adopted", Some("legacy")).status.success());
+    assert!(resume("legacy-omitted", Some("legacy")).status.success());
     let adopted: serde_json::Value =
         serde_json::from_slice(&fs::read(&path).expect("adopted record")).expect("JSON record");
     assert_eq!(adopted["basis"], "caller-adopted");

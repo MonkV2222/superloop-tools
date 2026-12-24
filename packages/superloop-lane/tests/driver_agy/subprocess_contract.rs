@@ -64,15 +64,15 @@ if [ -f "$MOCK_ROOT/dirty-cwd" ]; then : > "$PWD/dirty"; fi
 MOCK_INIT_CASE=none
 if [ -f "$MOCK_ROOT/init-case" ]; then MOCK_INIT_CASE=$(cat "$MOCK_ROOT/init-case"); fi
 case "$MOCK_INIT_CASE" in
-  plan) printf '%s\n' '{"event":"init","conversation_id":"session-1","init":{"agent":"superloop-pure","permission_mode":"request-review","expanded_commands":[{"name":"plan","type":"system"}]}}' ;;
-  compact) printf '%s\n' '{"event":"init","conversation_id":"session-1","init":{"agent":"superloop-pure","permission_mode":"request-review","expanded_commands":[{"name":"compact","type":"system"}]}}' ;;
-  always) printf '%s\n' '{"event":"init","conversation_id":"session-1","init":{"agent":"superloop-pure","permission_mode":"always-proceed"}}' ;;
-  wrong-nonpure) printf '%s\n' '{"event":"init","conversation_id":"session-1","init":{"permission_mode":"always-proceed"}}' ;;
-  missing-mode) printf '%s\n' '{"event":"init","conversation_id":"session-1","init":{"agent":"superloop-pure"}}' ;;
-  missing-agent) printf '%s\n' '{"event":"init","conversation_id":"session-1","init":{"permission_mode":"request-review"}}' ;;
-  wrong-agent) printf '%s\n' '{"event":"init","conversation_id":"session-1","init":{"agent":"other","permission_mode":"request-review"}}' ;;
+  plan) printf '%s\n' '{"event":"init","conversation_id":"session-1","init":{"model":"fixture-agy","agent":"superloop-pure","permission_mode":"request-review","expanded_commands":[{"name":"plan","type":"system"}]}}' ;;
+  compact) printf '%s\n' '{"event":"init","conversation_id":"session-1","init":{"model":"fixture-agy","agent":"superloop-pure","permission_mode":"request-review","expanded_commands":[{"name":"compact","type":"system"}]}}' ;;
+  always) printf '%s\n' '{"event":"init","conversation_id":"session-1","init":{"model":"fixture-agy","agent":"superloop-pure","permission_mode":"always-proceed"}}' ;;
+  wrong-nonpure) printf '%s\n' '{"event":"init","conversation_id":"session-1","init":{"model":"fixture-agy","permission_mode":"always-proceed"}}' ;;
+  missing-mode) printf '%s\n' '{"event":"init","conversation_id":"session-1","init":{"model":"fixture-agy","agent":"superloop-pure"}}' ;;
+  missing-agent) printf '%s\n' '{"event":"init","conversation_id":"session-1","init":{"model":"fixture-agy","permission_mode":"request-review"}}' ;;
+  wrong-agent) printf '%s\n' '{"event":"init","conversation_id":"session-1","init":{"model":"fixture-agy","agent":"other","permission_mode":"request-review"}}' ;;
   no-init) : ;;
-  *) if grep -qx -- --dangerously-skip-permissions "$MOCK_ROOT/argv"; then printf '%s\n' '{"event":"init","conversation_id":"session-1","init":{"permission_mode":"always-proceed"}}'; elif grep -qx auto "$MOCK_ROOT/argv"; then printf '%s\n' '{"event":"init","conversation_id":"session-1","init":{"permission_mode":"request-review"}}'; else printf '%s\n' '{"event":"init","conversation_id":"session-1","init":{"agent":"superloop-pure","permission_mode":"request-review"}}'; fi ;;
+  *) if grep -qx -- --dangerously-skip-permissions "$MOCK_ROOT/argv"; then printf '%s\n' '{"event":"init","conversation_id":"session-1","init":{"model":"fixture-agy","permission_mode":"always-proceed"}}'; elif grep -qx auto "$MOCK_ROOT/argv"; then printf '%s\n' '{"event":"init","conversation_id":"session-1","init":{"model":"fixture-agy","permission_mode":"request-review"}}'; else printf '%s\n' '{"event":"init","conversation_id":"session-1","init":{"model":"fixture-agy","agent":"superloop-pure","permission_mode":"request-review"}}'; fi ;;
 esac
 MOCK_RESULT=success
 if [ -f "$MOCK_ROOT/result-case" ]; then MOCK_RESULT=$(cat "$MOCK_ROOT/result-case"); fi
@@ -465,6 +465,46 @@ impl Fixture {
             fs::write(cli.join(name), format!("synthetic-{name}")).expect("source authority");
         }
     }
+}
+
+/// # Panics
+/// Panics if a legacy Agy resume loses the previously observed model.
+/// ´test:integration:agy-legacy-resume-adopts-init-model´
+#[test]
+fn agy_legacy_resume_adopts_init_model() {
+    let fixture = Fixture::new();
+    let first = fixture.run("start", &["-t60", "-nfirst", "hello"], b"");
+    assert!(first.status.success(), "{first:?}");
+    let run = fixture.fresh_run_dir("first");
+    let path = run.join("model-selection.json");
+    let fresh: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).expect("fresh selection")).expect("JSON record");
+    assert_eq!(fresh["model"], "fixture-agy");
+    assert!(fresh["requested"].is_null());
+    fs::remove_file(&path).expect("simulate old run");
+    let events = run.join("events.jsonl");
+    let prior = fs::read_to_string(&events).expect("prior events");
+    fs::write(&events, prior.replace("fixture-agy", "gemini-4-neon"))
+        .expect("legacy observed model");
+    let result = fixture.run(
+        "resume",
+        &[
+            "-t60",
+            "-r",
+            "session-1",
+            "-d",
+            run.to_str().expect("run path"),
+            "-nsecond",
+            "hello",
+        ],
+        b"",
+    );
+    assert!(result.status.success(), "{result:?}");
+    assert!(fixture.argv().contains("--model\ngemini-4-neon\n"));
+    let adopted: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).expect("adopted selection")).expect("JSON record");
+    assert_eq!(adopted["model"], "gemini-4-neon");
+    assert!(adopted["requested"].is_null());
 }
 
 /// # Panics

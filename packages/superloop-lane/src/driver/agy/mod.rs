@@ -734,6 +734,18 @@ impl Backend for AgyBackend {
         Ok(path)
     }
 
+    fn records_client_model(&self) -> bool {
+        true
+    }
+
+    fn client_model_init(&self, line: &[u8]) -> Option<(String, Option<String>)> {
+        let value = event(line, "init")?;
+        Some((
+            value["conversation_id"].as_str()?.to_owned(),
+            value["init"]["model"].as_str().map(str::to_owned),
+        ))
+    }
+
     fn thread_id(&self, events: &[u8]) -> Option<String> {
         events.split(|byte| *byte == b'\n').find_map(|line| {
             event(line, "init")?
