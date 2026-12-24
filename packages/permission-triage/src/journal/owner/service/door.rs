@@ -107,7 +107,11 @@ impl Document {
                 Self::Effect(effect)
             }
             ServiceAction::DoorWithdraw => {
-                Self::Withdraw(serde_json::from_str(raw).map_err(decode)?)
+                let withdraw: Withdraw = serde_json::from_str(raw).map_err(decode)?;
+                if !withdraw.effect.is_object() {
+                    return Err(failure("service effect"));
+                }
+                Self::Withdraw(withdraw)
             }
             ServiceAction::DoorReply => Self::Reply(serde_json::from_str(raw).map_err(decode)?),
             _ => return Ok(None),

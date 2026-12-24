@@ -2670,6 +2670,7 @@ mod addressed_tests {
         let effect = json!({"schema":1,"id":id,"claim":"executor","result":{}});
         let withdraw = json!({"schema":1,"id":id,"effect":{}});
         let reply = json!({"schema":1,"id":id,"final_write":"unknown"});
+        assert!(routed_door("withdraw", &json!({"schema":1,"id":id,"effect":"text"})).is_err());
         for (command, document, allowed, denied) in [
             ("claim", claim, "door-before-effect", "door-after-effect"),
             (
