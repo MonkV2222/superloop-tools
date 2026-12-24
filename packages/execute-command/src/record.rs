@@ -59,8 +59,27 @@ pub struct DoorReplyEvidence<'a> {
     pub named_request_id: &'a str,
     pub checked_request_id: &'a str,
     pub effect: EffectPublication,
-    pub result_recorded: bool,
+    pub association: DoorReplyAssociation<'a>,
+    pub source: DoorReplySource,
     pub final_write: FinalWriteObservation,
+}
+
+/// The checked owner facts associating a terminal reply with its effect.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DoorReplyAssociation<'a> {
+    ClaimedResult {
+        result: Option<&'a serde_json::Value>,
+    },
+    UnclaimedWithdrawal,
+    NonServiceEnding,
+}
+
+/// Kind of checked owner row supplying the ending association.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DoorReplySource {
+    ClaimedService,
+    UnclaimedService,
+    NonService,
 }
 
 /// A fault in the supplied observation or its checked association.
@@ -69,15 +88,16 @@ pub enum DoorReplyEvidenceError {
     InvalidObservation,
     RequestMismatch,
     ResultNotRecorded,
+    AssociationMismatch,
 }
 
-/// Validate a local final-write observation against a checked recorded result.
+/// Validate a local final-write observation against a checked ending association.
 ///
 /// This checks supplied domain facts only. The owner still verifies its named
 /// precondition and operation identity, and C1 observes the transport itself.
 ///
 /// # Errors
-/// Refuses a mismatched request or an effect without a recorded result.
+/// Refuses a mismatched request, pending effect or unproved association.
 pub fn validate_door_reply_evidence(
     evidence: DoorReplyEvidence<'_>,
 ) -> Result<FinalWriteObservation, DoorReplyEvidenceError> {
@@ -86,8 +106,24 @@ pub fn validate_door_reply_evidence(
     {
         return Err(DoorReplyEvidenceError::RequestMismatch);
     }
-    if evidence.effect != EffectPublication::Recorded || !evidence.result_recorded {
+    if evidence.effect != EffectPublication::Recorded {
         return Err(DoorReplyEvidenceError::ResultNotRecorded);
+    }
+    match (evidence.source, evidence.association) {
+        (
+            DoorReplySource::ClaimedService,
+            DoorReplyAssociation::ClaimedResult {
+                result: Some(result),
+            },
+        ) if !result.is_null() => {}
+        (DoorReplySource::ClaimedService, DoorReplyAssociation::ClaimedResult { .. }) => {
+            return Err(DoorReplyEvidenceError::ResultNotRecorded);
+        }
+        (DoorReplySource::UnclaimedService, DoorReplyAssociation::UnclaimedWithdrawal)
+        | (DoorReplySource::NonService, DoorReplyAssociation::NonServiceEnding) => {}
+        _ => {
+            return Err(DoorReplyEvidenceError::AssociationMismatch);
+        }
     }
     Ok(evidence.final_write)
 }

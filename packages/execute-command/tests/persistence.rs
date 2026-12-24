@@ -1,10 +1,10 @@
 use std::collections::BTreeSet;
 
 use execute_command::record::{
-    Claim, ClaimReceipt, Completion, ConditionalCommit, DoorReplyEvidence, DoorReplyEvidenceError,
-    EffectPublication, FinalWriteObservation, Intent, Load, Loaded, Outcome, OutcomeRecord,
-    Persistence, PersistenceResult, Refusal, Resolution, Revision, Snapshot, Transition,
-    UncertainCommit, validate_door_reply_evidence,
+    Claim, ClaimReceipt, Completion, ConditionalCommit, DoorReplyAssociation, DoorReplyEvidence,
+    DoorReplyEvidenceError, DoorReplySource, EffectPublication, FinalWriteObservation, Intent,
+    Load, Loaded, Outcome, OutcomeRecord, Persistence, PersistenceResult, Refusal, Resolution,
+    Revision, Snapshot, Transition, UncertainCommit, validate_door_reply_evidence,
 };
 use execute_command::request::{Binding, Judgement, Text, Verdict};
 use serde_json::json;
@@ -632,11 +632,15 @@ fn door_final_write_vocabulary_is_closed() {
 /// ´test:integration:door-reply-requires-the-checked-request-and-result´
 #[test]
 fn door_reply_requires_the_checked_request_and_result() {
+    let result = serde_json::json!({"outcome":"completed"});
     let evidence = DoorReplyEvidence {
         named_request_id: "request-1",
         checked_request_id: "request-1",
         effect: EffectPublication::Recorded,
-        result_recorded: true,
+        association: DoorReplyAssociation::ClaimedResult {
+            result: Some(&result),
+        },
+        source: DoorReplySource::ClaimedService,
         final_write: FinalWriteObservation::SucceededLocally,
     };
     assert_eq!(
@@ -659,9 +663,32 @@ fn door_reply_requires_the_checked_request_and_result() {
     );
     assert_eq!(
         validate_door_reply_evidence(DoorReplyEvidence {
-            result_recorded: false,
+            association: DoorReplyAssociation::ClaimedResult { result: None },
             ..evidence
         }),
         Err(DoorReplyEvidenceError::ResultNotRecorded),
+    );
+    assert!(
+        validate_door_reply_evidence(DoorReplyEvidence {
+            source: DoorReplySource::UnclaimedService,
+            association: DoorReplyAssociation::UnclaimedWithdrawal,
+            ..evidence
+        })
+        .is_ok()
+    );
+    assert!(
+        validate_door_reply_evidence(DoorReplyEvidence {
+            source: DoorReplySource::NonService,
+            association: DoorReplyAssociation::NonServiceEnding,
+            ..evidence
+        })
+        .is_ok()
+    );
+    assert_eq!(
+        validate_door_reply_evidence(DoorReplyEvidence {
+            association: DoorReplyAssociation::UnclaimedWithdrawal,
+            ..evidence
+        }),
+        Err(DoorReplyEvidenceError::AssociationMismatch),
     );
 }

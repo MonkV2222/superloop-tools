@@ -164,7 +164,10 @@ impl<'stage, 'store> OwnerStage<'stage, 'store> {
         service_staging_available(command.action())?;
         let prior = before.ok_or_else(|| Error::new("requests-unknown-id", command.id()))?;
         let mut expected = checked_request(prior)?;
-        if expected.id != command.id() || expected.kind != command.action().kind() {
+        if expected.id != command.id()
+            || !command.action().accepts_kind(&expected.kind)
+            || !command.claim_matches_kind(&expected.kind)
+        {
             return Err(Error::new("requests-kind", command.id()));
         }
         let result = match command.action() {

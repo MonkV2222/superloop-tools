@@ -617,13 +617,14 @@ impl ServiceAction {
         }
     }
 
-    const fn kind(self) -> &'static str {
+    fn accepts_kind(self, kind: &str) -> bool {
         match self {
-            Self::DoorClaim | Self::DoorEffect | Self::DoorWithdraw | Self::DoorReply => {
-                "door-before-effect"
+            Self::DoorClaim | Self::DoorWithdraw => matches!(kind, "door-before-effect"),
+            Self::DoorEffect | Self::DoorReply => {
+                matches!(kind, "door-before-effect" | "door-after-effect")
             }
             Self::GatewayClaim | Self::GatewayComplete | Self::GatewayWithdraw => {
-                "gateway-proposal"
+                kind == "gateway-proposal"
             }
         }
     }
@@ -636,7 +637,7 @@ struct ServiceEnvelopeWire {
     command: String,
     operation_id: String,
     preimages: BTreeMap<String, Option<Value>>,
-    document: Value,
+    document: Box<serde_json::value::RawValue>,
 }
 
 /// A closed envelope whose named current row remains a precondition, not
@@ -656,7 +657,7 @@ impl ValidatedServiceEnvelope {
             return Err(failure("service envelope too large"));
         }
         let value: Value = serde_json::from_slice(input).map_err(failure)?;
-        let wire: ServiceEnvelopeWire = serde_json::from_value(value.clone()).map_err(failure)?;
+        let wire: ServiceEnvelopeWire = serde_json::from_slice(input).map_err(failure)?;
         if wire.schema != 1
             || wire.operation_id.len() != 32
             || !wire
@@ -676,7 +677,7 @@ impl ValidatedServiceEnvelope {
             "reply" => ServiceAction::DoorReply,
             _ => return Err(failure("service command")),
         };
-        let command = ValidatedServiceCommand::parse(action, &wire.document)?;
+        let command = ValidatedServiceCommand::parse_raw(action, wire.document.get())?;
         if wire.preimages.len() != 1 {
             return Err(failure("service preimage count"));
         }
@@ -716,51 +717,34 @@ fn service_staging_available(action: ServiceAction) -> Result<(), Error> {
 
 #[allow(dead_code)] // Called when the service command is wired into the owner.
 impl ValidatedServiceCommand {
-    /// Decode the existing service forms and the closed door fields. Door
-    /// contributions and reply evidence remain unavailable for staging until
-    /// their shared validators can check the nested values.
+    /// Decode the routed service document; door fields have one closed decoder.
     pub(crate) fn parse(action: ServiceAction, document: &Value) -> Result<Self, Error> {
-        let fields: &[&str] = match action {
-            ServiceAction::DoorClaim | ServiceAction::GatewayClaim => &["schema", "id", "claim"],
-            ServiceAction::DoorEffect => &[
-                "schema",
-                "id",
-                "claim",
-                "result",
-                "record",
-                "shape_contribution",
-                "learning_contribution",
-                "status_contribution",
-            ],
-            ServiceAction::GatewayComplete => &["schema", "id", "claim", "result"],
-            ServiceAction::DoorWithdraw => &[
-                "schema",
-                "id",
-                "record",
-                "shape_contribution",
-                "learning_contribution",
-                "status_contribution",
-            ],
-            ServiceAction::DoorReply => &[
-                "schema",
-                "id",
-                "final_write",
-                "record",
-                "shape_contribution",
-                "learning_contribution",
-                "status_contribution",
-            ],
-            ServiceAction::GatewayWithdraw => &["schema", "id"],
-        };
-        if document["schema"] != 1
-            || !document.as_object().is_some_and(|object| {
-                object.len() == fields.len()
-                    && fields.iter().all(|field| object.contains_key(*field))
-            })
-        {
-            return Err(failure("service document fields"));
+        let raw = serde_json::to_string(document).map_err(failure)?;
+        Self::parse_raw(action, &raw)
+    }
+
+    pub(crate) fn parse_raw(action: ServiceAction, raw: &str) -> Result<Self, Error> {
+        let door = service::door::Document::parse(action, raw)?;
+        let document: Value = serde_json::from_str(raw).map_err(failure)?;
+        if door.is_none() {
+            let fields: &[&str] = match action {
+                ServiceAction::GatewayClaim => &["schema", "id", "claim"],
+                ServiceAction::GatewayComplete => &["schema", "id", "claim", "result"],
+                ServiceAction::GatewayWithdraw => &["schema", "id"],
+                _ => return Err(failure("service command")),
+            };
+            if document.get("schema") != Some(&json!(1))
+                || !document.as_object().is_some_and(|object| {
+                    object.len() == fields.len()
+                        && fields.iter().all(|field| object.contains_key(*field))
+                })
+            {
+                return Err(failure("service document fields"));
+            }
         }
-        let id = document["id"]
+        let id = document
+            .get("id")
+            .unwrap_or(&Value::Null)
             .as_str()
             .filter(|id| {
                 id.len() == 64
@@ -772,11 +756,15 @@ impl ValidatedServiceCommand {
         let claim = if matches!(
             action,
             ServiceAction::GatewayWithdraw | ServiceAction::DoorWithdraw | ServiceAction::DoorReply
-        ) {
+        ) || (action == ServiceAction::DoorEffect
+            && document.get("claim") == Some(&Value::Null))
+        {
             None
         } else {
             Some(
-                document["claim"]
+                document
+                    .get("claim")
+                    .unwrap_or(&Value::Null)
                     .as_str()
                     .filter(|claim| !claim.trim().is_empty())
                     .ok_or_else(|| failure("service claim"))?
@@ -787,14 +775,13 @@ impl ValidatedServiceCommand {
             action,
             ServiceAction::DoorEffect | ServiceAction::GatewayComplete
         ) {
-            if !document["result"].is_object() {
+            if !document.get("result").is_some_and(Value::is_object) {
                 return Err(failure("service result"));
             }
-            Some(document["result"].clone())
+            document.get("result").cloned()
         } else {
             None
         };
-        let door = service::door::Document::parse(action, document)?;
         Ok(Self {
             action,
             id: id.to_owned(),
@@ -815,6 +802,11 @@ impl ValidatedServiceCommand {
 
     pub(crate) fn claim(&self) -> Option<&str> {
         self.claim.as_deref()
+    }
+
+    fn claim_matches_kind(&self, kind: &str) -> bool {
+        self.action != ServiceAction::DoorEffect
+            || (self.claim.is_none() == (kind == "door-after-effect"))
     }
 
     pub(crate) const fn result(&self) -> Option<&Value> {
@@ -1033,7 +1025,7 @@ fn checked_service_authority(
         .request(command.id())?
         .ok_or_else(|| Error::new("requests-unknown-id", command.id()))?;
     let row = checked_request(&before)?;
-    if row.kind != command.action().kind() {
+    if !command.action().accepts_kind(&row.kind) || !command.claim_matches_kind(&row.kind) {
         return Err(Error::new("requests-kind", command.id()));
     }
     if row.kind == "gateway-proposal"
@@ -2663,6 +2655,96 @@ mod addressed_tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    fn routed_door(command: &str, document: &Value) -> Result<ValidatedServiceEnvelope, Error> {
+        let id = "a".repeat(64);
+        let envelope = json!({"schema":1,"command":command,"operation_id":"1".repeat(32),
+            "preimages":{id.clone():{"id":id}},"document":document});
+        ValidatedServiceEnvelope::parse(&serde_json::to_vec(&envelope).expect("fixture bytes"))
+    }
+
+    /// ´test:unit:routed-door-forms-and-kinds-are-closed´
+    #[test]
+    fn routed_door_forms_and_kinds_are_closed() {
+        let id = "a".repeat(64);
+        let claim = json!({"schema":1,"id":id,"claim":"executor"});
+        let effect = json!({"schema":1,"id":id,"claim":"executor","result":{}});
+        let withdraw = json!({"schema":1,"id":id,"effect":{}});
+        let reply = json!({"schema":1,"id":id,"final_write":"unknown"});
+        for (command, document, allowed, denied) in [
+            ("claim", claim, "door-before-effect", "door-after-effect"),
+            (
+                "effect",
+                effect.clone(),
+                "door-after-effect",
+                "gateway-proposal",
+            ),
+            (
+                "withdraw",
+                withdraw,
+                "door-before-effect",
+                "door-after-effect",
+            ),
+            ("reply", reply, "door-after-effect", "gateway-proposal"),
+        ] {
+            let parsed = routed_door(command, &document).expect("routed form");
+            assert!(parsed.command.action().accepts_kind(allowed));
+            assert!(!parsed.command.action().accepts_kind(denied));
+            let mut extra = document.clone();
+            extra["unexpected"] = json!(true);
+            assert!(routed_door(command, &extra).is_err());
+            let mut missing = document;
+            missing.as_object_mut().expect("object").remove("id");
+            assert!(routed_door(command, &missing).is_err());
+        }
+        let mut null_claim = effect;
+        null_claim["claim"] = Value::Null;
+        let parsed = routed_door("effect", &null_claim).expect("nullable claim");
+        assert!(parsed.command.claim_matches_kind("door-after-effect"));
+        assert!(!parsed.command.claim_matches_kind("door-before-effect"));
+        let parsed = routed_door(
+            "effect",
+            &json!({"schema":1,"id":id,"claim":"executor","result":{}}),
+        )
+        .expect("claimed effect");
+        assert!(parsed.command.claim_matches_kind("door-before-effect"));
+        assert!(!parsed.command.claim_matches_kind("door-after-effect"));
+    }
+
+    /// ´test:unit:routed-door-reply-and-claim-refuse-null-and-reserved-forms´
+    #[test]
+    fn routed_door_reply_and_claim_refuse_null_and_reserved_forms() {
+        let id = "a".repeat(64);
+        let reply = json!({"schema":1,"id":id,"final_write":"failed"});
+        assert!(routed_door("reply", &reply).is_ok());
+        let mut route = reply;
+        route["workspace_route"] = json!({"receipt_ms":0});
+        assert!(routed_door("reply", &route).is_ok());
+        route["workspace_route"] = Value::Null;
+        assert!(routed_door("reply", &route).is_err());
+        assert!(
+            routed_door(
+                "claim",
+                &json!({"schema":1,"id":id,"claim":"departed:owner"})
+            )
+            .is_err()
+        );
+        assert!(
+            routed_door(
+                "effect",
+                &json!({"schema":1,"id":id,"claim":"departed:owner","result":{}})
+            )
+            .is_err()
+        );
+        let raw = format!(
+            "{{\"schema\":1,\"command\":\"claim\",\"operation_id\":\"{}\",\"preimages\":{{\"{}\":{{\"id\":\"{}\"}}}},\"document\":{{\"schema\":1,\"id\":\"{}\",\"claim\":\"one\",\"claim\":\"two\"}}}}",
+            "1".repeat(32),
+            id,
+            id,
+            id
+        );
+        assert!(ValidatedServiceEnvelope::parse(raw.as_bytes()).is_err());
+    }
+
     /// ´test:unit:service-stage-documents-are-closed-before-staging´
     #[test]
     fn service_stage_documents_are_closed_before_staging() {
@@ -2688,21 +2770,13 @@ mod addressed_tests {
         assert!(
             ValidatedServiceCommand::parse(ServiceAction::GatewayWithdraw, &withdrawal).is_ok()
         );
-        let mut door_withdrawal = service::door::tests::effect();
-        door_withdrawal
-            .as_object_mut()
-            .expect("door document")
-            .remove("claim");
-        door_withdrawal
-            .as_object_mut()
-            .expect("door document")
-            .remove("result");
+        let door_withdrawal = json!({"schema":1,"id":id,"effect":{"state":"refused"}});
         let door_command =
             ValidatedServiceCommand::parse(ServiceAction::DoorWithdraw, &door_withdrawal)
                 .expect("closed door withdrawal");
         assert_eq!(door_command.document(), &door_withdrawal);
         assert!(ValidatedServiceCommand::parse(ServiceAction::DoorWithdraw, &withdrawal).is_err());
-        let mut reply = door_withdrawal.clone();
+        let mut reply = json!({"schema":1,"id":id});
         reply
             .as_object_mut()
             .expect("door reply")

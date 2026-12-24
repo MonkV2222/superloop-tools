@@ -170,6 +170,11 @@ fn workspace_reply_observation_survives_later_projection() {
     let absent = local.update_ending(&json!({"final_write":"succeeded-locally"}));
     assert!(absent.is_ok());
     assert_eq!(local.value()["effect"]["ending"]["workspace_route"], route);
+    assert!(
+        local
+            .update_ending(&json!({"final_write":"failed"}))
+            .is_err()
+    );
     let projected = local
         .project(
             &saved,
