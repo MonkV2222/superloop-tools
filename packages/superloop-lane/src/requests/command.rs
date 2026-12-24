@@ -202,6 +202,53 @@ mod tests {
     use super::binding;
     use serde_json::json;
 
+    /// ´test:unit:utc-and-decimal-labels-straddle-one-nanosecond-setting´
+    #[test]
+    fn utc_and_decimal_labels_straddle_one_nanosecond_setting() {
+        use crate::requests::{Mode, ModeSetting, RequestRecord};
+
+        let set_at = 1_700_000_000_123_456_789_u64;
+        let mut source =
+            crate::requests::tests::waiting("R", "1a", 3000, Mode::Enforce).into_value();
+        let setting = ModeSetting::first(Mode::Enforce, Mode::Enforce, "owner", "fixture", "1")
+            .expect("enforced setting");
+        source["mode"] = json!("enforce");
+        source["class_setting"] = setting.value().clone();
+        source["loop_setting"] = setting.value().clone();
+
+        for (at, pending, labelled_at) in [
+            (
+                request_core::utc_time(set_at - 1),
+                false,
+                Some(u128::from(set_at - 1)),
+            ),
+            (
+                request_core::utc_time(set_at + 1),
+                true,
+                Some(u128::from(set_at + 1)),
+            ),
+            (
+                (set_at - 1).to_string(),
+                false,
+                Some(u128::from(set_at - 1)),
+            ),
+            ("unknown".to_owned(), true, None),
+        ] {
+            let mut record = RequestRecord::decode(source.clone()).expect("waiting record");
+            record
+                .triage("refuse", "reviewed", "owner", &at)
+                .expect("reviewed label");
+            let record = RequestRecord::decode(record.into_value()).expect("stored label");
+            let feedback =
+                execute_command::door_record::feedback(&record, request_core::parse_utc_time);
+            assert_eq!(feedback.labelled_at, labelled_at);
+            assert_eq!(
+                feedback.correction_pending(Some((false, Some(u128::from(set_at))))),
+                pending
+            );
+        }
+    }
+
     /// ´test:unit:workspace-retained-outcome-uses-observed-judgement-span´
     #[test]
     fn workspace_retained_outcome_uses_observed_judgement_span() {
