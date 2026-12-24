@@ -142,8 +142,14 @@ impl Backend for CodexBackend {
         std::env::var("LANE_BOXED_RUNTIME").as_deref() == Ok("1")
     }
 
-    fn records_driver_model(&self) -> bool {
-        true
+    fn model_source(&self) -> lane_lifecycle::ModelSource {
+        use lane_lifecycle::ModelSource;
+
+        if self.boxed_runtime() {
+            ModelSource::Boxed
+        } else {
+            ModelSource::Driver
+        }
     }
 
     fn command(&self, config: &Config, run_dir: &Path) -> Result<Command, String> {

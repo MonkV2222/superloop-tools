@@ -2,6 +2,17 @@
 
 use super::*;
 
+/// Source of a step's selected model.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ModelSource {
+    /// Host argument recorded before spawn.
+    Driver,
+    /// Host client initialization event.
+    Client,
+    /// Protected entry supplies its own selection.
+    Boxed,
+}
+
 pub(super) const MODEL_SELECTION_FILE: &str = "model-selection.json";
 const MAX_MODEL_SELECTION_BYTES: usize = 1_048_576;
 
@@ -183,7 +194,15 @@ fn select_model_from_prior(
     adopted: bool,
 ) -> Result<(), (&'static str, String)> {
     let required = || ("model-required", "select a model with -m MODEL".to_owned());
-    let settings = |error: io::Error| ("settings-evidence", format!("cannot write {}: {error}", run_dir.join(MODEL_SELECTION_FILE).display()));
+    let settings = |error: io::Error| {
+        (
+            "settings-evidence",
+            format!(
+                "cannot write {}: {error}",
+                run_dir.join(MODEL_SELECTION_FILE).display()
+            ),
+        )
+    };
     let request = config.model.as_ref().and_then(|model| model.to_str());
     let change = request.and_then(|model| model.strip_prefix("change:"));
     let (mut selection, mut write) = if let Some(model) = change {
@@ -280,8 +299,7 @@ pub(super) fn settle_client_model(
     events: &[u8],
     requested: Option<String>,
 ) -> io::Result<()> {
-    if backend.records_client_model()
-        && !backend.boxed_model_selection()
+    if backend.model_source() == ModelSource::Client
         && ModelSelection::read(run_dir)?.is_none()
         && let Some(model) = observed_model(backend, events, None, false)?
     {
@@ -297,9 +315,12 @@ pub(super) fn settle_client_model(
     Ok(())
 }
 
-pub(super) fn recover_client_model(backend: &dyn Backend, run_dir: &Path, prior_name: &str) -> io::Result<()> {
-    if backend.records_client_model()
-        && !backend.boxed_model_selection()
+pub(super) fn recover_client_model(
+    backend: &dyn Backend,
+    run_dir: &Path,
+    prior_name: &str,
+) -> io::Result<()> {
+    if backend.model_source() == ModelSource::Client
         && fs::read(run_dir.join(EVENT_START_FILE)).is_ok_and(|start| start == b"0\n")
         && ModelSelection::read(run_dir).is_ok_and(|record| record.is_none())
         && let Some(events) = step_events(run_dir, Some(backend))
@@ -389,7 +410,7 @@ impl ModelReport {
                 None
             }
         };
-        if backend.boxed_model_selection() {
+        if backend.model_source() == ModelSource::Boxed {
             return Self {
                 model: request.or_else(|| saved("model")).map(str::to_owned),
                 ..Self::default()
@@ -612,8 +633,8 @@ pub(super) fn model_observation_notice(backend: &dyn Backend, run_dir: &Path, mo
 
 #[cfg(test)]
 mod tests {
-    use crate::tests::FreshRunFixture;
     use crate::parse_arguments;
+    use crate::tests::FreshRunFixture;
     use std::ffi::OsString;
     use std::fs;
 
@@ -635,10 +656,26 @@ mod tests {
             super::ModelSelection::read(&fixture.0).expect("absent record"),
             None
         );
-        let mut config = parse_arguments(&["-t60", "-mchange:model-v1", "prompt"].map(OsString::from)).expect("replacement");
+        let mut config =
+            parse_arguments(&["-t60", "-mchange:model-v1", "prompt"].map(OsString::from))
+                .expect("replacement");
         config.session = Some("session".into());
-        super::select_model_from_prior(&mut config, &fixture.0, Some(super::ModelSelection { model: "model-v2".into(), requested: None, basis: "driver".into(), changed_from: Some("model-v1".into()), changed_step: Some("lost".into()) }), false).expect("cancel pending change");
-        let restored = super::ModelSelection::read(&fixture.0).expect("read replacement").expect("replacement");
+        super::select_model_from_prior(
+            &mut config,
+            &fixture.0,
+            Some(super::ModelSelection {
+                model: "model-v2".into(),
+                requested: None,
+                basis: "driver".into(),
+                changed_from: Some("model-v1".into()),
+                changed_step: Some("lost".into()),
+            }),
+            false,
+        )
+        .expect("cancel pending change");
+        let restored = super::ModelSelection::read(&fixture.0)
+            .expect("read replacement")
+            .expect("replacement");
         assert_eq!(restored.model, "model-v1");
         assert_eq!(restored.changed_step, None);
         assert_eq!(restored.changed_from, None);

@@ -734,8 +734,10 @@ impl Backend for AgyBackend {
         Ok(path)
     }
 
-    fn records_client_model(&self) -> bool {
-        true
+    fn model_source(&self) -> lane_lifecycle::ModelSource {
+        use lane_lifecycle::ModelSource;
+
+        ModelSource::Client
     }
 
     fn client_model_init(&self, line: &[u8]) -> Option<(String, Option<String>)> {

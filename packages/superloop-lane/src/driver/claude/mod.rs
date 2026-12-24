@@ -397,12 +397,15 @@ impl Backend for ClaudeBackend {
         }
     }
 
-    fn records_client_model(&self) -> bool {
-        true
-    }
+    fn model_source(&self) -> lane_lifecycle::ModelSource {
+        use lane_lifecycle::ModelSource;
 
-    fn boxed_model_selection(&self) -> bool {
-        std::env::var("LANE_BOXED_RUNTIME").as_deref() == Ok("1")
+        // Claude receives boxed selection from entry but does not use Codex's boxed runtime helper.
+        if std::env::var("LANE_BOXED_RUNTIME").as_deref() == Ok("1") {
+            ModelSource::Boxed
+        } else {
+            ModelSource::Client
+        }
     }
 
     fn client_model_init(&self, line: &[u8]) -> Option<(String, Option<String>)> {

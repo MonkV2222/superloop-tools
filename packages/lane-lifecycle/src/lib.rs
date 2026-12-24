@@ -25,6 +25,7 @@ use nix::sys::signal::{SigSet, Signal};
 
 pub mod execution_settings;
 mod model_selection;
+pub use model_selection::ModelSource;
 mod observation;
 use model_selection::*;
 pub use observation::{escape_name as escape_mailbox_name, parse_utc_instant};
@@ -222,19 +223,9 @@ pub trait Backend {
         false
     }
 
-    /// Whether this backend selects a host model before its first child starts.
-    fn records_driver_model(&self) -> bool {
-        false
-    }
-
-    /// Whether the initial client event supplies a host selection.
-    fn records_client_model(&self) -> bool {
-        false
-    }
-
-    /// Whether model selection belongs to the protected runtime entry.
-    fn boxed_model_selection(&self) -> bool {
-        self.boxed_runtime()
+    /// Identify the authority supplying the model for this step.
+    fn model_source(&self) -> ModelSource {
+        ModelSource::Boxed
     }
 
     /// Extract thread identity and model from a complete client init line.
@@ -2468,8 +2459,8 @@ fn reconstruct_finish(
             .open(run_dir.join("stderr.txt"))?;
         writeln!(stderr, "{}: {notice}", backend.name())?;
     }
+    let model = ModelReport::read(backend, run_dir, prior_name, None, Some(events));
     if status == 0 {
-        let model = ModelReport::read(backend, run_dir, prior_name, None, Some(events));
         model_observation_notice(backend, run_dir, &model);
     }
     let (wall, derivation) =
@@ -2498,14 +2489,7 @@ fn reconstruct_finish(
     {
         annotate_refusal(&mut report, &token);
     }
-    annotate_run_model(
-        &mut report,
-        backend,
-        run_text,
-        prior_name,
-        None,
-        Some(events),
-    );
+    annotate_model_and_session(&mut report, &model, None, false, None, backend, run_dir);
     atomic_write(&run_dir.join("run-report.txt"), &report)?;
     fs::remove_file(run_dir.join(backend.lock_file()))?;
     sync_directory(run_dir)
@@ -2586,14 +2570,12 @@ fn execute_with_clock(
     clock: &mut Clock,
 ) -> LaneResult {
     let initial_parent = nix::unistd::getppid();
-    let tracks_model = backend.records_driver_model() || backend.records_client_model();
-    if tracks_model
-        && let Err((class, detail)) = validate_model_selector(
-            config,
-            backend.boxed_model_selection(),
-            backend.records_driver_model(),
-        )
-    {
+    let source = backend.model_source();
+    if let Err((class, detail)) = validate_model_selector(
+        config,
+        source == ModelSource::Boxed,
+        source == ModelSource::Driver,
+    ) {
         return model_refusal(backend, config, refused_dir(config), class, &detail);
     }
     let execution_evidence = match backend.execution_evidence() {
@@ -2688,8 +2670,7 @@ fn execute_with_clock(
         }
         return result;
     };
-    if tracks_model
-        && !backend.boxed_model_selection()
+    if source != ModelSource::Boxed
         && let Some(session) = config.session()
         && let Err(error) = check_resume_boundary(backend, &run_dir, session, config.name())
     {
@@ -2708,14 +2689,10 @@ fn execute_with_clock(
         );
     }
     let mut effective = config.clone();
-    let selection = if backend.boxed_model_selection() {
-        Ok(())
-    } else if backend.records_driver_model() {
-        select_driver_model(&mut effective, &run_dir, false)
-    } else if backend.records_client_model() && !fresh {
-        select_client_resume(backend, &mut effective, &run_dir)
-    } else {
-        Ok(())
+    let selection = match source {
+        ModelSource::Driver => select_driver_model(&mut effective, &run_dir, false),
+        ModelSource::Client if !fresh => select_client_resume(backend, &mut effective, &run_dir),
+        ModelSource::Client | ModelSource::Boxed => Ok(()),
     };
     if let Err((class, detail)) = selection {
         let result = model_refusal(backend, config, &run_text, class, &detail);
@@ -3296,23 +3273,6 @@ fn execute_with_clock(
                 .extend_from_slice(&unwritten_message_diagnostic(backend.name(), &path, &error)),
         }
     }
-    let mut report = report_bytes(
-        effective.name(),
-        status,
-        wall,
-        effective.budget,
-        verdict,
-        suspend_gap,
-        &run_text,
-    );
-    annotate_suspend_resumes(&mut report, suspend_resumes);
-    annotate_capacity_attempts(&mut report, capacity_seen, attempts, &capacity_waits);
-    if let Some(count) = step_region
-        .as_deref()
-        .and_then(|events| backend.denied_actions(events))
-    {
-        annotate_denied_actions(&mut report, count);
-    }
     let attempt_wall = (failed_result && !zero_exit_terminal_error)
         .then(|| step_attempt_wall(backend, &run_dir))
         .flatten();
@@ -3338,53 +3298,32 @@ fn execute_with_clock(
         stderr_published: diagnostic.is_some(),
     }
     .select();
-    if let Some(cause) = &cause {
-        annotate_cause(&mut report, cause);
-    }
-    if let Some(evidence) = &execution_evidence {
-        execution_settings::annotate(&mut report, evidence);
-    }
-    annotate_model_and_session(
-        &mut report,
-        &model,
-        session_load.as_ref(),
-        session_load_written,
-        refusal.as_deref(),
-        backend,
-        &run_dir,
-    );
-    let publication = atomic_write(&run_dir.join("run-report.txt"), &report);
-    if publication.is_ok() {
-        let _ignored = lock.record_finished(&run_dir);
-    }
-    backend.step_released(&run_dir);
-    drop(lock);
-    if publication.is_err() {
-        let mut failed_report = report_bytes(
+    let compose_report = |status, verdict| {
+        let mut report = report_bytes(
             effective.name(),
-            1,
+            status,
             wall,
             effective.budget,
-            Verdict::Failed,
+            verdict,
             suspend_gap,
             &run_text,
         );
-        annotate_suspend_resumes(&mut failed_report, suspend_resumes);
-        annotate_capacity_attempts(&mut failed_report, capacity_seen, attempts, &capacity_waits);
+        annotate_suspend_resumes(&mut report, suspend_resumes);
+        annotate_capacity_attempts(&mut report, capacity_seen, attempts, &capacity_waits);
         if let Some(count) = step_region
             .as_deref()
             .and_then(|events| backend.denied_actions(events))
         {
-            annotate_denied_actions(&mut failed_report, count);
+            annotate_denied_actions(&mut report, count);
         }
         if let Some(cause) = &cause {
-            annotate_cause(&mut failed_report, cause);
+            annotate_cause(&mut report, cause);
         }
         if let Some(evidence) = &execution_evidence {
-            execution_settings::annotate(&mut failed_report, evidence);
+            execution_settings::annotate(&mut report, evidence);
         }
         annotate_model_and_session(
-            &mut failed_report,
+            &mut report,
             &model,
             session_load.as_ref(),
             session_load_written,
@@ -3392,6 +3331,17 @@ fn execute_with_clock(
             backend,
             &run_dir,
         );
+        report
+    };
+    let report = compose_report(status, verdict);
+    let publication = atomic_write(&run_dir.join("run-report.txt"), &report);
+    if publication.is_ok() {
+        let _ignored = lock.record_finished(&run_dir);
+    }
+    backend.step_released(&run_dir);
+    drop(lock);
+    if publication.is_err() {
+        let failed_report = compose_report(1, Verdict::Failed);
         return LaneResult {
             status: 1,
             report: failed_report,
@@ -4924,8 +4874,7 @@ fn run_child(
         return Ok(ChildResult::NotStarted(signal));
     }
     let _observation_write = record_charter_observation(backend, config, run_dir);
-    let host_model = (backend.records_driver_model() || backend.records_client_model())
-        && !backend.boxed_model_selection();
+    let host_model = backend.model_source() != ModelSource::Boxed;
     let policy_write = record_step_policy(config, run_dir, host_model);
     if host_model && let Err(error) = policy_write {
         return Err(format!("settings-evidence: {error}"));
