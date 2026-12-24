@@ -5,12 +5,73 @@ use serde_json::{Value, json};
 
 #[derive(Debug)]
 pub struct RecordError {
-    pub kind: &'static str,
+    pub kind: RecordErrorKind,
     pub detail: String,
 }
 
+/// Closed refusal names emitted by stored door record operations.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RecordErrorKind {
+    RequestsRecordRefusal,
+    RequestsStateRefusal,
+    DoorModeFloorRefusal,
+    DoorModeSettingRefusal,
+    DoorModeEvidenceRefusal,
+    ExecuteCommandVerdictShape,
+    ExecuteCommandRequestShape,
+    ExecuteCommandRecordShape,
+    DoorModeRecordRefusal,
+    DoorAgentInputLimit,
+    RequestsReviewIdRefusal,
+    RequestsRewriteRequired,
+}
+
+impl RecordErrorKind {
+    fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "requests-record-refusal" => Self::RequestsRecordRefusal,
+            "requests-state-refusal" => Self::RequestsStateRefusal,
+            "door-mode-floor-refusal" => Self::DoorModeFloorRefusal,
+            "door-mode-setting-refusal" => Self::DoorModeSettingRefusal,
+            "door-mode-evidence-refusal" => Self::DoorModeEvidenceRefusal,
+            "execute-command-verdict-shape" => Self::ExecuteCommandVerdictShape,
+            "execute-command-request-shape" => Self::ExecuteCommandRequestShape,
+            "execute-command-record-shape" => Self::ExecuteCommandRecordShape,
+            "door-mode-record-refusal" => Self::DoorModeRecordRefusal,
+            "door-agent-input-limit" => Self::DoorAgentInputLimit,
+            "requests-review-id-refusal" => Self::RequestsReviewIdRefusal,
+            "requests-rewrite-required" => Self::RequestsRewriteRequired,
+            _ => return None,
+        })
+    }
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::RequestsRecordRefusal => "requests-record-refusal",
+            Self::RequestsStateRefusal => "requests-state-refusal",
+            Self::DoorModeFloorRefusal => "door-mode-floor-refusal",
+            Self::DoorModeSettingRefusal => "door-mode-setting-refusal",
+            Self::DoorModeEvidenceRefusal => "door-mode-evidence-refusal",
+            Self::ExecuteCommandVerdictShape => "execute-command-verdict-shape",
+            Self::ExecuteCommandRequestShape => "execute-command-request-shape",
+            Self::ExecuteCommandRecordShape => "execute-command-record-shape",
+            Self::DoorModeRecordRefusal => "door-mode-record-refusal",
+            Self::DoorAgentInputLimit => "door-agent-input-limit",
+            Self::RequestsReviewIdRefusal => "requests-review-id-refusal",
+            Self::RequestsRewriteRequired => "requests-rewrite-required",
+        }
+    }
+}
+
+impl PartialEq<&str> for RecordErrorKind {
+    fn eq(&self, other: &&str) -> bool {
+        self.name() == *other
+    }
+}
+
 impl RecordError {
-    pub fn input(kind: &'static str, detail: impl Into<String>) -> Self {
+    fn input(kind: RecordErrorKind, detail: impl Into<String>) -> Self {
         Self {
             kind,
             detail: detail.into(),
@@ -18,24 +79,30 @@ impl RecordError {
     }
 }
 
+/// The detail may contain record-controlled text. Display is diagnostic only;
+/// a caller publishing a single-line refusal must escape it at that boundary.
 impl std::fmt::Display for RecordError {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(out, "{}: {}", self.kind, self.detail)
+        write!(out, "{}: {}", self.kind.name(), self.detail)
     }
 }
 
 impl std::error::Error for RecordError {}
 
+/// Maximum retained workspace output size.
 pub const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum declared upload output size.
 pub const MAX_UPLOAD_OUTPUT_LIMIT: u64 = 1024 * 1024 * 1024;
+/// Maximum recorded first stderr line size.
 pub const STDERR_FIRST_LINE_BYTES: usize = 1024;
+/// Maximum recorded stderr tail size.
 pub const STDERR_TAIL_BYTES: usize = 4096;
 
 /// Bind stored request identity and context to their observed SHA-256 digests.
 ///
 /// # Panics
-/// Panics only if the SHA-256 formatter produces text of a length other than
-/// 64 bytes, which its fixed-size output cannot arrange.
+/// Panics only if a digest exceeds the text bound, which the fixed SHA-256
+/// representation cannot arrange.
 #[must_use]
 pub fn binding(source: &Value) -> Binding {
     let context = if source.get("id").is_some() && source.get("loop").is_some() {
@@ -70,6 +137,9 @@ pub fn binding(source: &Value) -> Binding {
 }
 
 /// Translate a rejected command shape into the stored record refusal.
+///
+/// # Panics
+/// Panics if supplied a shape refusal outside the closed door command vocabulary.
 #[must_use]
 pub fn shape_error(error: ShapeError) -> RecordError {
     refusal(error.0, "invalid command observation")
@@ -100,6 +170,7 @@ pub fn accept(verdict: Option<Verdict>) -> Result<(), RecordError> {
     Err(refusal(name, verdict.reason.as_str()))
 }
 
+/// Validate runner diagnostics, including the first stderr line; absence means unrecorded.
 #[must_use]
 pub fn valid_runner_fields(value: &Value) -> bool {
     let exit = &value["agent_runner_exit"];
@@ -236,54 +307,39 @@ pub const RECORD_KEYS: [&str; 20] = [
 ];
 
 fn refusal(kind: &'static str, detail: impl Into<String>) -> RecordError {
-    RecordError::input(kind, detail)
+    RecordError::input(
+        RecordErrorKind::from_name(kind).expect("closed record refusal name"),
+        detail,
+    )
 }
 
 #[must_use]
-pub fn exact(value: &Value, keys: &[&str]) -> bool {
+fn exact(value: &Value, keys: &[&str]) -> bool {
     value.as_object().is_some_and(|object| {
         object.len() == keys.len() && keys.iter().all(|key| object.contains_key(*key))
     })
 }
 
 #[must_use]
-pub fn word(value: &Value, limit: usize) -> bool {
+fn word(value: &Value, limit: usize) -> bool {
     value
         .as_str()
         .is_some_and(|word| !word.is_empty() && word.len() <= limit)
 }
 
-/// Door modes ordered from strictest to least strict.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
-    Audit,
-    Enforce,
-    Allow,
-}
+pub use crate::policy::DoorMode as Mode;
 
 impl Mode {
-    /// Decode the caller's existing closed mode spelling through the domain.
+    /// Decode a stored mode spelling.
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
-        crate::policy::DoorMode::from_record(Some(value))
-            .ok()
-            .map(Self::from)
+        Self::from_record(Some(value)).ok()
     }
 
-    /// Caller encoding of the shared door policy mode.
+    /// The domain mode itself, retained for lane callers.
     #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        self.domain().as_str()
-    }
-
-    #[must_use]
-    pub const fn domain(self) -> crate::policy::DoorMode {
-        use crate::policy::DoorMode;
-        match self {
-            Self::Audit => DoorMode::Audit,
-            Self::Enforce => DoorMode::Enforce,
-            Self::Allow => DoorMode::Allow,
-        }
+    pub const fn domain(self) -> Self {
+        self
     }
 
     /// Validate the mode against the registered floor through shared policy.
@@ -292,22 +348,8 @@ impl Mode {
     /// Refuses a setting below the registry grant.
     pub fn within(self, floor: Self) -> Result<Self, RecordError> {
         let binding = binding(&json!({"mode":self.as_str(),"floor":floor.as_str()}));
-        accept(
-            crate::policy::mode_floor(&binding, self.domain(), floor.domain())
-                .map_err(shape_error)?,
-        )?;
+        accept(crate::policy::mode_floor(&binding, self, floor).map_err(shape_error)?)?;
         Ok(self)
-    }
-}
-
-impl From<crate::policy::DoorMode> for Mode {
-    fn from(mode: crate::policy::DoorMode) -> Self {
-        use crate::policy::DoorMode;
-        match mode {
-            DoorMode::Audit => Self::Audit,
-            DoorMode::Enforce => Self::Enforce,
-            DoorMode::Allow => Self::Allow,
-        }
     }
 }
 
@@ -722,6 +764,10 @@ pub fn unobserved_ending() -> Value {
 }
 
 /// Discard pending placeholders when no terminal measurement was observed.
+/// Clear measured effect fields when a workspace ending is unknown.
+///
+/// # Panics
+/// Panics if `effect` is not an object, which a decoded effect cannot arrange.
 pub fn unknown_effect_measurements(effect: &mut Value) {
     for key in [
         "stdin_bytes",
@@ -766,7 +812,7 @@ fn valid_workspace_route_write(value: &Value, route: &Value) -> bool {
 }
 
 #[must_use]
-pub fn valid_ending(value: &Value) -> bool {
+fn valid_ending(value: &Value) -> bool {
     let remote = &value["remote"];
     let mut keys = vec![
         "cause",
@@ -1545,21 +1591,98 @@ fn label_valid(label: &Value, record: &Value) -> bool {
             || !record["review"].is_null() && label["review_id"] == record["review"]["id"])
 }
 
-/// Interpret the label instant used by feedback, accepting the stored decimal
-/// form and the caller's existing UTC reader.
+/// Render an epoch nanosecond reading in the fixed UTC review representation.
 #[must_use]
-pub fn label_time(at: &str, parse_utc: fn(&str) -> Option<u64>) -> Option<u128> {
+pub fn utc_time(ns: u64) -> String {
+    let seconds = ns / 1_000_000_000;
+    let (year, month, day) = civil_date(seconds / 86_400);
+    let day_seconds = seconds % 86_400;
+    let hour = day_seconds / 3_600;
+    let minute = day_seconds % 3_600 / 60;
+    let second = day_seconds % 60;
+    format!(
+        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{:09}Z",
+        ns % 1_000_000_000
+    )
+}
+
+/// Decode exactly the fixed UTC representation emitted by [`utc_time`].
+#[must_use]
+pub fn parse_utc_time(at: &str) -> Option<u64> {
+    let bytes = at.as_bytes();
+    if bytes.len() != 30
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+        || bytes[19] != b'.'
+        || bytes[29] != b'Z'
+    {
+        return None;
+    }
+    let digits = |start, end| at.get(start..end)?.parse::<u64>().ok();
+    let year = digits(0, 4)?;
+    let month = digits(5, 7)?;
+    let day = digits(8, 10)?;
+    let hour = digits(11, 13)?;
+    let minute = digits(14, 16)?;
+    let second = digits(17, 19)?;
+    let fraction = digits(20, 29)?;
+    if !(1970..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return None;
+    }
+    let year_prime = year - u64::from(month <= 2);
+    let era = year_prime / 400;
+    let year_of_era = year_prime - era * 400;
+    let month_prime = if month > 2 { month - 3 } else { month + 9 };
+    let day_of_year = (153 * month_prime + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = (era * 146_097 + day_of_era).checked_sub(719_468)?;
+    let ns = days
+        .checked_mul(86_400)?
+        .checked_add(hour * 3_600 + minute * 60 + second)?
+        .checked_mul(1_000_000_000)?
+        .checked_add(fraction)?;
+    (utc_time(ns) == at).then_some(ns)
+}
+
+fn civil_date(days_since_epoch: u64) -> (u64, u64, u64) {
+    let days = days_since_epoch + 719_468;
+    let era = days / 146_097;
+    let day_of_era = days - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let mut year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = if month_prime < 10 {
+        month_prime + 3
+    } else {
+        month_prime - 9
+    };
+    year += u64::from(month <= 2);
+    (year, month, day)
+}
+
+/// Interpret the label instant used by feedback, accepting decimal and fixed UTC forms.
+#[must_use]
+pub fn label_time(at: &str) -> Option<u128> {
     at.parse::<u128>()
         .ok()
-        .or_else(|| parse_utc(at).map(u128::from))
+        .or_else(|| parse_utc_time(at).map(u128::from))
 }
 
 /// Interpret feedback only from a fully decoded stored record.
 #[must_use]
-pub fn feedback(
-    record: &RequestRecord,
-    parse_utc: fn(&str) -> Option<u64>,
-) -> crate::learning::Feedback {
+pub fn feedback(record: &RequestRecord) -> crate::learning::Feedback {
     let value = record.value();
     let decision = |value: &Value| match value.as_str() {
         Some("allow") => Some(Judgement::Allow),
@@ -1574,7 +1697,7 @@ pub fn feedback(
         treatment: decision(&value["label"]["treatment"]),
         labelled_at: value["label"]["at"]
             .as_str()
-            .and_then(|at| label_time(at, parse_utc)),
+            .and_then(|at| label_time(at)),
     }
 }
 
@@ -1584,10 +1707,7 @@ pub fn feedback(
 /// Panics only if a record passed the closed decoder with an unknown effect
 /// state, which callers cannot arrange through `RequestRecord::decode`.
 #[must_use]
-pub fn door_request_view(
-    record: &RequestRecord,
-    parse_utc: fn(&str) -> Option<u64>,
-) -> crate::learning::DoorRequestView<'_> {
+fn door_request_view(record: &RequestRecord) -> crate::learning::DoorRequestView<'_> {
     use crate::learning::{DoorEffect, DoorRequestView};
     let value = record.value();
     let effect = match value["effect"]["state"].as_str() {
@@ -1606,630 +1726,38 @@ pub fn door_request_view(
         class: value["class"].as_str().unwrap_or_default(),
         operation: value["operation"].as_str().unwrap_or_default(),
         shape_key: value["shape_key"].as_str().unwrap_or_default(),
-        feedback: feedback(record, parse_utc),
+        feedback: feedback(record),
         effect,
         owner_state: value["state"].as_str(),
     }
 }
 
-pub mod judgement {
-    use super::{Value, json};
-    pub fn initialize(record: &mut Value) {
-        record["effect"]["ending"] = super::unobserved_ending();
-        record["schema"] = json!(6);
-        let source = if matches!(
-            record["would_do"]["decision"].as_str(),
-            Some("allow" | "refuse")
-        ) {
-            "fast-lane"
-        } else {
-            "superloop"
-        };
-        for key in KEYS {
-            record[key] = Value::Null;
-        }
-        record["would_do_source"] = json!(source);
-        record["decision_tier"] = json!(if record["label"].is_null() {
-            source
-        } else {
-            "superloop"
-        });
-    }
-
-    pub const REGISTERED_RECEIVE_RULE: &str = "registered-receive-transport";
-    pub const KEYS: [&str; 12] = [
-        "decision_tier",
-        "would_do_source",
-        "matched_rule",
-        "agent_verdict",
-        "agent_scope",
-        "agent_reason",
-        "agent_model",
-        "agent_configured_model",
-        "agent_wall_ms",
-        "agent_status",
-        "rubric_digest",
-        "agent_observations",
-    ];
-    fn registered_receive_rule(record: &Value) -> bool {
-        let rule = &record["matched_rule"];
-        record["would_do_source"] == "transport-rule"
-            && (record["decision_tier"] == "transport-rule"
-                || (!record["label"].is_null() && record["decision_tier"] == "superloop"))
-            && record["class"] == "ssh"
-            && record["operation"] == "git-receive"
-            && record["would_do"]["decision"] == "allow"
-            && record["would_do"]["reason"] == REGISTERED_RECEIVE_RULE
-            && super::exact(rule, &["rule", "mirror_ref"])
-            && rule["rule"] == REGISTERED_RECEIVE_RULE
-            && rule["mirror_ref"] == record["mirror_ref"]
-    }
-
-    fn workspace_quick_rule(record: &Value) -> bool {
-        let rule = &record["matched_rule"];
-        record["schema"] == 7
-            && record["class"] == "compute"
-            && record["operation"] == "compute-workspace"
-            && record["would_do_source"] == "quick-rule"
-            && (record["decision_tier"] == "quick-rule"
-                || (!record["label"].is_null() && record["decision_tier"] == "superloop"))
-            && record["would_do"]["decision"] == "allow"
-            && super::exact(rule, &["rule", "policy_digest"])
-            && super::word(&rule["rule"], 160)
-            && rule["policy_digest"]
-                == record["effect"]["workspace"]["grant"]["quick_policy_digest"]
-            && record["would_do"]["reason"] == rule["rule"]
-    }
-
-    fn valid_observations(value: &Value) -> bool {
-        value.is_null()
-            || (value.is_object()
-                && serde_json::to_vec(value).is_ok_and(|bytes| bytes.len() <= 65_536))
-    }
-
-    #[must_use]
-    pub fn valid(record: &Value) -> bool {
-        if !valid_observations(&record["agent_observations"]) || !super::valid_runner_fields(record)
-        {
-            return false;
-        }
-        if !matches!(
-            record["decision_tier"].as_str(),
-            Some("fast-lane" | "agent" | "superloop" | "transport-rule" | "quick-rule")
-        ) || !matches!(
-            record["would_do_source"].as_str(),
-            Some("fast-lane" | "agent" | "superloop" | "transport-rule" | "quick-rule")
-        ) {
-            return false;
-        }
-        if (!record["label"].is_null() && record["decision_tier"] != "superloop")
-            || (record["label"].is_null() && record["decision_tier"] != record["would_do_source"])
-        {
-            return false;
-        }
-        let rule = &record["matched_rule"];
-        if !rule.is_null()
-            && !registered_receive_rule(record)
-            && !workspace_quick_rule(record)
-            && (!super::exact(rule, &["class", "operation", "shape_key", "request_ids"])
-                || rule["class"] != record["class"]
-                || rule["operation"] != record["operation"]
-                || rule["shape_key"] != record["shape_key"]
-                || record["would_do_source"] != "fast-lane"
-                || rule["request_ids"].as_array().is_none_or(|ids| {
-                    ids.is_empty()
-                        || ids.len() > 16_384
-                        || ids.iter().any(|id| !super::word(id, 160))
-                }))
-        {
-            return false;
-        }
-        if record["would_do_source"] != "agent" {
-            return record.get("agent_runner_exit").is_none()
-                && record.get("agent_runner_stderr_tail").is_none()
-                && KEYS[3..].iter().all(|key| record[*key].is_null())
-                && match record["would_do_source"].as_str() {
-                    Some("fast-lane") => matches!(
-                        record["would_do"]["decision"].as_str(),
-                        Some("allow" | "refuse")
-                    ),
-                    Some("superloop") => record["would_do"]["decision"] == "undecided",
-                    Some("transport-rule") => registered_receive_rule(record),
-                    Some("quick-rule") => workspace_quick_rule(record),
-                    _ => false,
-                };
-        }
-        matches!(
-            record["agent_verdict"].as_str(),
-            Some("allow" | "refuse" | "refer")
-        ) && matches!(record["agent_scope"].as_str(), Some("loop" | "estate"))
-            && record["agent_reason"]
-                .as_str()
-                .is_some_and(|s| !s.trim().is_empty() && s.len() <= 1024)
-            && matches!(
-                record["agent_status"].as_str(),
-                Some("verdict" | "failure" | "invalid-output" | "timeout")
-            )
-            && (record["agent_status"] == "verdict" || record["agent_verdict"] == "refer")
-            && record["agent_wall_ms"].as_u64().is_some()
-            && ["agent_model", "agent_configured_model"].iter().all(|key| {
-                record[*key].is_null()
-                    || record[*key]
-                        .as_str()
-                        .is_some_and(|s| !s.is_empty() && s.len() <= 256)
-            })
-            && (record["rubric_digest"].is_null()
-                || record["rubric_digest"]
-                    .as_str()
-                    .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())))
-            && record["would_do"]["decision"] == record["agent_verdict"]
-            && record["would_do"]["reason"] == record["agent_reason"]
-    }
-
-    fn invalid_runner_field(record: &Value) -> &'static str {
-        let mut with_line = record.clone();
-        with_line["agent_runner_first_line"] = json!("");
-        if super::valid_runner_fields(&with_line) {
-            return "agent_runner_first_line";
-        }
-        let mut without_tail = record.clone();
-        if let Some(object) = without_tail.as_object_mut() {
-            object.remove("agent_runner_stderr_tail");
-        }
-        if super::valid_runner_fields(&without_tail) {
-            "agent_runner_stderr_tail"
-        } else {
-            "agent_runner_exit"
-        }
-    }
-
-    #[must_use]
-    pub fn invalid_field(record: &Value) -> &'static str {
-        for key in ["decision_tier", "would_do_source"] {
-            if !matches!(
-                record[key].as_str(),
-                Some("fast-lane" | "agent" | "superloop" | "transport-rule" | "quick-rule")
-            ) {
-                return key;
-            }
-        }
-        if (!record["label"].is_null() && record["decision_tier"] != "superloop")
-            || (record["label"].is_null() && record["decision_tier"] != record["would_do_source"])
-        {
-            return "decision_tier differs from label or would_do_source";
-        }
-        if !super::valid_runner_fields(record) {
-            return invalid_runner_field(record);
-        }
-        if record["would_do_source"] != "agent" {
-            for key in ["agent_runner_exit", "agent_runner_stderr_tail"] {
-                if record.get(key).is_some() {
-                    return key;
-                }
-            }
-            for key in &KEYS[3..] {
-                if !record[*key].is_null() {
-                    return key;
-                }
-            }
-            return "matched_rule or would_do.decision differs from would_do_source";
-        }
-        for (key, accepted) in [
-            (
-                "agent_verdict",
-                matches!(
-                    record["agent_verdict"].as_str(),
-                    Some("allow" | "refuse" | "refer")
-                ),
-            ),
-            (
-                "agent_scope",
-                matches!(record["agent_scope"].as_str(), Some("loop" | "estate")),
-            ),
-            (
-                "agent_reason",
-                record["agent_reason"]
-                    .as_str()
-                    .is_some_and(|s| !s.trim().is_empty() && s.len() <= 1024),
-            ),
-            (
-                "agent_status",
-                matches!(
-                    record["agent_status"].as_str(),
-                    Some("verdict" | "failure" | "invalid-output" | "timeout")
-                ),
-            ),
-            ("agent_wall_ms", record["agent_wall_ms"].as_u64().is_some()),
-            (
-                "agent_observations",
-                valid_observations(&record["agent_observations"]),
-            ),
-        ] {
-            if !accepted {
-                return key;
-            }
-        }
-        for key in ["agent_model", "agent_configured_model"] {
-            if !record[key].is_null()
-                && !record[key]
-                    .as_str()
-                    .is_some_and(|s| !s.is_empty() && s.len() <= 256)
-            {
-                return key;
-            }
-        }
-        if !record["rubric_digest"].is_null()
-            && !record["rubric_digest"]
-                .as_str()
-                .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        {
-            return "rubric_digest";
-        }
-        if record["agent_status"] != "verdict" && record["agent_verdict"] != "refer" {
-            return "agent_verdict differs from agent_status";
-        }
-        if record["would_do"]["decision"] != record["agent_verdict"] {
-            return "would_do.decision differs from agent_verdict";
-        }
-        if record["would_do"]["reason"] != record["agent_reason"] {
-            return "would_do.reason differs from agent_reason";
-        }
-        "matched_rule"
-    }
+/// Calculate a door contribution from decoded records and checked owner rows.
+///
+/// # Errors
+/// Refuses inconsistent checked evidence, invalid stored groups and arithmetic faults.
+///
+/// # Panics
+/// Panics only if a decoded record has an unknown effect state, which the closed decoder
+/// cannot arrange.
+pub fn door_contribution(
+    before: Option<&RequestRecord>,
+    after: &RequestRecord,
+    checked: crate::learning::CheckedContributionRows,
+    learned: crate::learning::CheckedLearnedRows<'_>,
+) -> Result<crate::learning::DoorContribution, crate::learning::DoorContributionError> {
+    crate::learning::calculate_door_contributions(
+        crate::learning::DoorContributionView {
+            before: before.map(door_request_view),
+            after: door_request_view(after),
+        },
+        checked,
+        learned,
+    )
 }
+
+/// Closed judgement fields of a stored door record.
+pub mod judgement;
 
 #[cfg(test)]
-mod tests {
-    use std::cell::Cell;
-
-    use serde_json::{Value, json};
-
-    use super::{Mode, ModeSetting, RequestRecord};
-
-    thread_local! {
-        static HASHED_BYTES: Cell<usize> = const { Cell::new(0) };
-    }
-
-    fn count_digest_bytes(bytes: usize) {
-        HASHED_BYTES.with(|count| count.set(count.get() + bytes));
-    }
-
-    /// ´test:unit:label-time-accepts-decimal-and-caller-utc-reader´
-    #[test]
-    fn label_time_accepts_decimal_and_caller_utc_reader() {
-        fn utc_reader(text: &str) -> Option<u64> {
-            (text == "utc-instant").then_some(42)
-        }
-        assert_eq!(super::label_time("41", utc_reader), Some(41));
-        assert_eq!(super::label_time("utc-instant", utc_reader), Some(42));
-        assert_eq!(super::label_time("unknown", utc_reader), None);
-
-        for (at, expected) in [
-            ("41", Some(41)),
-            ("utc-instant", Some(42)),
-            ("unknown", None),
-        ] {
-            let mut record = waiting("R", "1a", 3000, Mode::Audit);
-            record
-                .triage("refuse", "reviewed", "owner", at)
-                .expect("label on waiting request");
-            let record = RequestRecord::decode(record.into_value()).expect("stored label");
-            let feedback = super::feedback(&record, utc_reader);
-            assert!(feedback.is_correction());
-            assert_eq!(feedback.labelled_at, expected);
-        }
-    }
-
-    /// ´test:unit:record-decode-digest-is-observed´
-    #[test]
-    fn record_decode_digest_is_observed() {
-        let value = waiting("R", "1a", 3000, Mode::Audit).into_value();
-        HASHED_BYTES.with(|count| count.set(0));
-        crate::rubric::set_thread_digest_observer(Some(count_digest_bytes));
-        let result = RequestRecord::decode(value);
-        crate::rubric::set_thread_digest_observer(None);
-        assert!(result.is_ok());
-        assert!(HASHED_BYTES.with(Cell::get) > 0);
-    }
-
-    /// ´test:unit:door-view-requires-a-decoded-record´
-    #[test]
-    fn door_view_requires_a_decoded_record() {
-        let record = waiting("R", "1a", 3000, Mode::Audit);
-        let view = super::door_request_view(&record, |_| None);
-        assert_eq!(view.id, "R:1a");
-        assert_eq!(view.effect, crate::learning::DoorEffect::Pending);
-
-        let mut malformed = record.into_value();
-        malformed["effect"]["state"] = json!("unsupported");
-        assert!(RequestRecord::decode(malformed).is_err());
-    }
-
-    /// ´test:unit:workspace-route-ending-counts-and-order-are-strict´
-    #[test]
-    fn workspace_route_ending_counts_and_order_are_strict() {
-        let mut ending = super::unobserved_ending();
-        ending["workspace_route"] = json!({"receipt_ms":0,"node_start_ms":10,
-            "terminal_ms":20,"final_frame_ms":30,
-            "final_frame_attempts":1,"final_frame_successes":1});
-        ending["final_write"] = json!("succeeded-locally");
-        assert!(super::valid_ending(&ending));
-        ending["final_write"] = json!("failed");
-        assert!(!super::valid_ending(&ending));
-        ending["workspace_route"]["final_frame_ms"] = Value::Null;
-        ending["workspace_route"]["final_frame_successes"] = json!(0);
-        assert!(super::valid_ending(&ending));
-        ending["final_write"] = json!("unknown");
-        assert!(!super::valid_ending(&ending));
-        ending["workspace_route"]["final_frame_attempts"] = Value::Null;
-        ending["workspace_route"]["final_frame_successes"] = Value::Null;
-        assert!(super::valid_ending(&ending));
-        ending["final_write"] = json!("not-attempted");
-        ending["workspace_route"]["final_frame_attempts"] = json!(0);
-        ending["workspace_route"]["final_frame_successes"] = json!(0);
-        assert!(super::valid_ending(&ending));
-        ending["final_write"] = json!("succeeded-locally");
-        ending["workspace_route"]["final_frame_ms"] = json!(30);
-        ending["workspace_route"]["final_frame_attempts"] = json!(1);
-        ending["workspace_route"]["final_frame_successes"] = json!(1);
-        ending["workspace_route"]["final_frame_successes"] = json!(2);
-        assert!(!super::valid_ending(&ending));
-        ending["workspace_route"]["final_frame_successes"] = json!(1);
-        ending["workspace_route"]["terminal_ms"] = json!(5);
-        assert!(!super::valid_ending(&ending));
-        ending["workspace_route"]["terminal_ms"] = json!(20);
-        ending["workspace_route"]["extra"] = json!(true);
-        assert!(!super::valid_ending(&ending));
-    }
-
-    /// ´test:unit:request-output-evidence-is-optional-and-strict´
-    #[test]
-    fn request_output_evidence_is_optional_and_strict() {
-        let mut original = waiting("R", "1a", 3000, Mode::Audit).into_value();
-        for key in ["bound", "output_bytes"] {
-            original["effect"]
-                .as_object_mut()
-                .expect("effect")
-                .remove(key);
-        }
-        assert!(RequestRecord::decode(original.clone()).is_ok());
-        for bound in [1, super::MAX_UPLOAD_OUTPUT_LIMIT] {
-            let mut record = original.clone();
-            record["effect"]["bound"] = json!(bound);
-            record["effect"]["output_bytes"] = json!(super::MAX_UPLOAD_OUTPUT_LIMIT + 1);
-            assert!(RequestRecord::decode(record).is_ok());
-        }
-        for (key, good, bad) in [
-            (
-                "bound",
-                json!(16_777_216),
-                vec![
-                    json!(0),
-                    json!(-1),
-                    json!(super::MAX_UPLOAD_OUTPUT_LIMIT + 1),
-                    json!(1.5),
-                    json!("16"),
-                    Value::Null,
-                ],
-            ),
-            (
-                "output_bytes",
-                json!(16_785_408),
-                vec![json!(-1), json!(1.5), json!("16"), Value::Null],
-            ),
-        ] {
-            let mut record = original.clone();
-            record["effect"][key] = good;
-            let unpaired =
-                RequestRecord::decode(record.clone()).expect_err("unpaired output evidence");
-            assert_eq!(unpaired.kind, "requests-record-refusal");
-            assert!(unpaired.detail.contains("must be present together"));
-            record["effect"][if key == "bound" {
-                "output_bytes"
-            } else {
-                "bound"
-            }] = json!(16_777_216);
-            assert!(RequestRecord::decode(record.clone()).is_ok());
-            for value in bad {
-                record["effect"][key] = value;
-                assert!(RequestRecord::decode(record.clone()).is_err());
-            }
-        }
-    }
-
-    /// ´test:unit:request-ref-packet-evidence-is-optional-and-strict´
-    #[test]
-    fn request_ref_packet_evidence_is_optional_and_strict() {
-        let mut record = waiting("R", "1a", 3000, Mode::Audit).into_value();
-        record["operation"] = json!("git-receive");
-        record["effect"]["state"] = json!("refused");
-        record["effect"]["reason"] = json!("door-changed-ref-refusal");
-        record["effect"]["ref_check"] = json!("refused");
-        assert!(RequestRecord::decode(record.clone()).is_ok());
-        record["effect"]["ref_packet"] = json!({"word_count":2,"first_word":"shallow"});
-        assert!(RequestRecord::decode(record.clone()).is_ok());
-        for invalid in [
-            Value::Null,
-            json!({}),
-            json!({"word_count":65_537,"first_word":"shallow"}),
-            json!({"word_count":-1,"first_word":"shallow"}),
-            json!({"word_count":2.5,"first_word":"shallow"}),
-            json!({"word_count":2,"first_word":"x".repeat(65)}),
-            json!({"word_count":2,"first_word":"bad\nword"}),
-            json!({"word_count":2,"first_word":"shallow","pack":"secret"}),
-        ] {
-            record["effect"]["ref_packet"] = invalid;
-            assert!(RequestRecord::decode(record.clone()).is_err());
-        }
-    }
-
-    pub fn waiting(run: &str, nonce: &str, worker_uid: u32, floor: Mode) -> RequestRecord {
-        let first = ModeSetting::first(Mode::Audit, floor, "owner", "first setting from row", "1")
-            .expect("first setting");
-        let mut value = json!({
-            "schema":3,"id":format!("{run}:{nonce}"),"loop":"alpha","run":run,
-            "worker_uid":worker_uid,"class":"git","shape_key":"git:upload",
-            "operation":"git-upload","mirror_ref":"refs/heads/lane/alpha",
-            "mode":"audit","floor":floor.as_str(),"class_setting":first.value(),
-            "loop_setting":first.value(),"would_do":{"decision":"allow","reason":"read-only fetch"},
-            "effect":{"state":"pending","reason":null,"exit_status":null,"ref_check":null,"stdin_bytes":0,"bound":16_777_216,"output_bytes":0,
-                "stdout_bytes":0,"stderr_bytes":0,"queue_wall_seconds":null,
-                "mediation_wall_seconds":0.0,"compute_wall_seconds":0.0},
-            "state":"waiting","mark_reason":null,"review":null,"label":null,"filed_at":"1"
-        });
-        super::judgement::initialize(&mut value);
-        RequestRecord::decode(value).expect("waiting request")
-    }
-
-    /// ´test:unit:first-setting-evidence-and-below-floor-refusal´
-    #[test]
-    fn first_setting_evidence_and_below_floor_refusal() {
-        let setting = ModeSetting::first(Mode::Audit, Mode::Audit, "owner", "row evidence", "1")
-            .expect("first");
-        assert_eq!(setting.value()["setter"], "owner");
-        assert_eq!(setting.value()["evidence"], "row evidence");
-        assert_eq!(setting.value()["floor"], "audit");
-        for mode in [Mode::Enforce, Mode::Allow] {
-            assert_eq!(
-                ModeSetting::first(mode, Mode::Audit, "owner", "row", "1")
-                    .expect_err("below floor")
-                    .kind,
-                "door-mode-floor-refusal"
-            );
-        }
-        assert!(ModeSetting::first(Mode::Enforce, Mode::Allow, "owner", "row", "1").is_ok());
-    }
-
-    /// ´test:unit:request-states-and-bound-labels´
-    #[test]
-    fn request_states_and_bound_labels() {
-        let mut request = waiting("R", "1a", 3000, Mode::Audit);
-        assert_eq!(
-            request.review("old", "2").expect_err("not marked").kind,
-            "requests-state-refusal"
-        );
-        request.mark("needs review").expect("mark");
-        request.review("old", "2").expect("first review");
-        request.review("new", "3").expect("second review");
-        assert_eq!(
-            request
-                .adjudicate("old", "allow", "okay", "owner", "4")
-                .expect_err("stale")
-                .kind,
-            "requests-review-id-refusal"
-        );
-        request
-            .adjudicate("new", "allow", "okay", "owner", "4")
-            .expect("adjudicate");
-        assert_eq!(request.value()["label"]["request_id"], "R:1a");
-        assert_eq!(request.value()["label"]["review_id"], "new");
-        assert_eq!(
-            request.value()["label"]["would_do"]["reason"],
-            "read-only fetch"
-        );
-        assert_eq!(
-            request.mark("again").expect_err("finished").kind,
-            "requests-state-refusal"
-        );
-    }
-
-    /// ´test:unit:malformed-records-refuse-each-shape´
-    #[test]
-    fn malformed_records_refuse_each_shape() {
-        let original = waiting("R", "1a", 3000, Mode::Audit).into_value();
-        let mut malformed_observed = original.clone();
-        malformed_observed["state"] = json!("observed");
-        assert_eq!(
-            RequestRecord::decode(malformed_observed)
-                .expect_err("observed effect is pending")
-                .kind,
-            "requests-record-refusal"
-        );
-        let mut wrong_observed = waiting("R", "2b", 3001, Mode::Audit);
-        assert_eq!(
-            wrong_observed
-                .publish_observed()
-                .expect_err("enforced outcome is not ready")
-                .kind,
-            "requests-state-refusal"
-        );
-        assert_eq!(
-            wrong_observed
-                .mark_observed()
-                .expect_err("request is not observed")
-                .kind,
-            "requests-state-refusal"
-        );
-        for (field, changed) in [
-            ("schema", json!(1)),
-            ("worker_uid", json!("3000")),
-            ("would_do", json!({"decision":"allow"})),
-            ("effect", json!({"state":"pending"})),
-            ("state", json!(7)),
-        ] {
-            let mut value: Value = original.clone();
-            value[field] = changed;
-            assert_eq!(
-                RequestRecord::decode(value).expect_err("shape").kind,
-                "requests-record-refusal",
-                "{field}"
-            );
-        }
-        let mut old = original;
-        old.as_object_mut().expect("object").remove("floor");
-        assert_eq!(
-            RequestRecord::decode(old).expect_err("old shape").kind,
-            "requests-record-refusal"
-        );
-    }
-
-    /// ´test:unit:old-request-effect-shape-refuses-by-name´
-    #[test]
-    fn old_request_effect_shape_refuses_by_name() {
-        let mut old = waiting("R", "1a", 3000, Mode::Audit).into_value();
-        old["schema"] = json!(2);
-        old["effect"]
-            .as_object_mut()
-            .expect("effect")
-            .remove("ref_check");
-        let refusal = RequestRecord::decode(old.clone()).expect_err("old schema");
-        assert_eq!(refusal.kind, "requests-record-refusal");
-        assert_eq!(refusal.detail, "schema must equal 6 or 7");
-        old["schema"] = json!(6);
-        let refusal = RequestRecord::decode(old.clone()).expect_err("missing ref check");
-        assert_eq!(refusal.kind, "requests-record-refusal");
-        assert_eq!(refusal.detail, "effect shape differs");
-        old["effect"]["ref_check"] = json!("unknown");
-        let refusal = RequestRecord::decode(old).expect_err("unknown ref check");
-        assert_eq!(refusal.kind, "requests-record-refusal");
-        assert_eq!(refusal.detail, "effect shape differs");
-    }
-    /// # Panics
-    /// Panics if publication visibility includes unfinished or already-published records.
-    /// ´test:unit:request-publication-pending-matches-effect-boundary´
-    #[test]
-    fn request_publication_pending_matches_effect_boundary() {
-        let mut raw = waiting("R", "1a", 3000, Mode::Audit).into_value();
-        raw["state"] = Value::Null;
-        let mut request = RequestRecord::decode(raw).expect("intent");
-        assert!(
-            !request.publication_pending(),
-            "unfinished effect is not post-reply work"
-        );
-        let mut effect = request.value()["effect"].clone();
-        effect["state"] = json!("completed");
-        effect["reason"] = json!("door-complete");
-        effect["exit_status"] = json!(0);
-        effect["ref_check"] = json!("not-applicable");
-        request.record_effect(effect).expect("recorded effect");
-        assert!(
-            request.publication_pending(),
-            "recorded effect must be visible"
-        );
-        request.publish_waiting().expect("publication");
-        assert!(
-            !request.publication_pending(),
-            "published work is no longer in this listing"
-        );
-    }
-}
+mod tests;

@@ -1,0 +1,386 @@
+use std::cell::Cell;
+
+    use serde_json::{Value, json};
+
+    use super::{Mode, ModeSetting, RequestRecord};
+
+    thread_local! {
+        static HASHED_BYTES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn count_digest_bytes(bytes: usize) {
+        HASHED_BYTES.with(|count| count.set(count.get() + bytes));
+    }
+
+    /// ´test:unit:label-time-accepts-decimal-and-fixed-utc´
+    #[test]
+    fn label_time_accepts_decimal_and_caller_utc_reader() {
+        assert_eq!(super::label_time("41"), Some(41));
+        assert_eq!(super::label_time(&super::utc_time(42)), Some(42));
+        assert_eq!(super::label_time("unknown"), None);
+
+        for (at, expected) in [
+            ("41", Some(41)),
+            (&super::utc_time(42), Some(42)),
+            ("unknown", None),
+        ] {
+            let mut record = waiting("R", "1a", 3000, Mode::Audit);
+            record
+                .triage("refuse", "reviewed", "owner", at)
+                .expect("label on waiting request");
+            let record = RequestRecord::decode(record.into_value()).expect("stored label");
+            let feedback = super::feedback(&record);
+            assert!(feedback.is_correction());
+            assert_eq!(feedback.labelled_at, expected);
+        }
+    }
+
+    /// ´test:unit:record-decode-digest-is-observed´
+    #[test]
+    fn record_decode_digest_is_observed() {
+        let value = waiting("R", "1a", 3000, Mode::Audit).into_value();
+        HASHED_BYTES.with(|count| count.set(0));
+        crate::rubric::set_thread_digest_observer(Some(count_digest_bytes));
+        let result = RequestRecord::decode(value);
+        crate::rubric::set_thread_digest_observer(None);
+        assert!(result.is_ok());
+        assert!(HASHED_BYTES.with(Cell::get) > 0);
+    }
+
+    /// ´test:unit:door-binding-multiblock-digest-and-observed-byte-count´
+    #[test]
+    fn door_binding_multiblock_digest_and_observed_byte_count() {
+        use sha2::{Digest, Sha256};
+        use std::fmt::Write;
+
+        let hex = |bytes: &[u8]| {
+            let mut out = String::new();
+            for byte in bytes {
+                write!(&mut out, "{byte:02x}").expect("String write");
+            }
+            out
+        };
+
+        let source = waiting("R", "1a", 3000, Mode::Audit).into_value();
+        let context: Value = [
+            "id", "loop", "run", "worker_uid", "class", "operation", "shape_key",
+            "filed_at", "mode", "would_do",
+        ]
+        .into_iter()
+        .map(|field| (field.to_owned(), source[field].clone()))
+        .collect::<serde_json::Map<_, _>>()
+        .into();
+        let context_bytes = context.to_string();
+        assert!(context_bytes.len() > 128);
+        HASHED_BYTES.with(|count| count.set(0));
+        crate::rubric::set_thread_digest_observer(Some(count_digest_bytes));
+        let actual = super::binding(&source);
+        crate::rubric::set_thread_digest_observer(None);
+        assert_eq!(actual.request_id.as_str(), hex(&Sha256::digest(b"R:1a")));
+        assert_eq!(
+            actual.context_digest.as_str(),
+            hex(&Sha256::digest(context_bytes.as_bytes()))
+        );
+        assert_eq!(HASHED_BYTES.with(Cell::get), context_bytes.len() + 4);
+    }
+
+    /// ´test:unit:door-view-requires-a-decoded-record´
+    #[test]
+    fn door_view_requires_a_decoded_record() {
+        let record = waiting("R", "1a", 3000, Mode::Audit);
+        let view = super::door_request_view(&record);
+        assert_eq!(view.id, "R:1a");
+        assert_eq!(view.effect, crate::learning::DoorEffect::Pending);
+
+        let mut malformed = record.into_value();
+        malformed["effect"]["state"] = json!("unsupported");
+        assert!(RequestRecord::decode(malformed).is_err());
+    }
+
+    /// ´test:unit:workspace-route-ending-counts-and-order-are-strict´
+    #[test]
+    fn workspace_route_ending_counts_and_order_are_strict() {
+        let mut ending = super::unobserved_ending();
+        ending["workspace_route"] = json!({"receipt_ms":0,"node_start_ms":10,
+            "terminal_ms":20,"final_frame_ms":30,
+            "final_frame_attempts":1,"final_frame_successes":1});
+        ending["final_write"] = json!("succeeded-locally");
+        assert!(super::valid_ending(&ending));
+        ending["final_write"] = json!("failed");
+        assert!(!super::valid_ending(&ending));
+        ending["workspace_route"]["final_frame_ms"] = Value::Null;
+        ending["workspace_route"]["final_frame_successes"] = json!(0);
+        assert!(super::valid_ending(&ending));
+        ending["final_write"] = json!("unknown");
+        assert!(!super::valid_ending(&ending));
+        ending["workspace_route"]["final_frame_attempts"] = Value::Null;
+        ending["workspace_route"]["final_frame_successes"] = Value::Null;
+        assert!(super::valid_ending(&ending));
+        ending["final_write"] = json!("not-attempted");
+        ending["workspace_route"]["final_frame_attempts"] = json!(0);
+        ending["workspace_route"]["final_frame_successes"] = json!(0);
+        assert!(super::valid_ending(&ending));
+        ending["final_write"] = json!("succeeded-locally");
+        ending["workspace_route"]["final_frame_ms"] = json!(30);
+        ending["workspace_route"]["final_frame_attempts"] = json!(1);
+        ending["workspace_route"]["final_frame_successes"] = json!(1);
+        ending["workspace_route"]["final_frame_successes"] = json!(2);
+        assert!(!super::valid_ending(&ending));
+        ending["workspace_route"]["final_frame_successes"] = json!(1);
+        ending["workspace_route"]["terminal_ms"] = json!(5);
+        assert!(!super::valid_ending(&ending));
+        ending["workspace_route"]["terminal_ms"] = json!(20);
+        ending["workspace_route"]["extra"] = json!(true);
+        assert!(!super::valid_ending(&ending));
+    }
+
+    /// ´test:unit:request-output-evidence-is-optional-and-strict´
+    #[test]
+    fn request_output_evidence_is_optional_and_strict() {
+        let mut original = waiting("R", "1a", 3000, Mode::Audit).into_value();
+        for key in ["bound", "output_bytes"] {
+            original["effect"]
+                .as_object_mut()
+                .expect("effect")
+                .remove(key);
+        }
+        assert!(RequestRecord::decode(original.clone()).is_ok());
+        for bound in [1, super::MAX_UPLOAD_OUTPUT_LIMIT] {
+            let mut record = original.clone();
+            record["effect"]["bound"] = json!(bound);
+            record["effect"]["output_bytes"] = json!(super::MAX_UPLOAD_OUTPUT_LIMIT + 1);
+            assert!(RequestRecord::decode(record).is_ok());
+        }
+        for (key, good, bad) in [
+            (
+                "bound",
+                json!(16_777_216),
+                vec![
+                    json!(0),
+                    json!(-1),
+                    json!(super::MAX_UPLOAD_OUTPUT_LIMIT + 1),
+                    json!(1.5),
+                    json!("16"),
+                    Value::Null,
+                ],
+            ),
+            (
+                "output_bytes",
+                json!(16_785_408),
+                vec![json!(-1), json!(1.5), json!("16"), Value::Null],
+            ),
+        ] {
+            let mut record = original.clone();
+            record["effect"][key] = good;
+            let unpaired =
+                RequestRecord::decode(record.clone()).expect_err("unpaired output evidence");
+            assert_eq!(unpaired.kind, "requests-record-refusal");
+            assert!(unpaired.detail.contains("must be present together"));
+            record["effect"][if key == "bound" {
+                "output_bytes"
+            } else {
+                "bound"
+            }] = json!(16_777_216);
+            assert!(RequestRecord::decode(record.clone()).is_ok());
+            for value in bad {
+                record["effect"][key] = value;
+                assert!(RequestRecord::decode(record.clone()).is_err());
+            }
+        }
+    }
+
+    /// ´test:unit:request-ref-packet-evidence-is-optional-and-strict´
+    #[test]
+    fn request_ref_packet_evidence_is_optional_and_strict() {
+        let mut record = waiting("R", "1a", 3000, Mode::Audit).into_value();
+        record["operation"] = json!("git-receive");
+        record["effect"]["state"] = json!("refused");
+        record["effect"]["reason"] = json!("door-changed-ref-refusal");
+        record["effect"]["ref_check"] = json!("refused");
+        assert!(RequestRecord::decode(record.clone()).is_ok());
+        record["effect"]["ref_packet"] = json!({"word_count":2,"first_word":"shallow"});
+        assert!(RequestRecord::decode(record.clone()).is_ok());
+        for invalid in [
+            Value::Null,
+            json!({}),
+            json!({"word_count":65_537,"first_word":"shallow"}),
+            json!({"word_count":-1,"first_word":"shallow"}),
+            json!({"word_count":2.5,"first_word":"shallow"}),
+            json!({"word_count":2,"first_word":"x".repeat(65)}),
+            json!({"word_count":2,"first_word":"bad\nword"}),
+            json!({"word_count":2,"first_word":"shallow","pack":"secret"}),
+        ] {
+            record["effect"]["ref_packet"] = invalid;
+            assert!(RequestRecord::decode(record.clone()).is_err());
+        }
+    }
+
+    pub fn waiting(run: &str, nonce: &str, worker_uid: u32, floor: Mode) -> RequestRecord {
+        let first = ModeSetting::first(Mode::Audit, floor, "owner", "first setting from row", "1")
+            .expect("first setting");
+        let mut value = json!({
+            "schema":3,"id":format!("{run}:{nonce}"),"loop":"alpha","run":run,
+            "worker_uid":worker_uid,"class":"git","shape_key":"git:upload",
+            "operation":"git-upload","mirror_ref":"refs/heads/lane/alpha",
+            "mode":"audit","floor":floor.as_str(),"class_setting":first.value(),
+            "loop_setting":first.value(),"would_do":{"decision":"allow","reason":"read-only fetch"},
+            "effect":{"state":"pending","reason":null,"exit_status":null,"ref_check":null,"stdin_bytes":0,"bound":16_777_216,"output_bytes":0,
+                "stdout_bytes":0,"stderr_bytes":0,"queue_wall_seconds":null,
+                "mediation_wall_seconds":0.0,"compute_wall_seconds":0.0},
+            "state":"waiting","mark_reason":null,"review":null,"label":null,"filed_at":"1"
+        });
+        super::judgement::initialize(&mut value);
+        RequestRecord::decode(value).expect("waiting request")
+    }
+
+    /// ´test:unit:first-setting-evidence-and-below-floor-refusal´
+    #[test]
+    fn first_setting_evidence_and_below_floor_refusal() {
+        let setting = ModeSetting::first(Mode::Audit, Mode::Audit, "owner", "row evidence", "1")
+            .expect("first");
+        assert_eq!(setting.value()["setter"], "owner");
+        assert_eq!(setting.value()["evidence"], "row evidence");
+        assert_eq!(setting.value()["floor"], "audit");
+        for mode in [Mode::Enforce, Mode::Allow] {
+            assert_eq!(
+                ModeSetting::first(mode, Mode::Audit, "owner", "row", "1")
+                    .expect_err("below floor")
+                    .kind,
+                "door-mode-floor-refusal"
+            );
+        }
+        assert!(ModeSetting::first(Mode::Enforce, Mode::Allow, "owner", "row", "1").is_ok());
+    }
+
+    /// ´test:unit:request-states-and-bound-labels´
+    #[test]
+    fn request_states_and_bound_labels() {
+        let mut request = waiting("R", "1a", 3000, Mode::Audit);
+        assert_eq!(
+            request.review("old", "2").expect_err("not marked").kind,
+            "requests-state-refusal"
+        );
+        request.mark("needs review").expect("mark");
+        request.review("old", "2").expect("first review");
+        request.review("new", "3").expect("second review");
+        assert_eq!(
+            request
+                .adjudicate("old", "allow", "okay", "owner", "4")
+                .expect_err("stale")
+                .kind,
+            "requests-review-id-refusal"
+        );
+        request
+            .adjudicate("new", "allow", "okay", "owner", "4")
+            .expect("adjudicate");
+        assert_eq!(request.value()["label"]["request_id"], "R:1a");
+        assert_eq!(request.value()["label"]["review_id"], "new");
+        assert_eq!(
+            request.value()["label"]["would_do"]["reason"],
+            "read-only fetch"
+        );
+        assert_eq!(
+            request.mark("again").expect_err("finished").kind,
+            "requests-state-refusal"
+        );
+    }
+
+    /// ´test:unit:malformed-records-refuse-each-shape´
+    #[test]
+    fn malformed_records_refuse_each_shape() {
+        let original = waiting("R", "1a", 3000, Mode::Audit).into_value();
+        let mut malformed_observed = original.clone();
+        malformed_observed["state"] = json!("observed");
+        assert_eq!(
+            RequestRecord::decode(malformed_observed)
+                .expect_err("observed effect is pending")
+                .kind,
+            "requests-record-refusal"
+        );
+        let mut wrong_observed = waiting("R", "2b", 3001, Mode::Audit);
+        assert_eq!(
+            wrong_observed
+                .publish_observed()
+                .expect_err("enforced outcome is not ready")
+                .kind,
+            "requests-state-refusal"
+        );
+        assert_eq!(
+            wrong_observed
+                .mark_observed()
+                .expect_err("request is not observed")
+                .kind,
+            "requests-state-refusal"
+        );
+        for (field, changed) in [
+            ("schema", json!(1)),
+            ("worker_uid", json!("3000")),
+            ("would_do", json!({"decision":"allow"})),
+            ("effect", json!({"state":"pending"})),
+            ("state", json!(7)),
+        ] {
+            let mut value: Value = original.clone();
+            value[field] = changed;
+            assert_eq!(
+                RequestRecord::decode(value).expect_err("shape").kind,
+                "requests-record-refusal",
+                "{field}"
+            );
+        }
+        let mut old = original;
+        old.as_object_mut().expect("object").remove("floor");
+        assert_eq!(
+            RequestRecord::decode(old).expect_err("old shape").kind,
+            "requests-record-refusal"
+        );
+    }
+
+    /// ´test:unit:old-request-effect-shape-refuses-by-name´
+    #[test]
+    fn old_request_effect_shape_refuses_by_name() {
+        let mut old = waiting("R", "1a", 3000, Mode::Audit).into_value();
+        old["schema"] = json!(2);
+        old["effect"]
+            .as_object_mut()
+            .expect("effect")
+            .remove("ref_check");
+        let refusal = RequestRecord::decode(old.clone()).expect_err("old schema");
+        assert_eq!(refusal.kind, "requests-record-refusal");
+        assert_eq!(refusal.detail, "schema must equal 6 or 7");
+        old["schema"] = json!(6);
+        let refusal = RequestRecord::decode(old.clone()).expect_err("missing ref check");
+        assert_eq!(refusal.kind, "requests-record-refusal");
+        assert_eq!(refusal.detail, "effect shape differs");
+        old["effect"]["ref_check"] = json!("unknown");
+        let refusal = RequestRecord::decode(old).expect_err("unknown ref check");
+        assert_eq!(refusal.kind, "requests-record-refusal");
+        assert_eq!(refusal.detail, "effect shape differs");
+    }
+    /// # Panics
+    /// Panics if publication visibility includes unfinished or already-published records.
+    /// ´test:unit:request-publication-pending-matches-effect-boundary´
+    #[test]
+    fn request_publication_pending_matches_effect_boundary() {
+        let mut raw = waiting("R", "1a", 3000, Mode::Audit).into_value();
+        raw["state"] = Value::Null;
+        let mut request = RequestRecord::decode(raw).expect("intent");
+        assert!(
+            !request.publication_pending(),
+            "unfinished effect is not post-reply work"
+        );
+        let mut effect = request.value()["effect"].clone();
+        effect["state"] = json!("completed");
+        effect["reason"] = json!("door-complete");
+        effect["exit_status"] = json!(0);
+        effect["ref_check"] = json!("not-applicable");
+        request.record_effect(effect).expect("recorded effect");
+        assert!(
+            request.publication_pending(),
+            "recorded effect must be visible"
+        );
+        request.publish_waiting().expect("publication");
+        assert!(
+            !request.publication_pending(),
+            "published work is no longer in this listing"
+        );
+    }

@@ -24,7 +24,19 @@ pub mod store;
 pub use execute_command::door_record::{
     MAX_WORKSPACE_PREFLIGHT_BYTES, Mode, ModeSetting, RequestRecord,
 };
-pub(crate) use execute_command::door_record::{RECORD_KEYS, exact, word};
+pub(crate) use execute_command::door_record::RECORD_KEYS;
+
+fn exact(value: &serde_json::Value, keys: &[&str]) -> bool {
+    value.as_object().is_some_and(|object| {
+        object.len() == keys.len() && keys.iter().all(|key| object.contains_key(*key))
+    })
+}
+
+fn word(value: &serde_json::Value, limit: usize) -> bool {
+    value
+        .as_str()
+        .is_some_and(|word| !word.is_empty() && word.len() <= limit)
+}
 pub(crate) use execute_command::door_record::{
     unknown_effect_measurements, unobserved_ending, workspace_node_result_matches,
     workspace_start_failure_matches,

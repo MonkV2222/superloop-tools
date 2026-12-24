@@ -353,11 +353,8 @@ fn label_after_file(record: &Value) -> bool {
         .as_str()
         .zip(record["label"]["at"].as_str())
         .is_some_and(|(filed, label)| {
-            execute_command::door_record::label_time(filed, request_core::parse_utc_time)
-                .zip(execute_command::door_record::label_time(
-                    label,
-                    request_core::parse_utc_time,
-                ))
+            execute_command::door_record::label_time(filed)
+                .zip(execute_command::door_record::label_time(label))
                 .is_some_and(|(filed, label)| label > filed)
         })
 }

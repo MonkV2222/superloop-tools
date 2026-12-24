@@ -62,8 +62,6 @@ impl RunnerExit {
     }
 }
 
-/// Validate runner diagnostics, including the first stderr line; absence means unrecorded.
-
 #[derive(Default)]
 struct StderrTail {
     bytes: Vec<u8>,

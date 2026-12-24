@@ -781,7 +781,7 @@ impl ShapeContribution {
                 "labels_refuse"
             });
             if let Some(name) =
-                execute_command::door_record::feedback(request, request_core::parse_utc_time)
+                execute_command::door_record::feedback(request)
                     .comparison_group()
             {
                 counts.push(name);
@@ -3803,7 +3803,7 @@ fn correction_pending(request: &RequestRecord, ledger: &ModeLedger) -> Result<bo
     let value = request.value();
     let target = ModeTarget::class(value["class"].as_str().unwrap_or_default())?;
     Ok(
-        execute_command::door_record::feedback(request, request_core::parse_utc_time)
+        execute_command::door_record::feedback(request)
             .correction_pending(ledger.current(&target).map(|setting| {
                 (
                     setting.value()["mode"] == "audit",
@@ -3816,7 +3816,7 @@ fn correction_pending(request: &RequestRecord, ledger: &ModeLedger) -> Result<bo
 }
 
 fn is_correction(request: &RequestRecord) -> bool {
-    execute_command::door_record::feedback(request, request_core::parse_utc_time).is_correction()
+    execute_command::door_record::feedback(request).is_correction()
 }
 
 fn is_enforce_correction(request: &RequestRecord) -> bool {
@@ -7292,7 +7292,7 @@ pub(crate) mod tests {
     fn shape_contribution_deltas_match_independent_recount() {
         use execute_command::learning::{
             CheckedContributionRows, CheckedLabelRecording, CheckedLearnedRows,
-            DoorContributionView, DoorLearnedHistoryRow, ShapeCounts, calculate_door_contributions,
+            DoorLearnedHistoryRow, ShapeCounts,
         };
         use serde_json::Value;
 
@@ -7511,19 +7511,9 @@ pub(crate) mod tests {
             let next = super::ShapeContribution::from_request(after);
             let prior_recount = recount(before);
             let next_recount = recount(Some(after));
-            let shared = calculate_door_contributions(
-                DoorContributionView {
-                    before: before.map(|row| {
-                        execute_command::door_record::door_request_view(
-                            row,
-                            request_core::parse_utc_time,
-                        )
-                    }),
-                    after: execute_command::door_record::door_request_view(
-                        after,
-                        request_core::parse_utc_time,
-                    ),
-                },
+            let shared = execute_command::door_record::door_contribution(
+                before,
+                after,
                 CheckedContributionRows {
                     before_mode_setting: None,
                     after_mode_setting: None,
@@ -7702,17 +7692,9 @@ pub(crate) mod tests {
             );
         }
 
-        let error = calculate_door_contributions(
-            DoorContributionView {
-                before: Some(execute_command::door_record::door_request_view(
-                    &corrected,
-                    request_core::parse_utc_time,
-                )),
-                after: execute_command::door_record::door_request_view(
-                    &effected,
-                    request_core::parse_utc_time,
-                ),
-            },
+        let error = execute_command::door_record::door_contribution(
+            Some(&corrected),
+            &effected,
             CheckedContributionRows {
                 before_mode_setting: None,
                 after_mode_setting: None,

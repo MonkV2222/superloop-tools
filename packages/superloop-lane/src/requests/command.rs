@@ -120,7 +120,7 @@ pub(super) fn retained_decision(record: &super::RequestRecord) -> Result<Verdict
     use execute_command::request::{Rung, VerdictStatus};
     use execute_command::triage::Scope;
     let value = record.value();
-    let observation = execute_command::door_record::feedback(record, request_core::parse_utc_time);
+    let observation = execute_command::door_record::feedback(record);
     let reason = value["would_do"]["reason"].as_str().unwrap_or_default();
     execute_command::record::retained_decision(
         &binding(value),
@@ -208,6 +208,16 @@ mod tests {
         use crate::requests::{Mode, ModeSetting, RequestRecord};
 
         let set_at = 1_700_000_000_123_456_789_u64;
+        for ns in [0, set_at - 1, set_at, set_at + 1, u64::MAX] {
+            let shared = execute_command::door_record::utc_time(ns);
+            assert_eq!(shared, request_core::utc_time(ns));
+            assert_eq!(execute_command::door_record::parse_utc_time(&shared), Some(ns));
+            assert_eq!(request_core::parse_utc_time(&shared), Some(ns));
+        }
+        for malformed in ["unknown", "2023-02-29T00:00:00.000000000Z", "1970-01-01T00:00:00Z"] {
+            assert_eq!(execute_command::door_record::parse_utc_time(malformed), None);
+            assert_eq!(request_core::parse_utc_time(malformed), None);
+        }
         let mut source =
             crate::requests::tests::waiting("R", "1a", 3000, Mode::Enforce).into_value();
         let setting = ModeSetting::first(Mode::Enforce, Mode::Enforce, "owner", "fixture", "1")
@@ -240,7 +250,7 @@ mod tests {
                 .expect("reviewed label");
             let record = RequestRecord::decode(record.into_value()).expect("stored label");
             let feedback =
-                execute_command::door_record::feedback(&record, request_core::parse_utc_time);
+                execute_command::door_record::feedback(&record);
             assert_eq!(feedback.labelled_at, labelled_at);
             assert_eq!(
                 feedback.correction_pending(Some((false, Some(u128::from(set_at))))),
