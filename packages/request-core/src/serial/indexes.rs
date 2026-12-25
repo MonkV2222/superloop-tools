@@ -473,6 +473,7 @@ impl Mutation<'_> {
 
     /// Replace the source of one learned label after checking its exact prior history ordinal.
     /// This changes only the source membership; the owner validates the label transition.
+    /// The ordinal pair is (prior, new).
     ///
     /// # Errors
     /// Refuses a missing or changed prior source, an absent new history row or invalid fields.
@@ -483,10 +484,10 @@ impl Mutation<'_> {
         shape: &str,
         label_class: &str,
         id: &str,
-        prior_ordinal: u64,
-        source_ordinal: u64,
+        source_ordinals: (u64, u64),
     ) -> Result<(), Error> {
         self.guarded(|this| {
+            let (prior_ordinal, source_ordinal) = source_ordinals;
             let source = Key::new(
                 Table::History,
                 vec![name(id), Field::Unsigned(source_ordinal)],
@@ -4598,7 +4599,13 @@ mod tests {
     fn learned_key(id: &str) -> Key {
         Key::new(
             Table::LearnedEvidence,
-            vec![name("class"), name("op"), name("shape"), name("allow"), name(id)],
+            vec![
+                name("class"),
+                name("op"),
+                name("shape"),
+                name("allow"),
+                name(id),
+            ],
         )
         .expect("learned source key")
     }
@@ -4616,7 +4623,9 @@ mod tests {
         let mut next_run = run.clone();
         next_run["logical_bytes"] = json!(charge);
         let mut write = opened.begin_mutation(&FixtureDomains).expect("write lock");
-        write.set_current(&id, Some(&filed), &next).expect("current");
+        write
+            .set_current(&id, Some(&filed), &next)
+            .expect("current");
         write
             .append_history(&id, 1, &history(&"2".repeat(32), Some(0), &next))
             .expect("second history");
@@ -4637,7 +4646,7 @@ mod tests {
         let key = learned_key(&id);
         let mut write = opened.begin_mutation(&FixtureDomains).expect("write lock");
         write
-            .replace_learned_evidence("class", "op", "shape", "allow", &id, 0, 1)
+            .replace_learned_evidence("class", "op", "shape", "allow", &id, (0, 1))
             .expect("replacement");
         assert_eq!(write.commit(), Ok(3));
         assert_eq!(
@@ -4661,7 +4670,7 @@ mod tests {
         for case in 0..3 {
             let mut write = opened.begin_mutation(&FixtureDomains).expect("write lock");
             let error = match case {
-                0 => write.replace_learned_evidence("class", "op", "shape", "allow", &id, 1, 0),
+                0 => write.replace_learned_evidence("class", "op", "shape", "allow", &id, (1, 0)),
                 1 => write.remove_learned_evidence(
                     "class",
                     "op",
@@ -4672,7 +4681,10 @@ mod tests {
                 ),
                 _ => write.remove_learned_evidence("class", "op", "other", "allow", &id, 0),
             };
-            assert_eq!(error.expect_err("prior differs").class, "request-store-conflict");
+            assert_eq!(
+                error.expect_err("prior differs").class,
+                "request-store-conflict"
+            );
         }
         assert_eq!(opened.row(&key, &FixtureDomains), Ok(Some(prior)));
         assert_eq!(opened.generation(), Ok(2));
@@ -4685,7 +4697,7 @@ mod tests {
         let key = learned_key(&id);
         let mut write = opened.begin_mutation(&FixtureDomains).expect("write lock");
         write
-            .replace_learned_evidence("class", "op", "shape", "allow", &id, 0, 1)
+            .replace_learned_evidence("class", "op", "shape", "allow", &id, (0, 1))
             .expect("staged replacement");
         let error = write
             .remove_learned_evidence("class", "op", "shape", "allow", &id, 0)
