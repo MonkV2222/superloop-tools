@@ -700,21 +700,28 @@ The probe's source, raw tables and verifier are kept by the installation that me
 
 2026-12-20 status, checked at aba9522f: helper interface aa4bd531 shipped in 0.16.0; the serial substrate 7232430c and its f36efd54/7b476a19 follow-ups shipped in 0.17.0. Callable owner staging (8dc0671a, cd3b2f2d), checked gateway memberships (6bead09b), retained installation evidence (35faeab3), and selection observation (a1ec3734, 0a738a0b) are present. Closed door documents (92f877b6), the pure door projection and counter fixtures (1daf6733, f43fdfde), gateway completion/departure stage fixtures (b68e4c04), and conversion record/report (64918cc5, 4d50a8c7) are present. These components do not switch an installed service or establish whole-request speed. The implementation and acceptance remainders are ordered in (`prob:door:a-request-commands-work-follows-its-change-and-not-the-collections-size`).
 
-The typed door decoder, contribution calculation, checked source replacement/removal and common owner entry now form a callable library path. The installed helper still refuses door actions; the gateway fixtures commit through their stage, and the conversion reader is not a status command or a changing coordinator. The shape counts do not depend on a mode setting. Class and run unresolved-correction counts do: a future mode-setting writer must reconcile existing corrections when it changes the setting, since subtracting an old request under the new setting can differ from what the old setting added.
+The typed door decoder, contribution calculation, checked source replacement/removal and common owner entry now form a callable library path. The installed helper still refuses door actions; the gateway fixtures commit through their stage, and the conversion reader is not a status command or a changing coordinator. The shape counts do not depend on a mode setting. Class and run unresolved-correction counts do: a future mode-setting writer must reconcile existing corrections when it changes the setting. Otherwise subtracting an old request under the new setting can underflow, refusing that request's later transition as `request-store-integrity`.
 
 **Table (Door owner entry row accesses, short and long retained history)** · `tab:requeststore:door-owner-entry-accesses`
 
+For every transition, no read reaches a foreign row and no row count depends on how much the store holds. Except for review and adjudication, the count does not depend on the named request's own history. Review and adjudication read each event of their own history once to return the complete request with all reviews; the size of that requested answer explains the exception. The fixture checks the exact one-row-per-event increment, so another pass over history fails.
+
 |Transition|Reads by table: requests/history/payloads/policy/other|Writes by table: requests/history/payloads/policy/other|Total reads/writes|History ranges|
 |----------|------------------------------------------------------|-------------------------------------------------------|------------------|--------------|
-|Filing|23/7/8/14/22|2/1/1/5/8|74/17|0|
-|Claim|22/9/11/6/17|2/1/0/3/5|65/11|0|
-|Effect|23/9/18/10/21|2/1/2/3/6|81/14|0|
-|Withdrawal|24/9/13/9/21|2/1/1/3/6|76/13|0|
-|Reply|22/9/19/9/17|2/1/1/3/3|76/10|0|
-|Decision|21/10/14/11/22|2/1/2/4/7|78/16|0|
+|Filing|1/1/1/5/7|2/1/1/5/8|15/17|0|
+|Claim|1/2/1/2/5|2/1/0/3/5|11/11|0|
+|Effect|1/2/3/6/7|2/1/2/3/6|19/14|0|
+|After-effect effect|1/2/2/5/7|2/1/1/3/6|17/13|0|
+|Withdrawal|1/2/2/5/7|2/1/1/3/6|17/13|0|
+|Reply|1/2/3/5/6|2/1/1/3/3|17/10|0|
+|Decision|1/2/3/6/8|2/1/2/4/7|20/16|0|
+|Mark|1/2/2/6/8|2/1/1/3/5|19/12|0|
+|Review|1/3/2/5/8|2/1/1/3/6|19/13|0|
+|Adjudication|1/4/2/6/10|2/1/1/4/7|23/15|0|
+|Decision replay|1/1/2/0/1|0/0/0/0/0|5/0|0|
 |Repeated claim|1/1/1/0/1|0/0/0/0/0|4/0|0|
 
-The test compares each table separately in a short store and one retaining 80 unrelated requests; every listed number is the same at both sizes. Counts include the owner entry and engine commit, exclude fixture setup, and are row accesses rather than redb page I/O or whole-request latency. The trace is compiled only with debug assertions, and the installed release build has no trace code.
+The table gives the short store's counts. The test compares each table separately with 20 and 80 related requests in the same class, run and shape, including decisions, labels, effects, replies and operation rows. Ten additional events on the reviewed request add exactly ten history reads to review and adjudication and no other read. Counts include the owner entry and engine commit, exclude fixture setup, and are row accesses rather than redb page I/O or whole-request latency. The trace is compiled only with debug assertions, and the installed release build has no trace code. A mutation-local checked-row cache removes repeated engine reads; the service stage also recognizes changed rows from its own staged list. Passing the authority row through the generic entry and retaining a second staged answer would add plumbing but save no further storage reads with that cache, so those calls remain explicit.
 
 The production child-handoff mechanism remains an open decision within (`def:requeststore:program-selection`). The feasibility evidence supports same-open-description comparison and observation of the shared hold after identity drop, but supplies no independently authenticated production reference. Selection owns the receiver and neutral evidence type; installation supplies held inventory/root/wrapper evidence; participants own direct and interpreted execution. Settle it through the end-to-end proposal described below, in the paragraph beginning “The loop-home shared-boundary owner presents”, extending (`req:workercontracts:namespace-anchor-authority`), (`proto:workercontracts:namespace-anchor-handoff`) and (`req:workercontracts:namespace-file-anchors`). Its receiver obtains the reference through the namespace-anchor transport rather than the offered frame and validates the held inventory bytes after identity drop. Its witnesses run through the real child-entry path and both exec forms: substitution of a forged self-consistent pair, fresh-open and unlocked-description refusal, missing comparison support, shared versus exclusive hold, spawn failure and descendant closure. That receiver and its two demonstration routes are the settling work and are not held. Until the proposal is accepted, hold the installer’s adapter to selection’s evidence type, whose concrete shape the interface agreement fixes, and the independent participant implementations. Independent status, owner staging and record work can proceed. No new invariant or alternate storage engine is adopted.
 

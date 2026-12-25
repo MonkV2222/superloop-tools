@@ -579,6 +579,9 @@ impl Mutation<'_> {
     }
 
     /// Change loop or class mode settings without a separate row revision.
+    /// A future class-mode writer must reconcile existing door corrections in
+    /// the same mutation. Otherwise a later door transition can subtract its
+    /// old correction under the new setting and refuse as request-store-integrity.
     ///
     /// # Errors
     /// Refuses an unknown family, changed preimage or invalid settings.

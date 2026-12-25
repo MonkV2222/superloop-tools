@@ -207,6 +207,9 @@ pub(super) fn stage(
         .transpose()?;
     let after_row = history_row(after, after_source)?;
     let setting = mode_setting(write, class)?;
+    // Both sides use today's class setting. A future set_mode caller must
+    // reconcile existing corrections first; otherwise subtracting the old
+    // contribution can underflow and refuse as request-store-integrity.
     let contribution = door_contribution_for_request(
         request_id,
         before,
