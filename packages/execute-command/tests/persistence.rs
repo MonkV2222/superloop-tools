@@ -666,7 +666,13 @@ fn door_reply_requires_the_checked_request_and_result() {
         Err(DoorReplyEvidenceError::ResultNotRecorded),
     );
     assert_eq!(
-        DoorReplyAssociation::from_checked_row("door-before-effect", Some("claim"), None, false, |_| false),
+        DoorReplyAssociation::from_checked_row(
+            "door-before-effect",
+            Some("claim"),
+            None,
+            false,
+            |_| false
+        ),
         Err(DoorReplyEvidenceError::ResultNotRecorded)
     );
     assert!(

@@ -1021,11 +1021,14 @@ impl DoorRecord {
         let current = &value["effect"]["ending"];
         let current_route = current.get("workspace_route");
         let reply_route = ending.get("workspace_route");
-        if current_route.zip(reply_route).is_some_and(|(stored, reply)| {
-            ["receipt_ms", "node_start_ms", "terminal_ms"]
-                .iter()
-                .any(|field| stored[*field] != reply[*field])
-        }) {
+        if current_route
+            .zip(reply_route)
+            .is_some_and(|(stored, reply)| {
+                ["receipt_ms", "node_start_ms", "terminal_ms"]
+                    .iter()
+                    .any(|field| stored[*field] != reply[*field])
+            })
+        {
             return Err(refusal(
                 RecordErrorKind::RequestsStateRefusal,
                 "reply execution timing differs",
@@ -1034,7 +1037,9 @@ impl DoorRecord {
         if current["final_write"] != "unknown"
             && ending["final_write"] != "unknown"
             && (current["final_write"] != ending["final_write"]
-                || current_route.zip(reply_route).is_some_and(|(stored, reply)| stored != reply))
+                || current_route
+                    .zip(reply_route)
+                    .is_some_and(|(stored, reply)| stored != reply))
         {
             return Err(refusal(
                 RecordErrorKind::RequestsStateRefusal,
@@ -1042,7 +1047,9 @@ impl DoorRecord {
             ));
         }
         if current["final_write"] != "unknown" && ending["final_write"] == "unknown" {
-            if current_route.is_none() && let Some(route) = reply_route {
+            if current_route.is_none()
+                && let Some(route) = reply_route
+            {
                 value["effect"]["ending"]["workspace_route"] = route.clone();
             }
         } else {
