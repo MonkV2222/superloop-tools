@@ -471,6 +471,73 @@ impl Mutation<'_> {
         })
     }
 
+    /// Replace the source of one learned label after checking its exact prior history ordinal.
+    /// This changes only the source membership; the owner validates the label transition.
+    ///
+    /// # Errors
+    /// Refuses a missing or changed prior source, an absent new history row or invalid fields.
+    pub fn replace_learned_evidence(
+        &mut self,
+        class: &str,
+        operation: &str,
+        shape: &str,
+        label_class: &str,
+        id: &str,
+        prior_ordinal: u64,
+        source_ordinal: u64,
+    ) -> Result<(), Error> {
+        self.guarded(|this| {
+            let source = Key::new(
+                Table::History,
+                vec![name(id), Field::Unsigned(source_ordinal)],
+            )?;
+            this.row(&source)?.ok_or_else(|| missing(Table::History))?;
+            let key = Key::new(
+                Table::LearnedEvidence,
+                vec![
+                    name(class),
+                    name(operation),
+                    name(shape),
+                    name(label_class),
+                    name(id),
+                ],
+            )?;
+            let prior = serde_json::json!({"source":{"request_id":id,"ordinal":prior_ordinal}});
+            let next = serde_json::json!({"source":{"request_id":id,"ordinal":source_ordinal}});
+            this.replace(&key, Some(&prior), Some(&next))
+        })
+    }
+
+    /// Remove one learned label source after checking its exact prior history ordinal.
+    /// This changes only the source membership; the owner validates the label transition.
+    ///
+    /// # Errors
+    /// Refuses a missing or changed prior source or invalid fields.
+    pub fn remove_learned_evidence(
+        &mut self,
+        class: &str,
+        operation: &str,
+        shape: &str,
+        label_class: &str,
+        id: &str,
+        prior_ordinal: u64,
+    ) -> Result<(), Error> {
+        self.guarded(|this| {
+            let key = Key::new(
+                Table::LearnedEvidence,
+                vec![
+                    name(class),
+                    name(operation),
+                    name(shape),
+                    name(label_class),
+                    name(id),
+                ],
+            )?;
+            let prior = serde_json::json!({"source":{"request_id":id,"ordinal":prior_ordinal}});
+            this.replace(&key, Some(&prior), None)
+        })
+    }
+
     /// Change one class summary under its stable name.
     /// Its proposed byte total is ignored and derived before commit.
     ///
@@ -4526,5 +4593,109 @@ mod tests {
                 .expect("checked evidence")
                 .is_some()
         );
+    }
+
+    fn learned_key(id: &str) -> Key {
+        Key::new(
+            Table::LearnedEvidence,
+            vec![name("class"), name("op"), name("shape"), name("allow"), name(id)],
+        )
+        .expect("learned source key")
+    }
+
+    fn learned_fixture() -> (tempfile::TempDir, super::super::Opened, String) {
+        let (temp, opened, id, filed) = filed_fixture();
+        let mut next = filed.clone();
+        next["history_tip"] = json!(1);
+        let charge = charged_transition(&filed, &mut next, &"2".repeat(32));
+        let run_key = Key::new(Table::Runs, vec![name("run")]).expect("run key");
+        let run = opened
+            .row(&run_key, &FixtureDomains)
+            .expect("checked run")
+            .expect("run row");
+        let mut next_run = run.clone();
+        next_run["logical_bytes"] = json!(charge);
+        let mut write = opened.begin_mutation(&FixtureDomains).expect("write lock");
+        write.set_current(&id, Some(&filed), &next).expect("current");
+        write
+            .append_history(&id, 1, &history(&"2".repeat(32), Some(0), &next))
+            .expect("second history");
+        write
+            .add_learned_evidence("class", "op", "shape", "allow", &id, 0)
+            .expect("initial source");
+        write
+            .set_run("run", Some(&run), &next_run)
+            .expect("run charge");
+        assert_eq!(write.commit(), Ok(2));
+        (temp, opened, id)
+    }
+
+    /// ´test:unit:learned-source-exact-replacement-and-removal´
+    #[test]
+    fn learned_source_exact_replacement_and_removal() {
+        let (_temp, opened, id) = learned_fixture();
+        let key = learned_key(&id);
+        let mut write = opened.begin_mutation(&FixtureDomains).expect("write lock");
+        write
+            .replace_learned_evidence("class", "op", "shape", "allow", &id, 0, 1)
+            .expect("replacement");
+        assert_eq!(write.commit(), Ok(3));
+        assert_eq!(
+            opened.row(&key, &FixtureDomains),
+            Ok(Some(json!({"source":{"request_id":id,"ordinal":1}})))
+        );
+        let mut write = opened.begin_mutation(&FixtureDomains).expect("write lock");
+        write
+            .remove_learned_evidence("class", "op", "shape", "allow", &id, 1)
+            .expect("removal");
+        assert_eq!(write.commit(), Ok(4));
+        assert_eq!(opened.row(&key, &FixtureDomains), Ok(None));
+    }
+
+    /// ´test:unit:learned-source-refuses-stale-missing-and-foreign-prior´
+    #[test]
+    fn learned_source_refuses_stale_missing_and_foreign_prior() {
+        let (_temp, opened, id) = learned_fixture();
+        let key = learned_key(&id);
+        let prior = json!({"source":{"request_id":id,"ordinal":0}});
+        for case in 0..3 {
+            let mut write = opened.begin_mutation(&FixtureDomains).expect("write lock");
+            let error = match case {
+                0 => write.replace_learned_evidence("class", "op", "shape", "allow", &id, 1, 0),
+                1 => write.remove_learned_evidence(
+                    "class",
+                    "op",
+                    "shape",
+                    "allow",
+                    &"f".repeat(64),
+                    0,
+                ),
+                _ => write.remove_learned_evidence("class", "op", "other", "allow", &id, 0),
+            };
+            assert_eq!(error.expect_err("prior differs").class, "request-store-conflict");
+        }
+        assert_eq!(opened.row(&key, &FixtureDomains), Ok(Some(prior)));
+        assert_eq!(opened.generation(), Ok(2));
+    }
+
+    /// ´test:unit:learned-source-late-refusal-discards-staged-replacement´
+    #[test]
+    fn learned_source_late_refusal_discards_staged_replacement() {
+        let (_temp, opened, id) = learned_fixture();
+        let key = learned_key(&id);
+        let mut write = opened.begin_mutation(&FixtureDomains).expect("write lock");
+        write
+            .replace_learned_evidence("class", "op", "shape", "allow", &id, 0, 1)
+            .expect("staged replacement");
+        let error = write
+            .remove_learned_evidence("class", "op", "shape", "allow", &id, 0)
+            .expect_err("stale prior refuses after stage");
+        assert_eq!(error.class, "request-store-conflict");
+        assert!(write.commit().is_err());
+        assert_eq!(
+            opened.row(&key, &FixtureDomains),
+            Ok(Some(json!({"source":{"request_id":id,"ordinal":0}})))
+        );
+        assert_eq!(opened.generation(), Ok(2));
     }
 }
