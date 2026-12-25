@@ -3428,6 +3428,36 @@ fn check_unrelated_failure() {
     assert!(reading.contains("10080"), "{reading}");
 }
 
+/// ´test:integration:series-usage-stop-keeps-report-order´
+#[test]
+fn series_usage_stop_keeps_report_order() {
+    let harness = Harness::new("series-stop");
+    let cache = harness.home().join(".codex/models_cache.json");
+    fs::create_dir_all(cache.parent().expect("home")).expect("catalogue home");
+    let catalogue = serde_json::json!({"models":[{"slug":"gpt-6.10-sol","visibility":"list"}],"client_version":"1","fetched_at":"2020-01-01T00:00:00Z"});
+    fs::write(cache, catalogue.to_string()).expect("catalogue");
+    let default = harness.command();
+    let mut command = harness.command_without_model(Path::new(default.get_program()), "start");
+    command
+        .env("ORACLE_MODE", "usage-stop")
+        .env("ORACLE_EXIT", "1")
+        .env(
+            "ORACLE_STREAM",
+            r#"{"type":"turn.failed","error":{"message":"You've hit your usage limit."}}"#,
+        )
+        .args(["-t60", "-nlimited", "-mseries:sol"]);
+    let result = output(&mut command, &[OsStr::new("prompt")]);
+    assert_eq!(result.status.code(), Some(1));
+    let report = String::from_utf8_lossy(&result.stdout);
+    let (_, after_verdict) = report
+        .split_once(" verdict=RATE-LIMITED ")
+        .expect("verdict");
+    let (_, after_cause) = after_verdict
+        .split_once("cause=rate-limit ")
+        .expect("cause");
+    assert!(after_cause.ends_with(" model=gpt-6.10-sol model_requested=series:sol model_catalogue_fetched_at=2020-01-01T00:00:00Z\n"), "{report}");
+}
+
 /// A usage stop may follow work even when the client exits successfully.
 /// ´test:integration:codex-usage-stop-preserves-client-text´
 #[test]

@@ -12,15 +12,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- Host Codex steps save the latest usage windows for `pool-state --backend codex LOOP`. Compatibility: the default Claude JSON stays unchanged. A single full recognized window adds a measured reset to the usage stop.
-
-- A boxed round of either vendor stopped at a usage limit can settle without a reply. Claude’s diagnostic now warns about partial work and gives resume advice. Compatibility: readers matching the diagnostic text must accept the new wording.
-
-- Codex now reports a terminal usage stop as `RATE-LIMITED` in place of `FAILED` at exit 1 (`spec:output:codex-lane-report`). Compatibility: verdict readers must allow partial work and preserve the thread. The report keeps its field order. The optional quoted reset hint in `rate-limit.txt` is display text.
+- Codex now prints `RATE-LIMITED` instead of `FAILED` for a terminal usage stop. Compatibility: accept the new verdict at exit 1, check for partial work and keep the thread for resumption. Either boxed client can settle a limited round without a reply. Update readers of Claude’s revised diagnostic. Treat the quoted reset hint in `rate-limit.txt` as display text. A single recognized full window can supply a measured reset.
 
 - Host runs now reuse the recorded model. For a new Codex run or the first resume of an older one, supply `-m MODEL`. Older Claude and Agy runs adopt the last observed model. Use `-m change:MODEL` to replace a selection or repair a damaged record. Drivers refuse a failed step-policy write before spawning. Report readers should allow the trailing model fields and shorter Claude session details. Update custom backends to implement `Backend::model_source`.
 
 ### Added
+
+- Run `pool-state --backend codex LOOP` to see the last account windows saved by host Codex. After switching sign-ins, use only a reading from a step started after the switch. The default Claude JSON stays unchanged.
 
 - Codex can select the newest listed model in a family once. Use `-m series:sol` on the host or `Model: series:sol` in a boxed letter (`--model series:sol` if omitted). Dispatch checks the cache again after a dry run. Later steps keep the literal across catalogue updates. Host reports include `model_catalogue_fetched_at` on selection. Boxed launches keep that evidence in the launch report. An older host driver treats a series record as damaged. Use `-m change:MODEL` to resume with a literal.
 
