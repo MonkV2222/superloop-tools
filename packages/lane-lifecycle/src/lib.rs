@@ -25,12 +25,12 @@ use nix::sys::signal::{SigSet, Signal};
 
 pub mod execution_settings;
 mod model_selection;
-pub use model_selection::ModelSource;
+pub use model_selection::{ModelSource, ResolvedSeries};
 mod observation;
 use model_selection::{
     ModelReport, ModelSelection, annotate_model_and_session, annotate_run_model,
     model_observation_notice, model_record_notice, model_refusal, recover_client_model,
-    select_client_resume, select_driver_model, settle_client_model, validate_model_selector,
+    select_client_resume, select_host_model, settle_client_model, validate_model_selector,
     with_run_model,
 };
 pub use observation::{escape_name as escape_mailbox_name, parse_utc_instant};
@@ -229,8 +229,17 @@ pub trait Backend {
     }
 
     /// Identify the authority supplying the model for this step.
-    fn model_source(&self) -> ModelSource {
-        ModelSource::Boxed
+    fn model_source(&self) -> ModelSource;
+
+    /// Resolve a fresh host series to a literal and catalogue provenance.
+    ///
+    /// # Errors
+    /// Returns a classed diagnostic if the catalogue cannot supply a unique model.
+    fn resolve_series(&self, _family: &str) -> Result<ResolvedSeries, (&'static str, String)> {
+        Err((
+            "model-selector-invalid",
+            "use a native client alias or literal model".into(),
+        ))
     }
 
     /// Extract thread identity and model from a complete client init line.
@@ -2576,13 +2585,12 @@ fn execute_with_clock(
 ) -> LaneResult {
     let initial_parent = nix::unistd::getppid();
     let source = backend.model_source();
-    if let Err((class, detail)) = validate_model_selector(
-        config,
-        source == ModelSource::Boxed,
-        source == ModelSource::Driver,
-    ) {
-        return model_refusal(backend, config, refused_dir(config), class, &detail);
-    }
+    let selector = match validate_model_selector(config, source, backend) {
+        Ok(selector) => selector,
+        Err((class, detail)) => {
+            return model_refusal(backend, config, refused_dir(config), class, &detail);
+        }
+    };
     let execution_evidence = match backend.execution_evidence() {
         Ok(evidence) => evidence,
         Err(detail) => {
@@ -2695,8 +2703,10 @@ fn execute_with_clock(
     }
     let mut effective = config.clone();
     let selection = match source {
-        ModelSource::Driver => select_driver_model(&mut effective, &run_dir, false),
-        ModelSource::Client if !fresh => select_client_resume(backend, &mut effective, &run_dir),
+        ModelSource::Driver => select_host_model(&mut effective, &run_dir, selector),
+        ModelSource::Client if !fresh => {
+            select_client_resume(backend, &mut effective, &run_dir, selector)
+        }
         ModelSource::Client | ModelSource::Boxed => Ok(()),
     };
     if let Err((class, detail)) = selection {
@@ -7012,6 +7022,10 @@ mod tests {
     }
 
     impl Backend for TestBackend {
+        fn model_source(&self) -> super::ModelSource {
+            super::ModelSource::Boxed
+        }
+
         fn name(&self) -> &'static str {
             "test-lane"
         }
@@ -7090,6 +7104,10 @@ mod tests {
     fn private_pool_refusal_has_one_report_cause() {
         struct PrivatePoolBackend(PathBuf);
         impl Backend for PrivatePoolBackend {
+            fn model_source(&self) -> super::ModelSource {
+                super::ModelSource::Boxed
+            }
+
             fn name(&self) -> &'static str {
                 "test-lane"
             }
@@ -7207,6 +7225,10 @@ mod tests {
     fn child_input_refusal_publishes_durable_token() {
         struct RefusingInput(&'static str);
         impl Backend for RefusingInput {
+            fn model_source(&self) -> super::ModelSource {
+                super::ModelSource::Boxed
+            }
+
             fn name(&self) -> &'static str {
                 "refusing-input"
             }
@@ -8617,6 +8639,10 @@ mod tests {
     fn zero_exit_terminal_error_omits_attempt_wall() {
         struct BoxedTerminalBackend;
         impl Backend for BoxedTerminalBackend {
+            fn model_source(&self) -> super::ModelSource {
+                super::ModelSource::Boxed
+            }
+
             fn name(&self) -> &'static str {
                 "test-lane"
             }
@@ -8720,6 +8746,10 @@ mod tests {
             run_dir: PathBuf,
         }
         impl Backend for HookBackend {
+            fn model_source(&self) -> super::ModelSource {
+                super::ModelSource::Boxed
+            }
+
             fn name(&self) -> &'static str {
                 "test-lane"
             }
@@ -8837,6 +8867,10 @@ mod tests {
             hard: bool,
         }
         impl Backend for GroupBackend {
+            fn model_source(&self) -> super::ModelSource {
+                super::ModelSource::Boxed
+            }
+
             fn name(&self) -> &'static str {
                 "test-lane"
             }

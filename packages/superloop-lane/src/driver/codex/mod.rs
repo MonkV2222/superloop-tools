@@ -142,6 +142,21 @@ impl Backend for CodexBackend {
         std::env::var("LANE_BOXED_RUNTIME").as_deref() == Ok("1")
     }
 
+    fn resolve_series(
+        &self,
+        family: &str,
+    ) -> Result<lane_lifecycle::ResolvedSeries, (&'static str, String)> {
+        let home = self
+            .config_dir()
+            .ok_or_else(|| catalogue_error("CODEX_HOME is required"))?;
+        resolve_series(&home, family).map_err(|(kind, detail)| {
+            (
+                kind,
+                format!("{detail}; refresh the selected CODEX_HOME catalogue or pass -m MODEL"),
+            )
+        })
+    }
+
     fn model_source(&self) -> lane_lifecycle::ModelSource {
         use lane_lifecycle::ModelSource;
 
@@ -378,6 +393,117 @@ where
 #[must_use]
 pub fn execute(config: &Config, prompt: &[u8]) -> LaneResult {
     lane_lifecycle::execute(&CodexBackend, config, prompt)
+}
+
+fn catalogue_error(reason: &str) -> (&'static str, String) {
+    ("model-catalogue", reason.to_owned())
+}
+
+fn series_version(slug: &str, family: &str) -> Option<(u64, u64)> {
+    let (version, name) = slug.strip_prefix("gpt-")?.split_once('-')?;
+    if name != family {
+        return None;
+    }
+    let (major, minor) = version.split_once('.').unwrap_or((version, "0"));
+    if !major
+        .bytes()
+        .chain(minor.bytes())
+        .all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    Some((major.parse().ok()?, minor.parse().ok()?))
+}
+
+#[derive(serde::Deserialize)]
+struct Catalogue {
+    fetched_at: String,
+    client_version: String,
+    models: Vec<CatalogueRow>,
+}
+
+#[derive(serde::Deserialize)]
+struct CatalogueRow {
+    slug: String,
+    visibility: String,
+}
+
+pub(crate) fn resolve_series(
+    home: &Path,
+    family: &str,
+) -> Result<lane_lifecycle::ResolvedSeries, (&'static str, String)> {
+    let cache = read_catalogue(home)?;
+    choose_series(cache, family)
+}
+
+fn read_catalogue(home: &Path) -> Result<Catalogue, (&'static str, String)> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    const LIMIT: u64 = 4 * 1024 * 1024;
+    let path = home.join("models_cache.json");
+    let refusal = |reason: &str| catalogue_error(&format!("{}: {reason}", path.display()));
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+        .open(&path)
+        .map_err(|error| refusal(&error.to_string()))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| refusal(&error.to_string()))?;
+    if !metadata.is_file() {
+        return Err(refusal("not a regular file"));
+    }
+    if metadata.len() > LIMIT {
+        return Err(refusal("file exceeds 4 MiB"));
+    }
+    let mut bytes = Vec::new();
+    file.take(LIMIT)
+        .read_to_end(&mut bytes)
+        .map_err(|error| refusal(&error.to_string()))?;
+    let cache: Catalogue =
+        serde_json::from_slice(&bytes).map_err(|error| refusal(&error.to_string()))?;
+    if lane_lifecycle::parse_utc_instant(&cache.fetched_at).is_none() {
+        return Err(refusal("invalid UTC fetched_at"));
+    }
+    Ok(cache)
+}
+
+fn choose_series(
+    cache: Catalogue,
+    family: &str,
+) -> Result<lane_lifecycle::ResolvedSeries, (&'static str, String)> {
+    let mut best = None;
+    let mut tied = false;
+    for row in cache.models {
+        if row.visibility != "list" {
+            continue;
+        }
+        let Some(version) = series_version(&row.slug, family) else {
+            continue;
+        };
+        match best.as_ref().map(|(prior, _)| version.cmp(prior)) {
+            Some(std::cmp::Ordering::Less) => (),
+            Some(std::cmp::Ordering::Equal) => tied = true,
+            _ => {
+                best = Some((version, row.slug));
+                tied = false;
+            }
+        }
+    }
+    let (_, model) = best.filter(|_| !tied).ok_or_else(|| {
+        (
+            "model-series-unresolved",
+            if tied {
+                format!("series:{family} has a tie at the newest version in the catalogue fetched at {}", cache.fetched_at)
+            } else {
+                format!("no match for series:{family} in the catalogue fetched at {}", cache.fetched_at)
+            },
+        )
+    })?;
+    Ok(lane_lifecycle::ResolvedSeries {
+        model,
+        catalogue: serde_json::json!({"fetched_at":cache.fetched_at,"client_version":cache.client_version}),
+    })
 }
 
 #[cfg(test)]

@@ -20,6 +20,94 @@ const RUNTIME_DIAGNOSTIC: &[u8] = b"codex-lane: runtime_failure: lane execution 
 const INTERNAL_DIAGNOSTIC: &[u8] = b"codex-lane: internal_failure: unexpected internal failure\n";
 
 /// # Panics
+/// Panics if the host re-resolves a saved family or selects a hidden or tied row.
+/// ´test:integration:codex-series-selection-survives-catalogue-replacement´
+#[test]
+fn codex_series_selection_survives_catalogue_replacement() {
+    let harness = Harness::new("series");
+    let command = harness.command();
+    let driver = Path::new(command.get_program());
+    let cache = harness.home().join(".codex/models_cache.json");
+    fs::create_dir_all(cache.parent().expect("home")).expect("catalogue home");
+    let target = harness.repo().join("runs/retry-series");
+    let start = |name: &str, model: &str| {
+        let mut command = harness.command_without_model(driver, "start");
+        if name == "retry-series" {
+            command.arg("-d").arg(&target);
+        }
+        command
+            .env("ORACLE_EXIT", "0")
+            .args(["-t60", "-n", name, "-m", model]);
+        output(&mut command, &[OsStr::new("hello")])
+    };
+    let missing = start("retry-series", "series:sol");
+    assert!(String::from_utf8_lossy(&missing.stdout).contains("refusal=model-catalogue"));
+    assert!(!target.exists());
+    assert!(start("literal", "literal").status.success());
+    for bytes in [
+        "{",
+        r#"{"models":[],"models":[],"client_version":"1","fetched_at":"2020-01-01T00:00:00Z"}"#,
+        r#"{"models":[],"client_version":2,"fetched_at":"bad"}"#,
+    ] {
+        fs::write(&cache, bytes).expect("invalid cache");
+        assert!(
+            String::from_utf8_lossy(&start("invalid", "series:sol").stdout)
+                .contains("refusal=model-catalogue")
+        );
+    }
+    fs::write(&cache, vec![b' '; 4 * 1024 * 1024 + 1]).expect("oversized cache");
+    assert!(
+        String::from_utf8_lossy(&start("large", "series:sol").stdout)
+            .contains("refusal=model-catalogue")
+    );
+    for selector in ["series:", "series:SOL", "series:a.b", "change:series:sol"] {
+        assert!(
+            String::from_utf8_lossy(&start("bad", selector).stdout)
+                .contains("refusal=model-selector-invalid")
+        );
+    }
+    let publish = |names: &[&str]| {
+        let models = names
+            .iter()
+            .map(|name| serde_json::json!({"slug":name,"visibility":"list"}))
+            .collect::<Vec<_>>();
+        let mut value = serde_json::json!({"models":models,"client_version":"1","fetched_at":"2020-01-01T00:00:00Z"});
+        value["models"]
+            .as_array_mut()
+            .expect("rows")
+            .push(serde_json::json!({"slug":"gpt-99-sol","visibility":"hide"}));
+        fs::write(&cache, value.to_string()).expect("publish cache");
+    };
+    for rows in [vec!["gpt-6-astra"], vec!["gpt-6-sol", "gpt-6.0-sol"]] {
+        publish(&rows);
+        assert!(
+            String::from_utf8_lossy(&start("retry-series", "series:sol").stdout)
+                .contains("refusal=model-series-unresolved")
+        );
+    }
+    publish(&["gpt-6-sol", "gpt-6.0-sol", "gpt-6.2-sol", "gpt-6.10-sol"]);
+    assert!(!target.exists());
+    let first = start("retry-series", "series:sol");
+    assert!(first.status.success(), "{first:?}");
+    assert!(String::from_utf8_lossy(&first.stdout).ends_with(" model=gpt-6.10-sol model_requested=series:sol model_catalogue_fetched_at=2020-01-01T00:00:00Z\n"));
+    publish(&["gpt-7-sol"]);
+    let run = target;
+    let mut resume = harness.command_without_model(driver, "resume");
+    resume
+        .env("ORACLE_EXIT", "0")
+        .args(["-t60", "-rsession-1", "-d"])
+        .arg(run)
+        .args(["-nnext", "-mseries:sol"]);
+    let result = output(&mut resume, &[OsStr::new("hello")]);
+    assert!(result.status.success(), "{result:?}");
+    assert!(
+        String::from_utf8_lossy(&result.stdout)
+            .ends_with(" model=gpt-6.10-sol model_requested=series:sol\n")
+    );
+    assert!(String::from_utf8_lossy(&harness.read("argv")).contains("-m\ngpt-6.10-sol\n"));
+}
+
+/// # Panics
 /// Panics if a refused selector allocates a fresh directory or consumes its name.
 /// ´test:integration:host-model-selector-refusal-preserves-fresh-name´
 #[test]
@@ -60,7 +148,7 @@ fn host_model_selector_refusal_preserves_fresh_name() {
             .exists()
     );
 
-    for (name, model) in [("fresh-change", "change:new"), ("series", "series:example")] {
+    for (name, model) in [("fresh-change", "change:new"), ("series", "series:INVALID")] {
         let mut invalid = harness.command_without_model(driver, "start");
         invalid.args(["-t60", "-n", name, "-m", model]);
         let result = output(&mut invalid, &[OsStr::new("hello")]);

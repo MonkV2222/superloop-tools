@@ -33,6 +33,7 @@ pub struct ModelSelection {
     pub model: String,
     pub requested: Option<String>,
     basis: String,
+    pub catalogue: Option<serde_json::Value>,
     pub changed_from: Option<String>,
     pub changed_step: Option<String>,
 }
@@ -80,7 +81,21 @@ impl ModelSelection {
         let requested = optional("requested")?;
         let basis = required("basis")?;
         if !matches!(basis.as_str(), "driver" | "caller-adopted" | "client-init")
-            || value.get("catalogue") != Some(&serde_json::Value::Null)
+            || !matches!(
+                value.get("catalogue"),
+                Some(serde_json::Value::Null | serde_json::Value::Object(_))
+            )
+        {
+            return Err(invalid());
+        }
+        if let Some(serde_json::Value::Object(catalogue)) = value.get("catalogue")
+            && (["fetched_at", "client_version", "step"].iter().any(|key| {
+                !catalogue
+                    .get(*key)
+                    .is_some_and(serde_json::Value::is_string)
+            }) || !requested
+                .as_deref()
+                .is_some_and(|request| request.starts_with("series:")))
         {
             return Err(invalid());
         }
@@ -105,6 +120,9 @@ impl ModelSelection {
             model,
             requested,
             basis,
+            catalogue: value["catalogue"]
+                .as_object()
+                .map(|_| value["catalogue"].clone()),
             changed_from,
             changed_step,
         }))
@@ -113,7 +131,7 @@ impl ModelSelection {
     pub fn write(&self, run_dir: &Path) -> io::Result<()> {
         let record = serde_json::json!({
             "model": self.model, "requested": self.requested, "basis": self.basis,
-            "catalogue": null, "changed_from": self.changed_from, "changed_step": self.changed_step,
+            "catalogue": self.catalogue, "changed_from": self.changed_from, "changed_step": self.changed_step,
         });
         let bytes = record.to_string();
         if bytes.len() > MAX_MODEL_SELECTION_BYTES {
@@ -136,11 +154,44 @@ impl ModelSelection {
     }
 }
 
-pub fn validate_model_selector(
-    config: &Config,
-    boxed: bool,
-    driver_model: bool,
-) -> Result<(), (&'static str, String)> {
+/// Literal and cache evidence captured before allocation.
+pub struct ResolvedSeries {
+    /// Winning listed slug.
+    pub model: String,
+    /// Catalogue metadata from the same read.
+    pub catalogue: serde_json::Value,
+}
+
+pub enum Selector<'a> {
+    Literal(&'a str),
+    Change(&'a str),
+    Series {
+        request: &'a str,
+        resolved: Option<ResolvedSeries>,
+    },
+}
+
+impl<'a> Selector<'a> {
+    const fn value(&self) -> &'a str {
+        match self {
+            Self::Literal(model) | Self::Change(model) => model,
+            Self::Series { request, .. } => request,
+        }
+    }
+
+    const fn replacement(&self) -> Option<&'a str> {
+        match self {
+            Self::Change(model) => Some(*model),
+            _ => None,
+        }
+    }
+}
+
+pub fn validate_model_selector<'a>(
+    config: &'a Config,
+    source: ModelSource,
+    backend: &dyn Backend,
+) -> Result<Option<Selector<'a>>, (&'static str, String)> {
     let invalid = || {
         (
             "model-selector-invalid",
@@ -153,39 +204,101 @@ pub fn validate_model_selector(
         .map(|model| model.to_str().ok_or_else(invalid))
         .transpose()?;
     let change = request.and_then(|model| model.strip_prefix("change:"));
-    if request.is_some_and(|model| model.starts_with("series:"))
-        || change.is_some_and(|model| {
-            model.is_empty() || model.starts_with("change:") || model.starts_with("series:")
-        })
-        || (change.is_some() && (boxed || !config.is_resume()))
+    if let Some(family) = request.and_then(|model| model.strip_prefix("series:")) {
+        if source != ModelSource::Driver {
+            return Err((
+                "model-selector-invalid",
+                "use a native client alias or literal model".into(),
+            ));
+        }
+        if family.is_empty()
+            || !family
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        {
+            return Err(invalid());
+        }
+        return Ok(Some(Selector::Series {
+            request: request.ok_or_else(invalid)?,
+            resolved: if config.is_resume() {
+                None
+            } else {
+                Some(backend.resolve_series(family)?)
+            },
+        }));
+    }
+    if change.is_some_and(|model| {
+        model.is_empty() || model.starts_with("change:") || model.starts_with("series:")
+    }) || (change.is_some() && (source == ModelSource::Boxed || !config.is_resume()))
     {
         return Err(invalid());
     }
-    if driver_model && !boxed && !config.is_resume() && request.is_none() {
+    if source == ModelSource::Driver && !config.is_resume() && request.is_none() {
         return Err(("model-required", "select a model with -m MODEL".to_owned()));
     }
-    Ok(())
+    Ok(change
+        .map(Selector::Change)
+        .or_else(|| request.map(Selector::Literal)))
 }
 
-pub fn select_driver_model(
+pub fn select_host_model(
     config: &mut Config,
     run_dir: &Path,
-    boxed: bool,
+    selector: Option<Selector<'_>>,
 ) -> Result<(), (&'static str, String)> {
-    validate_model_selector(config, boxed, true)?;
-    if boxed {
+    if !config.is_resume()
+        && let Some(Selector::Series {
+            request,
+            resolved:
+                Some(ResolvedSeries {
+                    model,
+                    mut catalogue,
+                }),
+        }) = selector
+    {
+        catalogue["step"] = serde_json::json!(config.name());
+        ModelSelection {
+            model: model.clone(),
+            requested: Some(request.into()),
+            basis: "driver".into(),
+            catalogue: Some(catalogue),
+            changed_from: None,
+            changed_step: None,
+        }
+        .write(run_dir)
+        .map_err(|error| {
+            (
+                "settings-evidence",
+                format!(
+                    "cannot write {}: {error}",
+                    run_dir.join(MODEL_SELECTION_FILE).display()
+                ),
+            )
+        })?;
+        config.model = Some(model.into());
         return Ok(());
     }
-    let change = config
-        .model()
-        .and_then(OsStr::to_str)
-        .is_some_and(|model| model.starts_with("change:"));
+    select_driver_model(config, run_dir, selector)
+}
+
+fn select_driver_model(
+    config: &mut Config,
+    run_dir: &Path,
+    selector: Option<Selector<'_>>,
+) -> Result<(), (&'static str, String)> {
+    let change = matches!(selector, Some(Selector::Change(_)));
     let prior = match ModelSelection::read(run_dir) {
         Ok(record) => record,
         Err(_) if change => None,
         Err(error) => return Err(model_settings_error(run_dir, &error)),
     };
-    select_model_from_prior(config, run_dir, prior, false)
+    if prior.is_none() && matches!(selector, Some(Selector::Series { .. })) {
+        return Err((
+            "model-required",
+            "adopt a legacy Codex run with -m MODEL using a literal".into(),
+        ));
+    }
+    select_model_from_prior(config, run_dir, prior, false, selector)
 }
 
 fn model_settings_error(run_dir: &Path, error: &io::Error) -> (&'static str, String) {
@@ -206,6 +319,7 @@ fn select_model_from_prior(
     run_dir: &Path,
     prior: Option<ModelSelection>,
     adopted: bool,
+    selector: Option<Selector<'_>>,
 ) -> Result<(), (&'static str, String)> {
     let required = || ("model-required", "select a model with -m MODEL".to_owned());
     let settings = |error: io::Error| {
@@ -217,8 +331,11 @@ fn select_model_from_prior(
             ),
         )
     };
-    let request = config.model.as_ref().and_then(|model| model.to_str());
-    let change = request.and_then(|model| model.strip_prefix("change:"));
+    let (request, change) = match selector {
+        Some(Selector::Change(model)) => (None, Some(model)),
+        Some(other) => (Some(other.value()), None),
+        None => (None, None),
+    };
     let (mut selection, mut write) = if let Some(model) = change {
         if prior.as_ref().is_some_and(|record| record.model == model) {
             (prior.ok_or_else(required)?, adopted)
@@ -227,6 +344,7 @@ fn select_model_from_prior(
                 model: model.to_owned(),
                 requested: Some(model.to_owned()),
                 basis: "driver".to_owned(),
+                catalogue: None,
                 changed_from: prior.and_then(|record| {
                     if record.pending_change(run_dir) {
                         record.changed_from
@@ -266,6 +384,7 @@ fn select_model_from_prior(
                 "driver"
             }
             .to_owned(),
+            catalogue: None,
             changed_from: None,
             changed_step: None,
         };
@@ -321,6 +440,7 @@ pub fn settle_client_model(
             model,
             requested,
             basis: "client-init".into(),
+            catalogue: None,
             changed_from: None,
             changed_step: None,
         }
@@ -355,20 +475,25 @@ pub fn select_client_resume(
     backend: &dyn Backend,
     config: &mut Config,
     run_dir: &Path,
+    selector: Option<Selector<'_>>,
 ) -> Result<(), (&'static str, String)> {
     let settings = |error: io::Error| model_settings_error(run_dir, &error);
-    let requested = config.model.as_ref().and_then(|model| model.to_str());
-    let change = requested.and_then(|model| model.strip_prefix("change:"));
+    let requested = selector.as_ref().map(Selector::value);
+    let change = selector.as_ref().and_then(Selector::replacement);
     let prior = match ModelSelection::read(run_dir) {
-        Ok(Some(prior)) => return select_model_from_prior(config, run_dir, Some(prior), false),
-        Err(_) if change.is_some() => return select_model_from_prior(config, run_dir, None, false),
+        Ok(Some(prior)) => {
+            return select_model_from_prior(config, run_dir, Some(prior), false, selector);
+        }
+        Err(_) if change.is_some() => {
+            return select_model_from_prior(config, run_dir, None, false, selector);
+        }
         Err(error) => return Err(settings(error)),
         Ok(None) => {
             let events = fs::read(run_dir.join("events.jsonl")).map_err(settings)?;
             let model = match observed_model(backend, &events, config.session(), true) {
                 Ok(Some(model)) => model,
                 Ok(None) | Err(_) if change.is_some() => {
-                    return select_model_from_prior(config, run_dir, None, false);
+                    return select_model_from_prior(config, run_dir, None, false, selector);
                 }
                 Ok(None) => {
                     return Err(settings(io::Error::other(
@@ -381,12 +506,13 @@ pub fn select_client_resume(
                 model,
                 requested: change.or(requested).map(str::to_owned),
                 basis: "client-init".into(),
+                catalogue: None,
                 changed_from: None,
                 changed_step: None,
             }
         }
     };
-    select_model_from_prior(config, run_dir, Some(prior), true)
+    select_model_from_prior(config, run_dir, Some(prior), true, selector)
 }
 
 pub fn model_record_notice(backend: &dyn Backend, run_dir: &Path, error: &io::Error) {
@@ -400,6 +526,7 @@ pub fn model_record_notice(backend: &dyn Backend, run_dir: &Path, error: &io::Er
 
 #[derive(Default)]
 pub struct ModelReport {
+    pub fetched: Option<String>,
     pub model: Option<String>,
     pub requested: Option<String>,
     observed: Option<String>,
@@ -454,6 +581,12 @@ impl ModelReport {
             |record| record.requested.clone(),
         );
         Self {
+            fetched: record
+                .as_ref()
+                .and_then(|record| record.catalogue.as_ref())
+                .filter(|catalogue| catalogue["step"] == name)
+                .and_then(|catalogue| catalogue["fetched_at"].as_str())
+                .map(str::to_owned),
             model: record.map(|record| record.model),
             requested,
             observed,
@@ -476,6 +609,7 @@ impl ModelReport {
                     .as_deref()
                     .filter(|value| Some(*value) != self.model.as_deref()),
             ),
+            ("model_catalogue_fetched_at", self.fetched.as_deref()),
             ("model_changed_from", self.changed_from.as_deref()),
         ];
         let minimum = fields
@@ -663,6 +797,7 @@ mod tests {
             model: "model-v2".into(),
             requested: Some("model-v2".into()),
             basis: "driver".into(),
+            catalogue: None,
             changed_from: Some("model-v1".into()),
             changed_step: Some("second".into()),
         };
@@ -681,10 +816,12 @@ mod tests {
                 model: "model-v2".into(),
                 requested: None,
                 basis: "driver".into(),
+                catalogue: None,
                 changed_from: Some("model-v1".into()),
                 changed_step: Some("lost".into()),
             }),
             false,
+            Some(super::Selector::Change("model-v1")),
         )
         .expect("cancel pending change");
         let restored = super::ModelSelection::read(&fixture.0)
@@ -722,12 +859,21 @@ mod tests {
         let fixture = FreshRunFixture::new("model-write-refusal");
         let mut config = parse_arguments(&["-t60", "-mfirst", "prompt"].map(OsString::from))
             .expect("fresh config");
-        super::select_driver_model(&mut config, &fixture.0, false).expect("first selection");
+        super::select_driver_model(
+            &mut config,
+            &fixture.0,
+            Some(super::Selector::Literal("first")),
+        )
+        .expect("first selection");
         let prior = fs::read(fixture.0.join(super::MODEL_SELECTION_FILE)).expect("prior record");
         config.session = Some("session".into());
         config.model = Some("change:second".into());
         fs::set_permissions(&fixture.0, fs::Permissions::from_mode(0o500)).expect("deny write");
-        let result = super::select_driver_model(&mut config, &fixture.0, false);
+        let result = super::select_driver_model(
+            &mut config,
+            &fixture.0,
+            Some(super::Selector::Change("second")),
+        );
         fs::set_permissions(&fixture.0, fs::Permissions::from_mode(0o700)).expect("restore write");
         assert_eq!(
             result.as_ref().expect_err("replacement refuses").0,
@@ -748,6 +894,7 @@ mod tests {
     #[test]
     fn model_report_fields_are_bounded_and_ordered() {
         let model = super::ModelReport {
+            fetched: None,
             model: Some("model [large]".into()),
             requested: Some("alias".into()),
             observed: Some("other model".into()),
@@ -760,6 +907,7 @@ mod tests {
         );
         assert!(!shortened);
         let long = super::ModelReport {
+            fetched: None,
             model: Some("x".repeat(9000)),
             requested: Some("alias".into()),
             observed: Some("other".into()),
@@ -773,6 +921,7 @@ mod tests {
         );
         assert!(4000 + suffix.len() <= crate::MAX_RUN_REPORT_BYTES);
         let matching = super::ModelReport {
+            fetched: None,
             model: Some("same".into()),
             requested: Some("same".into()),
             observed: Some("same".into()),
@@ -784,6 +933,7 @@ mod tests {
         let mut report = vec![b'x'; 3700];
         report.push(b'\n');
         let long = super::ModelReport {
+            fetched: None,
             model: Some("m".repeat(300)),
             ..super::ModelReport::default()
         };
