@@ -1106,6 +1106,9 @@ fn stage_door_decided(
     }
     let old_record = DoorRecord::decode(before.body["record"].clone())
         .map_err(|error| Error::new(error.kind.name(), error.detail))?;
+    if before.body["source_id"] != old_record.id() {
+        return Err(failure("door source identity differs from record"));
+    }
     let at = request_core::utc_time(request_core::now_ns()?);
     let projected = old_record
         .project(

@@ -237,6 +237,20 @@ fn door_owner_stages_changed_body_as_new_payload() {
     drop(stage);
     write.commit().expect("claim commit");
 
+    let withdrawal = ValidatedServiceCommand::parse(
+        ServiceAction::DoorWithdraw,
+        &json!({"schema":1,"id":id,"effect":departure_effect(&source)}),
+    ).expect("closed withdrawal");
+    let mut write = store.begin_mutation_until(&domains,
+        Instant::now() + Duration::from_secs(30), Duration::from_millis(10))
+        .expect("conflicting withdrawal mutation");
+    let prior = write.request(&id).expect("checked row").expect("request");
+    let operation = "6".repeat(32);
+    let mut stage = OwnerStage::new(&mut write, &operation);
+    assert!(stage.stage_service(&DoorService, &withdrawal, Some(&prior)).is_err());
+    drop(stage);
+    drop(write);
+
     let mut effect = source.value()["effect"].clone();
     effect["state"] = json!("completed");
     effect["ref_check"] = json!("not-applicable");
@@ -253,6 +267,8 @@ fn door_owner_stages_changed_body_as_new_payload() {
         )
         .expect("effect mutation");
     let prior = write.request(&id).expect("checked row").expect("request");
+    assert_eq!(prior.current["history_tip"], 1);
+    assert_eq!(prior.body["record"]["effect"]["state"], "pending");
     let operation = "3".repeat(32);
     let mut stage = OwnerStage::new(&mut write, &operation);
     stage
@@ -295,6 +311,19 @@ fn door_owner_stages_changed_body_as_new_payload() {
     stage.stage_service(&DoorService, &reply, Some(&prior)).expect("reply stage");
     drop(stage);
     write.commit().expect("reply commit");
+    let conflicting_reply = ValidatedServiceCommand::parse(
+        ServiceAction::DoorReply,
+        &json!({"schema":1,"id":id,"final_write":"succeeded-locally"}),
+    ).expect("closed conflicting reply");
+    let mut write = store.begin_mutation_until(&domains,
+        Instant::now() + Duration::from_secs(30), Duration::from_millis(10))
+        .expect("conflicting reply mutation");
+    let prior = write.request(&id).expect("checked row").expect("request");
+    let operation = "7".repeat(32);
+    let mut stage = OwnerStage::new(&mut write, &operation);
+    assert!(stage.stage_service(&DoorService, &conflicting_reply, Some(&prior)).is_err());
+    drop(stage);
+    drop(write);
     let mut write = store.begin_mutation_until(&domains,
         Instant::now() + Duration::from_secs(30), Duration::from_millis(10))
         .expect("retry mutation");
@@ -382,7 +411,7 @@ fn door_owner_projects_decision_with_learned_source() {
             Field::String("git-upload".to_owned()),
             Field::String("git:upload".to_owned()),
             Field::String("allow".to_owned()),
-            Field::String(id),
+            Field::String(id.clone()),
         ],
     )
     .expect("source key");
@@ -392,6 +421,26 @@ fn door_owner_projects_decision_with_learned_source() {
             "request_id":"a".repeat(64),"ordinal":1
         }})))
     );
+    drop(write);
+    let claim = ValidatedServiceCommand::parse(
+        ServiceAction::DoorClaim,
+        &json!({"schema":1,"id":id,"claim":"executor"}),
+    ).expect("closed claim");
+    let mut write = store.begin_mutation_until(&domains,
+        Instant::now() + Duration::from_secs(30), Duration::from_millis(10))
+        .expect("non-label mutation");
+    let before = write.request(&id).expect("checked row").expect("request");
+    let operation = "3".repeat(32);
+    let mut stage = OwnerStage::new(&mut write, &operation);
+    stage.stage_service(&DoorService, &claim, Some(&before)).expect("claim stage");
+    drop(stage);
+    write.commit().expect("claim commit");
+    let write = store.begin_mutation_until(&domains,
+        Instant::now() + Duration::from_secs(30), Duration::from_millis(10))
+        .expect("source read");
+    assert_eq!(write.checked_row(&key), Ok(Some(json!({"source":{
+        "request_id":id,"ordinal":1
+    }}))));
 }
 
 fn departure_effect(source: &execute_command::door_record::DoorRecord) -> Value {
@@ -472,6 +521,65 @@ fn door_owner_completes_departure_in_either_order() {
             .expect("post replay read");
         assert_eq!(read.request(&id).expect("checked row").expect("request").current["history_tip"], previous_tip);
     }
+}
+
+/// ´test:unit:door-owner-late-source-refusal-rolls-back-payload-and-history´
+#[test]
+fn door_owner_late_source_refusal_rolls_back_payload_and_history() {
+    use execute_command::door_record::{DoorDecision, DoorProjection};
+    let directory = FixtureRoot::new();
+    let root = File::open(directory.path()).expect("registered fixture descriptor");
+    let registry = kinds();
+    let names: Vec<_> = registry.iter().map(|kind| kind.name).collect();
+    request_core::serial::initialize_empty(&root, &names, &FixtureDomains)
+        .expect("checked empty store");
+    let store = request_core::serial::open(&root).expect("checked store");
+    let domains = KindSchemas::new(&registry, &FixtureDomains);
+    let id = "a".repeat(64);
+    let source = waiting_door_record();
+    let outcome = json!("allow");
+    let labelled = source.project(&source, DoorProjection {
+        common_id: &id, marked: false, review_id: None, review_at: None,
+        decision: Some(DoorDecision {
+            outcome: &outcome, reason: "accepted", adjudicated: false,
+        }), at: "2026-12-25T00:00:00.000000000Z",
+    }).expect("labelled fixture");
+    let body = json!({"source_id":source.id(),"record":labelled.value()});
+    let request = Request::filed(id.clone(), "door-before-effect".to_owned(), body.clone(),
+        "worker".to_owned(), "R".to_owned(), 1);
+    let mut write = store.begin_mutation_until(&domains,
+        Instant::now() + Duration::from_secs(30), Duration::from_millis(10))
+        .expect("filing mutation");
+    stage_current_change(&mut write, None, &request, &"1".repeat(32), None)
+        .expect("initial request");
+    write.commit().expect("filed request");
+
+    let mut write = store.begin_mutation_until(&domains,
+        Instant::now() + Duration::from_secs(30), Duration::from_millis(10))
+        .expect("decision mutation");
+    let before = write.request(&id).expect("checked row").expect("request");
+    let mut next = checked_request(&before).expect("domain request");
+    next.triage_decision(request_core::Decision {
+        answer: json!({"outcome":"allow"}), reason: "accepted".to_owned(),
+    }, &registry).expect("decision");
+    let operation = "2".repeat(32);
+    let mut stage = OwnerStage::new(&mut write, &operation);
+    let error = stage.stage_door_decided(&before, &next).expect_err("missing prior source");
+    assert_eq!(error.class, "request-store-integrity");
+    drop(stage);
+    drop(write);
+
+    let write = store.begin_mutation_until(&domains,
+        Instant::now() + Duration::from_secs(30), Duration::from_millis(10))
+        .expect("read mutation");
+    let current = write.request(&id).expect("checked row").expect("request");
+    assert_eq!(current.current["history_tip"], 0);
+    assert_eq!(current.current["body"], "body/0");
+    assert_eq!(current.body, body);
+    let next_payload = Key::new(Table::Payloads, vec![
+        Field::String(id.clone()), Field::String("body/1".to_owned()),
+    ]).expect("next payload key");
+    assert_eq!(write.checked_row(&next_payload), Ok(None));
 }
 
 fn claim(id: &str, token: &str) -> ValidatedServiceCommand {
