@@ -113,14 +113,9 @@ impl<'stage, 'store> OwnerStage<'stage, 'store> {
         next: &Request,
         record: &execute_command::door_record::DoorRecord,
     ) -> Result<u64, Error> {
-        let ordinal = super::stage_door_record_change(
-            self.write,
-            before,
-            next,
-            self.operation_id,
-            record,
-        )
-        .inspect_err(|_| self.failed = true)?;
+        let ordinal =
+            super::stage_door_record_change(self.write, before, next, self.operation_id, record)
+                .inspect_err(|_| self.failed = true)?;
         self.record(next, ordinal);
         Ok(ordinal)
     }

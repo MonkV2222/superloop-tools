@@ -10,8 +10,10 @@ use execute_command::record::{
 use serde::{Deserialize, Deserializer, de::Error as _};
 use serde_json::Value;
 
-use super::{CheckedRequest, Error, OwnerStage, ServiceAction, StagedServiceAnswer,
-    ValidatedServiceCommand, checked_request, failure};
+use super::{
+    CheckedRequest, Error, OwnerStage, ServiceAction, StagedServiceAnswer, ValidatedServiceCommand,
+    checked_request, failure,
+};
 
 fn record_error(error: execute_command::door_record::RecordError) -> Error {
     Error::new(error.kind.name(), error.detail)
@@ -34,7 +36,9 @@ pub(super) fn stage(
     command: &ValidatedServiceCommand,
     before: &CheckedRequest,
 ) -> Result<StagedServiceAnswer, Error> {
-    let document = command.door().ok_or_else(|| failure("door document absent"))?;
+    let document = command
+        .door()
+        .ok_or_else(|| failure("door document absent"))?;
     let mut next = checked_request(before)?;
     let prior = next.clone();
     let mut record = checked_record(before)?;
@@ -45,13 +49,18 @@ pub(super) fn stage(
         }
         Document::Effect(document) => {
             if next.kind == "door-before-effect" {
-                let claim = document.claim.as_deref().ok_or_else(|| failure("effect claim absent"))?;
+                let claim = document
+                    .claim
+                    .as_deref()
+                    .ok_or_else(|| failure("effect claim absent"))?;
                 next.complete_service(claim, document.result.clone())?;
             } else if document.claim.is_some() {
                 return Err(failure("non-service effect has a claim"));
             }
             if record.value()["effect"]["state"] == "pending" {
-                record.record_effect(document.result.clone()).map_err(record_error)?;
+                record
+                    .record_effect(document.result.clone())
+                    .map_err(record_error)?;
             } else if !same_execution_effect(&record.value()["effect"], &document.result) {
                 return Err(failure("effect differs from recorded execution"));
             }
@@ -66,7 +75,9 @@ pub(super) fn stage(
                 next.claim_service(&format!("departed:{}", next.id))?;
             }
             if record.value()["effect"]["state"] == "pending" {
-                record.record_effect(document.effect.clone()).map_err(record_error)?;
+                record
+                    .record_effect(document.effect.clone())
+                    .map_err(record_error)?;
             } else if !same_execution_effect(&record.value()["effect"], &document.effect) {
                 return Err(failure("withdrawal effect differs"));
             }

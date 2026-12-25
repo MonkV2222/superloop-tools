@@ -5,13 +5,13 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
+use execute_command::door_record::DoorRecord;
 use request_core::serial::{ApprovalStep, ApprovalVisit, CheckedRequest, Mutation};
 use request_core::serial::{
     DomainValue, Field, Key, KeyPrefix, KindSchemas, NestedSchemas, PermissionEscalation,
     PermissionFollowup, PermissionFollowupKind, ReadOpened, Table,
 };
 use request_core::{Collection, Error, Request, transaction::Transaction};
-use execute_command::door_record::DoorRecord;
 use serde::{
     Deserialize, Deserializer, Serialize,
     de::{Error as _, MapAccess, SeqAccess, Visitor},
@@ -439,7 +439,10 @@ fn stage_door_record_change(
 ) -> Result<u64, Error> {
     if next.body["record"] != *record.value()
         || next.body["source_id"] != before.body["source_id"]
-        || !matches!(next.kind.as_str(), "door-before-effect" | "door-after-effect")
+        || !matches!(
+            next.kind.as_str(),
+            "door-before-effect" | "door-after-effect"
+        )
     {
         return Err(failure("checked door record differs from changed body"));
     }

@@ -141,7 +141,7 @@ fn pending() -> Request {
 }
 
 fn waiting_door_record() -> execute_command::door_record::DoorRecord {
-    use execute_command::policy::{DoorMode, ModeSetting};
+    use execute_command::{door_record::ModeSetting, policy::DoorMode};
     let first = ModeSetting::first(DoorMode::Audit, DoorMode::Audit, "owner", "fixture", "1")
         .expect("mode setting");
     let mut value = json!({
@@ -157,9 +157,18 @@ fn waiting_door_record() -> execute_command::door_record::DoorRecord {
         "state":"waiting","mark_reason":null,"review":null,"label":null,"filed_at":"1",
         "would_do_source":"fast-lane","decision_tier":"fast-lane"
     });
-    for key in ["matched_rule","agent_verdict","agent_scope","agent_reason","agent_model",
-        "agent_configured_model","agent_wall_ms","agent_status","rubric_digest",
-        "agent_observations"] {
+    for key in [
+        "matched_rule",
+        "agent_verdict",
+        "agent_scope",
+        "agent_reason",
+        "agent_model",
+        "agent_configured_model",
+        "agent_wall_ms",
+        "agent_status",
+        "rubric_digest",
+        "agent_observations",
+    ] {
         value[key] = Value::Null;
     }
     execute_command::door_record::DoorRecord::decode(value).expect("door record")
@@ -179,12 +188,30 @@ fn door_owner_stages_changed_body_as_new_payload() {
     let id = "a".repeat(64);
     let source = waiting_door_record();
     let body = json!({"source_id":source.id(),"record":source.value()});
-    let mut request = Request::filed(id.clone(), "door-before-effect".to_owned(), body.clone(),
-        "worker".to_owned(), "R".to_owned(), 1);
-    request.triage_decision(request_core::Decision {
-        answer: json!({"outcome":"allow"}), reason: "fixture".to_owned(),
-    }, &registry).expect("service pending");
-    let mut write = store.begin_mutation(&domains).expect("filing mutation");
+    let mut request = Request::filed(
+        id.clone(),
+        "door-before-effect".to_owned(),
+        body.clone(),
+        "worker".to_owned(),
+        "R".to_owned(),
+        1,
+    );
+    request
+        .triage_decision(
+            request_core::Decision {
+                answer: json!({"outcome":"allow"}),
+                reason: "fixture".to_owned(),
+            },
+            &registry,
+        )
+        .expect("service pending");
+    let mut write = store
+        .begin_mutation_until(
+            &domains,
+            Instant::now() + Duration::from_secs(30),
+            Duration::from_millis(10),
+        )
+        .expect("filing mutation");
     stage_current_change(&mut write, None, &request, &"1".repeat(32), None)
         .expect("initial request");
     write.commit().expect("filed request");
@@ -192,12 +219,21 @@ fn door_owner_stages_changed_body_as_new_payload() {
     let claim = ValidatedServiceCommand::parse(
         ServiceAction::DoorClaim,
         &json!({"schema":1,"id":id,"claim":"executor"}),
-    ).expect("closed claim");
-    let mut write = store.begin_mutation(&domains).expect("claim mutation");
+    )
+    .expect("closed claim");
+    let mut write = store
+        .begin_mutation_until(
+            &domains,
+            Instant::now() + Duration::from_secs(30),
+            Duration::from_millis(10),
+        )
+        .expect("claim mutation");
     let prior = write.request(&id).expect("checked row").expect("request");
     let operation = "2".repeat(32);
     let mut stage = OwnerStage::new(&mut write, &operation);
-    stage.stage_service(&DoorService, &claim, Some(&prior)).expect("claim stage");
+    stage
+        .stage_service(&DoorService, &claim, Some(&prior))
+        .expect("claim stage");
     drop(stage);
     write.commit().expect("claim commit");
 
@@ -207,20 +243,42 @@ fn door_owner_stages_changed_body_as_new_payload() {
     let command = ValidatedServiceCommand::parse(
         ServiceAction::DoorEffect,
         &json!({"schema":1,"id":id,"claim":"executor","result":effect}),
-    ).expect("closed effect");
-    let mut write = store.begin_mutation(&domains).expect("effect mutation");
+    )
+    .expect("closed effect");
+    let mut write = store
+        .begin_mutation_until(
+            &domains,
+            Instant::now() + Duration::from_secs(30),
+            Duration::from_millis(10),
+        )
+        .expect("effect mutation");
     let prior = write.request(&id).expect("checked row").expect("request");
     let operation = "3".repeat(32);
     let mut stage = OwnerStage::new(&mut write, &operation);
-    stage.stage_service(&DoorService, &command, Some(&prior)).expect("effect stage");
+    stage
+        .stage_service(&DoorService, &command, Some(&prior))
+        .expect("effect stage");
     drop(stage);
     write.commit().expect("effect commit");
-    let current = store.request(&id, &registry, &FixtureDomains).expect("checked row").expect("request");
+    let write = store
+        .begin_mutation_until(
+            &domains,
+            Instant::now() + Duration::from_secs(30),
+            Duration::from_millis(10),
+        )
+        .expect("read mutation");
+    let current = write.request(&id).expect("checked row").expect("request");
     assert_eq!(current.current["body"], "body/2");
     assert_eq!(current.current["history_tip"], 2);
-    let original = Key::new(Table::Payloads,
-        vec![Field::String(id.clone()), Field::String("body/0".to_owned())]).expect("original key");
-    assert_eq!(store.row(&original, &domains), Ok(Some(body)));
+    let original = Key::new(
+        Table::Payloads,
+        vec![
+            Field::String(id.clone()),
+            Field::String("body/0".to_owned()),
+        ],
+    )
+    .expect("original key");
+    assert_eq!(write.checked_row(&original), Ok(Some(body)));
     assert_eq!(current.body["record"]["effect"]["state"], "completed");
 }
 
