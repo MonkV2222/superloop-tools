@@ -18,7 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
-- After a workspace action, `requests list`, `wait` and `status` now show the reply’s final write result and timing. At an idle boundary follow (`alg:superlooplane:door-rollout-sequence`): stop the door service, run `install-door LOOP --dry-run` and `install-door LOOP`, restart the service and repin each listed run before resuming it. Earlier `unknown` results may be permanent if another write has already saved them.
+- After a workspace action, `requests list`, `wait` and `status` now show the reply’s final write result and timing. At an idle boundary follow the lane guide’s ``alg:superlooplane:door-rollout-sequence``: stop the door service, run `install-door LOOP --dry-run` and `install-door LOOP`, restart the service and repin each listed run before resuming it. Earlier `unknown` results may be permanent if another write has already saved them.
 
 ### Changed
 
