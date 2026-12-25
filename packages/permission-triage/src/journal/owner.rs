@@ -1008,6 +1008,7 @@ fn approval_member(
     write.change_approval(&key, None, Some(&value))
 }
 
+#[allow(dead_code)] // The door decision entry waits for contribution staging in slice 1.4.
 fn door_label_source_fields<'a>(record: &'a DoorRecord, treatment: &'a str) -> [&'a str; 4] {
     [
         record.value()["class"].as_str().unwrap_or_default(),
@@ -1017,6 +1018,7 @@ fn door_label_source_fields<'a>(record: &'a DoorRecord, treatment: &'a str) -> [
     ]
 }
 
+#[allow(dead_code)] // The door decision entry waits for contribution staging in slice 1.4.
 fn stage_new_door_label_source(
     write: &mut Mutation<'_>,
     id: &str,
@@ -1091,6 +1093,7 @@ fn stage_decided(
     Ok(ordinal)
 }
 
+#[allow(dead_code)] // The door decision entry waits for contribution staging in slice 1.4.
 fn stage_door_decided(
     write: &mut Mutation<'_>,
     before: &CheckedRequest,

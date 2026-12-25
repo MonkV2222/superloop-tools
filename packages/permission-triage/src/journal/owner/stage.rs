@@ -101,6 +101,7 @@ impl<'stage, 'store> OwnerStage<'stage, 'store> {
     ///
     /// # Errors
     /// Refuses a wrong record, decision or prior source and poisons this batch.
+    #[allow(dead_code)] // Called by the checked decision entry when slice 1.4 connects it.
     pub(crate) fn stage_door_decided(
         &mut self,
         before: &CheckedRequest,
