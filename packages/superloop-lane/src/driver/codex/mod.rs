@@ -685,7 +685,7 @@ fn last_turn(file: &File, start: u64) -> Option<Reading> {
     let mut turn = None;
     let mut reading = Reading::default();
     let mut block = vec![0; 65536];
-    for _ in 0..128 {
+    'scan: for _ in 0..16 {
         let size = usize::try_from(end.min(65536)).ok()?;
         end -= size as u64;
         file.read_exact_at(&mut block[..size], end).ok()?;
@@ -701,7 +701,10 @@ fn last_turn(file: &File, start: u64) -> Option<Reading> {
             let event: serde_json::Value = serde_json::from_slice(&pending).ok()?;
             pending.clear();
             let stamp = event["timestamp"].as_str()?;
-            if !valid_stamp(stamp) || stamp < lower.as_str() {
+            if stamp < lower.as_str() && valid_stamp(stamp) {
+                break 'scan;
+            }
+            if !valid_stamp(stamp) {
                 return None;
             }
             if event["type"] != "event_msg" {
@@ -751,7 +754,7 @@ fn last_turn(file: &File, start: u64) -> Option<Reading> {
             break;
         }
     }
-    None
+    Some(reading)
 }
 
 #[cfg(test)]
@@ -926,6 +929,7 @@ mod tests {
             writeln!(file, "{line}").expect("event");
         };
         event("task_started", serde_json::Value::Null);
+        event("item", serde_json::Value::String("x".repeat(2 * 1024 * 1024)));
         event(
             "token_count",
             serde_json::json!({"secondary":{"window_minutes":10080,"used_percent":100.0,"resets_at":1_798_322_334}}),
@@ -949,7 +953,7 @@ mod tests {
         )
         .expect("publish");
         assert!(super::allowance_table(home.path(), "alpha").contains("seven_day  100%"));
-        assert!(super::last_turn(&file, 1_798_128_302_174).is_none());
+        assert!(super::last_turn(&file, 1_798_128_302_174).expect("old").windows.is_empty());
     }
 
     /// ´test:unit:an-unfinished-codex-region-has-no-terminal-result´
