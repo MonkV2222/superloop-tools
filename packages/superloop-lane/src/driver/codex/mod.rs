@@ -231,20 +231,22 @@ impl Backend for CodexBackend {
         Ok(command)
     }
 
-    fn observe_usage(&self, events: &[u8], bound: Option<&str>, start: u64, run: &Path) {
-        let Some(home) = self.config_dir() else {
-            return;
-        };
+    fn observe_usage(
+        &self,
+        events: &[u8],
+        bound: Option<&str>,
+        start: u64,
+        run: &Path,
+    ) -> Option<RateLimitState> {
+        let home = self.config_dir()?;
         let mut thread = bound.map(str::to_owned);
         for line in events.split(|byte| *byte == b'\n') {
             if let Ok(event) = serde_json::from_slice::<serde_json::Value>(line)
                 && event["type"] == "thread.started"
             {
-                let Some(id) = event["thread_id"].as_str() else {
-                    return;
-                };
+                let id = event["thread_id"].as_str()?;
                 if thread.as_deref().is_some_and(|prior| prior != id) {
-                    return;
+                    return None;
                 }
                 thread = Some(id.to_owned());
             }
@@ -254,13 +256,27 @@ impl Backend for CodexBackend {
             .and_then(|file| last_turn(&file, start))
             .unwrap_or_default();
         let Ok(mut bytes) = serde_json::to_vec(&reading) else {
-            return;
+            return None;
         };
         bytes.push(b'\n');
         let _step = lane_lifecycle::write_observation(&run.join(READING), &bytes);
         if reading.newest().is_some() && reading.newest() > snapshot(&home).newest() {
             let _home = lane_lifecycle::write_observation(&home.join(READING), &bytes);
         }
+        let mut full = reading
+            .windows
+            .iter()
+            .filter(|row| row.used_percent >= 100.0);
+        let row = full.next()?;
+        if full.next().is_some() {
+            return None;
+        }
+        Some(RateLimitState::new(
+            "rejected".to_owned(),
+            Some(window_name(row.window_minutes)?.to_owned()),
+            None,
+            Some(row.resets_at),
+        ))
     }
 
     fn thread_id(&self, events: &[u8]) -> Option<String> {
@@ -556,11 +572,11 @@ const READING: &str = "codex-reading.json";
 
 #[derive(Default, serde::Deserialize, serde::Serialize)]
 pub(crate) struct Reading {
-    windows: Vec<Window>,
+    windows: Vec<Allowance>,
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
-struct Window {
+struct Allowance {
     window_minutes: u64,
     used_percent: f64,
     observed_at: String,
@@ -569,7 +585,10 @@ struct Window {
 
 impl Reading {
     fn newest(&self) -> Option<&str> {
-        self.windows.iter().map(|row| row.observed_at.as_str()).max()
+        self.windows
+            .iter()
+            .map(|row| row.observed_at.as_str())
+            .max()
     }
 }
 
@@ -584,15 +603,18 @@ fn snapshot(home: &Path) -> Reading {
         return Reading::default();
     };
     if !file.metadata().is_ok_and(|meta| {
-        meta.is_file() && meta.uid() == nix::unistd::Uid::effective().as_raw()
-            && meta.mode() & 0o777 == 0o600 && meta.nlink() == 1 && meta.len() <= 65536
+        meta.is_file()
+            && meta.uid() == nix::unistd::Uid::effective().as_raw()
+            && meta.mode() & 0o777 == 0o600
+            && meta.nlink() == 1
+            && meta.len() <= 65536
     }) {
         return Reading::default();
     }
     serde_json::from_reader(file.take(65536)).unwrap_or_default()
 }
 
-fn window_name(minutes: u64) -> Option<&'static str> {
+const fn window_name(minutes: u64) -> Option<&'static str> {
     match minutes {
         10080 => Some("seven_day"),
         300 => Some("five_hour"),
@@ -606,13 +628,30 @@ pub(crate) fn allowance_table(home: &Path, name: &str) -> String {
     let reading = snapshot(home);
     let mut table = String::from("loop  member  window  used  observed UTC  resets UTC\n");
     let mut lengths = vec![10080, 300];
-    lengths.extend(reading.windows.iter().map(|row| row.window_minutes).filter(|length| window_name(*length).is_none()));
+    lengths.extend(
+        reading
+            .windows
+            .iter()
+            .map(|row| row.window_minutes)
+            .filter(|length| window_name(*length).is_none()),
+    );
     for minutes in lengths {
-        let label = window_name(minutes).map_or_else(|| format!("unknown ({minutes} min)"), str::to_owned);
+        let label =
+            window_name(minutes).map_or_else(|| format!("unknown ({minutes} min)"), str::to_owned);
         let _prefix = write!(table, "{name}  active  {label}  ");
-        if let Some(row) = reading.windows.iter().find(|row| row.window_minutes == minutes && valid_stamp(&row.observed_at)
-            && (0.0..=100.0).contains(&row.used_percent) && row.resets_at <= 253_402_300_799) {
-            let _values = writeln!(table, "{}%  {}  {}", row.used_percent, row.observed_at, lane_lifecycle::iso8601_utc(row.resets_at));
+        if let Some(row) = reading.windows.iter().find(|row| {
+            row.window_minutes == minutes
+                && valid_stamp(&row.observed_at)
+                && (0.0..=100.0).contains(&row.used_percent)
+                && row.resets_at <= 253_402_300_799
+        }) {
+            let _values = writeln!(
+                table,
+                "{}%  {}  {}",
+                row.used_percent,
+                row.observed_at,
+                lane_lifecycle::iso8601_utc(row.resets_at)
+            );
         } else {
             table.push_str("unknown  unknown  unknown\n");
         }
@@ -621,17 +660,25 @@ pub(crate) fn allowance_table(home: &Path, name: &str) -> String {
 }
 
 fn valid_stamp(stamp: &str) -> bool {
-    stamp.len() == 24 && stamp.bytes().zip(b"0000-00-00T00:00:00.000Z").all(|(byte, expected)| {
-        if *expected == b'0' { byte.is_ascii_digit() } else { byte == *expected }
-    })
+    stamp.len() == 24
+        && stamp
+            .bytes()
+            .zip(b"0000-00-00T00:00:00.000Z")
+            .all(|(byte, expected)| {
+                if *expected == b'0' {
+                    byte.is_ascii_digit()
+                } else {
+                    byte == *expected
+                }
+            })
 }
 
 fn last_turn(file: &File, start: u64) -> Option<Reading> {
+    use std::fmt::Write as _;
     use std::os::unix::fs::FileExt as _;
 
     let mut lower = lane_lifecycle::iso8601_utc(start / 1000);
     lower.pop();
-    use std::fmt::Write as _;
     write!(lower, ".{:03}Z", start % 1000).ok()?;
     let mut end = file.metadata().ok()?.len();
     let mut pending = Vec::new();
@@ -668,7 +715,10 @@ fn last_turn(file: &File, start: u64) -> Option<Reading> {
                 "task_complete" => return None,
                 "task_started" => {
                     let id = payload["turn_id"].as_str()?;
-                    return turn.as_deref().is_none_or(|last| last == id).then_some(reading);
+                    return turn
+                        .as_deref()
+                        .is_none_or(|last| last == id)
+                        .then_some(reading);
                 }
                 "token_count" => {
                     for slot in ["primary", "secondary"] {
@@ -677,11 +727,15 @@ fn last_turn(file: &File, start: u64) -> Option<Reading> {
                             window["window_minutes"].as_u64(),
                             window["used_percent"].as_f64(),
                             window["resets_at"].as_u64(),
-                        ) && minutes > 0 && (0.0..=100.0).contains(&used)
+                        ) && minutes > 0
+                            && (0.0..=100.0).contains(&used)
                             && reset <= 253_402_300_799
-                            && !reading.windows.iter().any(|row| row.window_minutes == minutes)
+                            && !reading
+                                .windows
+                                .iter()
+                                .any(|row| row.window_minutes == minutes)
                         {
-                            reading.windows.push(Window {
+                            reading.windows.push(Allowance {
                                 window_minutes: minutes,
                                 used_percent: used,
                                 observed_at: stamp.to_owned(),
@@ -872,13 +926,29 @@ mod tests {
             writeln!(file, "{line}").expect("event");
         };
         event("task_started", serde_json::Value::Null);
-        event("token_count", serde_json::json!({"secondary":{"window_minutes":10080,"used_percent":100.0,"resets_at":1798322334}}));
+        event(
+            "token_count",
+            serde_json::json!({"secondary":{"window_minutes":10080,"used_percent":100.0,"resets_at":1_798_322_334}}),
+        );
         event("token_count", serde_json::Value::Null);
         event("task_complete", serde_json::Value::Null);
         let start = std::time::Instant::now();
         let reading = super::last_turn(&file, 0).expect("turn");
-        eprintln!("144 MiB tail {:?}", start.elapsed());
-        assert_eq!(reading.windows.len(), 1);
+        assert_eq!(
+            reading.windows.len(),
+            1,
+            "144 MiB tail {:?}",
+            start.elapsed()
+        );
+        let home = tempfile::tempdir().expect("home");
+        let table = super::allowance_table(home.path(), "alpha");
+        assert!(table.contains("seven_day  unknown"));
+        lane_lifecycle::write_observation(
+            &home.path().join(super::READING),
+            &serde_json::to_vec(&reading).expect("snapshot"),
+        )
+        .expect("publish");
+        assert!(super::allowance_table(home.path(), "alpha").contains("seven_day  100%"));
         assert!(super::last_turn(&file, 1_798_128_302_174).is_none());
     }
 

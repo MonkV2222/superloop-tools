@@ -255,6 +255,31 @@ fn emit_stderr(diagnostic: &[u8]) {
     let _ignored = output.write_all(diagnostic).and_then(|()| output.flush());
 }
 
+fn validate_loop(owner_home: &Path, loop_name: &str) -> Result<(), String> {
+    let registry_file = loop_home::registry_path(
+        std::env::var_os("ENTER_LOOP_REGISTRY").as_deref(),
+        owner_home,
+    );
+    let registry = loop_home::load_registry(&registry_file).map_err(|error| error.to_string())?;
+    registry
+        .row(loop_name, owner_home)
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+/// Show the last observation without requesting a private lease.
+///
+/// # Errors
+/// Returns registry errors for an unregistered loop.
+pub fn codex_pool_state(owner_home: &Path, loop_name: &str) -> Result<String, String> {
+    validate_loop(owner_home, loop_name)?;
+    let home = owner_home
+        .join(".config/loops")
+        .join(loop_name)
+        .join("codex");
+    Ok(crate::driver::codex::allowance_table(&home, loop_name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -426,23 +451,4 @@ mod tests {
         assert_eq!(lease["state"], "live");
         assert!(called.exists(), "private Claude status skipped the entry");
     }
-}
-
-fn validate_loop(owner_home: &Path, loop_name: &str) -> Result<(), String> {
-    let registry_file = loop_home::registry_path(
-        std::env::var_os("ENTER_LOOP_REGISTRY").as_deref(),
-        owner_home,
-    );
-    let registry = loop_home::load_registry(&registry_file).map_err(|error| error.to_string())?;
-    registry
-        .row(loop_name, owner_home)
-        .map_err(|error| error.to_string())?;
-    Ok(())
-}
-
-/// Show the last observation without requesting a private lease.
-pub fn codex_pool_state(owner_home: &Path, loop_name: &str) -> Result<String, String> {
-    validate_loop(owner_home, loop_name)?;
-    let home = owner_home.join(".config/loops").join(loop_name).join("codex");
-    Ok(crate::driver::codex::allowance_table(&home, loop_name))
 }

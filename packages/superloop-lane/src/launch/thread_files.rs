@@ -70,7 +70,15 @@ pub(super) fn inspect(plan: &crate::plan::Plan, thread: Option<&str>) -> Result<
     for root in &roots {
         if let Some(directory) = open(&home, Path::new(root), OFlag::O_RDONLY | OFlag::O_DIRECTORY)?
         {
-            present |= scan(&directory, backend, thread, worker, 0, &mut remaining, &mut |_, _| Ok(()))?;
+            present |= scan(
+                &directory,
+                backend,
+                thread,
+                worker,
+                0,
+                &mut remaining,
+                &mut |_, _| Ok(()),
+            )?;
         }
     }
     Ok(
@@ -142,7 +150,7 @@ fn scan(
 }
 
 /// Pin one rollout without retaining creator metadata.
-pub(crate) fn rollout(home: &Path, thread: &str) -> Option<std::fs::File> {
+pub fn rollout(home: &Path, thread: &str) -> Option<std::fs::File> {
     use std::io::{BufRead, BufReader, Read};
 
     #[derive(serde::Deserialize)]
@@ -157,25 +165,40 @@ pub(crate) fn rollout(home: &Path, thread: &str) -> Option<std::fs::File> {
     }
     let owner = nix::unistd::Uid::effective().as_raw();
     let root = std::fs::File::from(crate::home::pin_parent(home, owner).ok()?);
-    let sessions = open(&root, Path::new("sessions"), OFlag::O_RDONLY | OFlag::O_DIRECTORY)
-        .ok()??;
+    let sessions = open(
+        &root,
+        Path::new("sessions"),
+        OFlag::O_RDONLY | OFlag::O_DIRECTORY,
+    )
+    .ok()??;
     let mut found = None;
-    scan(&sessions, BoxBackend::Codex, thread, owner.into(), 0, &mut 4096, &mut |dir, name| {
-        if found.is_some() {
-            return Err(refusal("ambiguous rollout"));
-        }
-        let file = open(dir, name, OFlag::O_RDONLY | OFlag::O_NONBLOCK)?
-            .ok_or_else(|| refusal("missing rollout"))?;
-        let meta = file.metadata().map_err(refusal)?;
-        if !meta.is_file() || meta.uid() != owner || meta.nlink() != 1 {
-            return Err(refusal("unsafe rollout"));
-        }
-        found = Some(file);
-        Ok(())
-    }).ok()?;
+    scan(
+        &sessions,
+        BoxBackend::Codex,
+        thread,
+        owner.into(),
+        0,
+        &mut 4096,
+        &mut |dir, name| {
+            if found.is_some() {
+                return Err(refusal("ambiguous rollout"));
+            }
+            let file = open(dir, name, OFlag::O_RDONLY | OFlag::O_NONBLOCK)?
+                .ok_or_else(|| refusal("missing rollout"))?;
+            let meta = file.metadata().map_err(refusal)?;
+            if !meta.is_file() || meta.uid() != owner || meta.nlink() != 1 {
+                return Err(refusal("unsafe rollout"));
+            }
+            found = Some(file);
+            Ok(())
+        },
+    )
+    .ok()?;
     let file = found?;
     let mut line = Vec::new();
-    BufReader::new((&file).take(65536)).read_until(b'\n', &mut line).ok()?;
+    BufReader::new((&file).take(65536))
+        .read_until(b'\n', &mut line)
+        .ok()?;
     if !line.ends_with(b"\n") {
         return None;
     }

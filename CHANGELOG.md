@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- Host Codex steps save the latest usage windows for `pool-state --backend codex LOOP`. Compatibility: the default Claude JSON stays unchanged. A single full recognized window adds a measured reset to the usage stop.
+
 - Codex now reports a terminal usage stop as `RATE-LIMITED` in place of `FAILED` at exit 1 (`spec:output:codex-lane-report`). Compatibility: verdict readers must allow partial work and preserve the thread. The report keeps its field order. The optional quoted reset hint in `rate-limit.txt` is display text.
 
 - Host runs now reuse the recorded model. For a new Codex run or the first resume of an older one, supply `-m MODEL`. Older Claude and Agy runs adopt the last observed model. Use `-m change:MODEL` to replace a selection or repair a damaged record. Drivers refuse a failed step-policy write before spawning. Report readers should allow the trailing model fields and shorter Claude session details. Update custom backends to implement `Backend::model_source`.

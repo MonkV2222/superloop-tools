@@ -298,7 +298,15 @@ pub trait Backend {
     fn thread_id(&self, events: &[u8]) -> Option<String>;
 
     /// Collect optional local usage evidence after the child has exited.
-    fn observe_usage(&self, _events: &[u8], _bound: Option<&str>, _start: u64, _run: &Path) {}
+    fn observe_usage(
+        &self,
+        _events: &[u8],
+        _bound: Option<&str>,
+        _start: u64,
+        _run: &Path,
+    ) -> Option<RateLimitState> {
+        None
+    }
 
     /// Extract the last nonempty assistant message from an event stream.
     fn last_message(&self, events: &[u8]) -> Option<Vec<u8>>;
@@ -3174,12 +3182,17 @@ fn execute_with_clock(
     let natural_child_end = matches!(&child_result, Ok(ChildResult::Natural(_)));
     let failed_result = matches!(&child_result, Ok(ChildResult::Natural(exit)) if !exit.success())
         || matches!(&child_result, Ok(ChildResult::Terminal(result)) if result.is_error());
-    if !backend.boxed_runtime()
-        && matches!(&child_result, Ok(ChildResult::Natural(_) | ChildResult::Terminal(_)))
+    let measured = if !backend.boxed_runtime()
+        && matches!(
+            &child_result,
+            Ok(ChildResult::Natural(_) | ChildResult::Terminal(_))
+        )
         && let (Some(events), Some(start)) = (&step_region, pool_order_ms)
     {
-        backend.observe_usage(events, config.session(), start, &run_dir);
-    }
+        backend.observe_usage(events, config.session(), start, &run_dir)
+    } else {
+        None
+    };
     let rejection = (failed_result
         && (zero_exit_terminal_error || step_attempt_wall(backend, &run_dir).is_none()))
     .then(|| {
@@ -3188,6 +3201,12 @@ fn execute_with_clock(
             .and_then(|events| backend.rate_limit_rejection(events))
     })
     .flatten();
+    let rejection = rejection.map(|mut stop| {
+        if let Some(state) = measured {
+            stop.state = state;
+        }
+        stop
+    });
     if let Some(rejection) = &rejection {
         let _ignored = atomic_write(
             &run_dir.join(RATE_LIMIT_FILE),
@@ -3862,16 +3881,10 @@ fn prepare_resume_with_size<F: FnOnce(&Path) -> io::Result<u64>>(
         &history.join("reconstructed.txt"),
     )
     .map_err(|_error| PreparationFailure::Runtime { live: false })?;
-    archive_optional(
-        &run_dir.join("codex-reading.json"),
-        &history.join("codex-reading.json"),
-    )
-    .map_err(|_error| PreparationFailure::Runtime { live: false })?;
-    archive_optional(
-        &run_dir.join(RATE_LIMIT_FILE),
-        &history.join(RATE_LIMIT_FILE),
-    )
-    .map_err(|_error| PreparationFailure::Runtime { live: false })?;
+    for name in ["codex-reading.json", RATE_LIMIT_FILE] {
+        archive_optional(&run_dir.join(name), &history.join(name))
+            .map_err(|_error| PreparationFailure::Runtime { live: false })?;
+    }
     archive_optional(
         &run_dir.join(CAPACITY_ATTEMPTS_FILE),
         &history.join(CAPACITY_ATTEMPTS_FILE),
@@ -6366,6 +6379,9 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// Publish a private observation.
+///
+/// # Errors
+/// Returns the filesystem error when private publication fails.
 pub fn write_observation(path: &Path, bytes: &[u8]) -> io::Result<()> {
     atomic_write_mode(path, bytes, 0o600)
 }
