@@ -1191,4 +1191,4 @@ The agreement at this boundary is:
 |Installer|Answered in part: preparation, the `verify_set` adapter, selection wiring and typed release evidence have landed; bounded acquisition and the released-maintenance case are distinguished.|Cut F’s same-process preparation and later typed-conflict report.|
 |Direct adapter|Answered in part: command-lifetime custody and the four proposed results are distinct.|Typed result binding, sustained exclusion, fresh comparison and return evidence.|
 
-Host Codex steps save `codex-reading.json` beside the report and publish newer nonempty snapshots in the host Codex home. Run `superloop-lane pool-state --backend codex LOOP` to see the last observation. Compare its UTC time with any manual switch. The reader checks the session header and scans backwards through at most 1 MiB of the last turn. Missing evidence shows `unknown`. Only a terminal usage stop with one full recognized window supplies a measured reset. The observation never gates dispatch.
+For the active allowance table see ``packages/superloop-lane/src/driver/codex/README.md``, section ``sec:codexlane:rate-limits``.

@@ -1,4 +1,4 @@
-//! Existence-only evidence for a failed round's retained vendor session.
+//! Box existence checks and protected host session lookup.
 
 use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
@@ -151,6 +151,8 @@ fn scan(
 
 /// Pin one rollout without retaining creator metadata.
 pub fn rollout(home: &Path, thread: &str) -> Option<std::fs::File> {
+    // A busy home had 90 entries in eleven days. Search all dates to cover resumes.
+    // Exhausting 4096 entries discards even a match because uniqueness is uncertain.
     use std::io::{BufRead, BufReader, Read};
 
     #[derive(serde::Deserialize)]

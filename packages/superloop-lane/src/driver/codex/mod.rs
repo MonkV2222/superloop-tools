@@ -615,7 +615,12 @@ fn snapshot(home: &Path) -> Reading {
     }) {
         return Reading::default();
     }
-    serde_json::from_reader(file.take(65536)).unwrap_or_default()
+    let mut reading: Reading = serde_json::from_reader(file.take(65536)).unwrap_or_default();
+    let now = current_stamp();
+    reading
+        .windows
+        .retain(|row| valid_stamp(&row.observed_at) && row.observed_at <= now);
+    reading
 }
 
 const fn window_name(minutes: u64) -> Option<&'static str> {
@@ -630,7 +635,17 @@ pub(crate) fn allowance_table(home: &Path, name: &str) -> String {
     use std::fmt::Write as _;
 
     let reading = snapshot(home);
-    let mut table = String::from("loop  member  window  used  observed UTC  resets UTC\n");
+    let mut table = String::new();
+    let width = name.len().max(4);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let _header = writeln!(
+        table,
+        "{:width$}  member  {:18}  {:9}  {:24}  resets UTC",
+        "loop", "window", "used", "observed UTC"
+    );
     let mut lengths = vec![10080, 300];
     lengths.extend(
         reading
@@ -642,7 +657,7 @@ pub(crate) fn allowance_table(home: &Path, name: &str) -> String {
     for minutes in lengths {
         let label =
             window_name(minutes).map_or_else(|| format!("unknown ({minutes} min)"), str::to_owned);
-        let _prefix = write!(table, "{name}  active  {label}  ");
+        let _prefix = write!(table, "{name:width$}  active  {label:18}  ");
         if let Some(row) = reading.windows.iter().find(|row| {
             row.window_minutes == minutes
                 && valid_stamp(&row.observed_at)
@@ -651,16 +666,30 @@ pub(crate) fn allowance_table(home: &Path, name: &str) -> String {
         }) {
             let _values = writeln!(
                 table,
-                "{}%  {}  {}",
-                row.used_percent,
+                "{:9}  {}  {}{}",
+                format!("{}%", row.used_percent),
                 row.observed_at,
-                lane_lifecycle::iso8601_utc(row.resets_at)
+                lane_lifecycle::iso8601_utc(row.resets_at),
+                if row.resets_at <= now {
+                    " (expired)"
+                } else {
+                    ""
+                }
             );
         } else {
-            table.push_str("unknown  unknown  unknown\n");
+            table.push_str("unknown    unknown                   unknown\n");
         }
     }
     table
+}
+
+fn current_stamp() -> String {
+    let elapsed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let mut stamp = lane_lifecycle::iso8601_utc(elapsed.as_secs());
+    stamp.pop();
+    format!("{stamp}.{:03}Z", elapsed.subsec_millis())
 }
 
 fn valid_stamp(stamp: &str) -> bool {
@@ -681,6 +710,7 @@ fn last_turn(file: &File, start: u64) -> Option<Reading> {
     use std::fmt::Write as _;
     use std::os::unix::fs::FileExt as _;
 
+    let now = current_stamp();
     let mut lower = lane_lifecycle::iso8601_utc(start / 1000);
     lower.pop();
     write!(lower, ".{:03}Z", start % 1000).ok()?;
@@ -708,7 +738,7 @@ fn last_turn(file: &File, start: u64) -> Option<Reading> {
             if stamp < lower.as_str() && valid_stamp(stamp) {
                 break 'scan;
             }
-            if !valid_stamp(stamp) {
+            if !valid_stamp(stamp) || stamp > now.as_str() {
                 return None;
             }
             if event["type"] != "event_msg" {
@@ -728,6 +758,12 @@ fn last_turn(file: &File, start: u64) -> Option<Reading> {
                         .then_some(reading);
                 }
                 "token_count" => {
+                    let limits = &payload["rate_limits"];
+                    if limits["limit_id"] != "codex"
+                        || limits.get("limit_name") != Some(&serde_json::Value::Null)
+                    {
+                        continue;
+                    }
                     for slot in ["primary", "secondary"] {
                         let window = &payload["rate_limits"][slot];
                         if let (Some(minutes), Some(used), Some(reset)) = (
@@ -939,8 +975,18 @@ mod tests {
         );
         event(
             "token_count",
-            serde_json::json!({"secondary":{"window_minutes":10080,"used_percent":100.0,"resets_at":1_798_322_334}}),
+            serde_json::json!({"limit_id":"codex","limit_name":null,"secondary":{"window_minutes":10080,"used_percent":100.0,"resets_at":1_798_322_334}}),
         );
+        event(
+            "token_count",
+            serde_json::json!({"limit_id":"codex","primary":{"window_minutes":10080,"used_percent":1.0,"resets_at":1_798_322_334}}),
+        );
+        for (id, name) in [("premium", None), ("codex", Some("model"))] {
+            event(
+                "token_count",
+                serde_json::json!({"limit_id":id,"limit_name":name,"primary":{"window_minutes":10080,"used_percent":10.0,"resets_at":1_798_322_334}}),
+            );
+        }
         event("token_count", serde_json::Value::Null);
         event("task_complete", serde_json::Value::Null);
         let length = file.metadata().expect("size").len();
@@ -963,13 +1009,13 @@ mod tests {
         assert_eq!(super::last_turn(&file, 0).expect("open").windows.len(), 1);
         let home = tempfile::tempdir().expect("home");
         let table = super::allowance_table(home.path(), "alpha");
-        assert!(table.contains("seven_day  unknown"));
+        assert!(table.contains("seven_day           unknown"));
         lane_lifecycle::write_observation(
             &home.path().join(super::READING),
             &serde_json::to_vec(&reading).expect("snapshot"),
         )
         .expect("publish");
-        assert!(super::allowance_table(home.path(), "alpha").contains("seven_day  100%"));
+        assert!(super::allowance_table(home.path(), "alpha").contains("seven_day           100%"));
         let snapshot = serde_json::to_vec(&reading).expect("bytes");
         super::publish_newer(&home.path().join(super::READING), &reading, &snapshot);
         std::thread::scope(|scope| {
@@ -978,6 +1024,23 @@ mod tests {
             }
         });
         assert_eq!(super::snapshot(home.path()).windows.len(), 1);
+        let future = String::from_utf8(snapshot)
+            .expect("json")
+            .replace("2026-", "9999-");
+        let path = home.path().join(super::READING);
+        lane_lifecycle::write_observation(&path, future.as_bytes()).expect("future");
+        assert!(super::snapshot(home.path()).windows.is_empty());
+        let record = tempfile::tempfile().expect("future record");
+        let mut bytes = vec![0; 4096];
+        std::os::unix::fs::FileExt::read_exact_at(
+            &file,
+            &mut bytes,
+            file.metadata().expect("length").len() - 4096,
+        )
+        .expect("events");
+        let text = String::from_utf8_lossy(&bytes).replace("2026-", "9999-");
+        writeln!(&record, "{text}").expect("future events");
+        assert!(super::last_turn(&record, 0).is_none());
         assert!(
             super::last_turn(&file, 1_798_128_302_174)
                 .expect("old")
