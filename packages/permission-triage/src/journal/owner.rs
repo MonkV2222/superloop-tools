@@ -574,6 +574,7 @@ fn stage_current_change_inner(
 pub struct StagedServiceAnswer {
     result: ServiceResult,
     newly_acquired: bool,
+    unchanged_retry: bool,
 }
 
 impl StagedServiceAnswer {
@@ -581,6 +582,7 @@ impl StagedServiceAnswer {
         Self {
             result: ServiceResult::Claimed(newly_acquired),
             newly_acquired,
+            unchanged_retry: false,
         }
     }
 
@@ -588,6 +590,7 @@ impl StagedServiceAnswer {
         Self {
             result: ServiceResult::Completed,
             newly_acquired: false,
+            unchanged_retry: false,
         }
     }
 
@@ -595,7 +598,13 @@ impl StagedServiceAnswer {
         Self {
             result: ServiceResult::WaiterGone,
             newly_acquired: false,
+            unchanged_retry: false,
         }
+    }
+
+    fn unchanged_retry(mut self) -> Self {
+        self.unchanged_retry = true;
+        self
     }
 }
 
@@ -1317,6 +1326,7 @@ struct AddressedMutationAnswer {
 struct StagedMutationAnswer {
     result: Value,
     newly_acquired: bool,
+    unchanged_retry: bool,
 }
 
 // Every addressed writer uses this one owner-held transaction sequence. The
@@ -1367,6 +1377,16 @@ fn run_addressed_mutation(
         let (named, outcomes) = owner_stage.finish()?;
         (staged, named, outcomes)
     };
+    if staged.unchanged_retry {
+        if !named.is_empty() || !outcomes.is_empty() {
+            return Err(Error::new("request-store-integrity", "unchanged retry staged rows"));
+        }
+        return Ok(Some(AddressedMutationAnswer {
+            result: staged.result,
+            replayed: true,
+            fresh_claim: false,
+        }));
+    }
     let generation_key = Key::new(
         Table::Metadata,
         vec![Field::String("generation".to_owned())],
@@ -1576,6 +1596,7 @@ impl super::ReviewJournal {
                 Ok(Some(StagedMutationAnswer {
                     result,
                     newly_acquired: false,
+                    unchanged_retry: false,
                 }))
             },
             admit,
@@ -1673,6 +1694,14 @@ impl super::ReviewJournal {
                         "fresh claim has no staged row",
                     ));
                 }
+                if command.door().is_some()
+                    && service_answer.unchanged_retry == stage.has_staged(command.id())
+                {
+                    return Err(Error::new(
+                        "request-store-integrity",
+                        "service stage change disagrees with its answer",
+                    ));
+                }
                 let after = stage
                     .request(command.id())?
                     .ok_or_else(|| Error::new("request-store-integrity", "service row absent"))?;
@@ -1680,6 +1709,7 @@ impl super::ReviewJournal {
                     result: json!({"result":service_answer.result.into_value(),"rows":[
                         {"id":command.id(),"record":addressed_record(&after)}]}),
                     newly_acquired: service_answer.newly_acquired,
+                    unchanged_retry: service_answer.unchanged_retry,
                 }))
             },
             admit,
@@ -1782,6 +1812,7 @@ impl super::ReviewJournal {
                 Ok(Some(StagedMutationAnswer {
                     result: Value::String(event_id),
                     newly_acquired: false,
+                    unchanged_retry: false,
                 }))
             },
             admit,

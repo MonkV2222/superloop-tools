@@ -367,6 +367,7 @@ impl<'stage, 'store> OwnerStage<'stage, 'store> {
         Ok(StagedServiceAnswer {
             result: target.result,
             newly_acquired: target.newly_acquired,
+            unchanged_retry: false,
         })
     }
 

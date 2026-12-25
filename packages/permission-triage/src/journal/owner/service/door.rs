@@ -128,7 +128,9 @@ pub(super) fn stage(
         next.body["record"] = record.value().clone();
     }
     if next == prior {
-        return Ok(result);
+        // The checked transition has matched the already recorded observation.
+        // Answer it as a retry without claiming or crediting another change.
+        return Ok(result.unchanged_retry());
     }
     if next.body == prior.body {
         owner.stage_current(Some(before), &next, None)?;

@@ -221,8 +221,8 @@ fn door_owner_entry_cost_stays_in_its_scope() {
             );
             assert!(
                 own_review_history
-                    || after.bytes <= before.bytes + 128 && before.bytes <= after.bytes + 128,
-                "{transition}: {} {} bytes short={} long={} (bound 128)",
+                    || after.bytes <= before.bytes + 32 && before.bytes <= after.bytes + 32,
+                "{transition}: {} {} bytes short={} long={} (bound 32)",
                 key.0,
                 key.1,
                 before.bytes,
@@ -326,6 +326,7 @@ fn door_accesses(
         .bounds();
     for access in take_test_trace() {
         let (kind, table, key, bytes) = match access {
+            Access::CacheHit { table, key } => ("cache-hit", table, key, 0),
             Access::Read { table, key, bytes } => ("read", table, key, bytes),
             Access::Write { table, key, bytes } => ("write", table, key, bytes),
             Access::Range {
@@ -1800,6 +1801,24 @@ fn door_owner_stages_changed_body_as_new_payload() {
     drop(stage);
     write.commit().expect("reply commit");
     assert_committed_door_recount(&store, &domains, &ids);
+    let mut write = store
+        .begin_mutation_until(
+            &domains,
+            Instant::now() + Duration::from_secs(30),
+            Duration::from_millis(10),
+        )
+        .expect("unchanged reply mutation");
+    let prior = write.request(&id).expect("checked row").expect("request");
+    let operation = "8".repeat(32);
+    let mut stage = OwnerStage::new(&mut write, &operation);
+    let unchanged = stage
+        .stage_service(&DoorService, &reply, Some(&prior))
+        .expect("identical reply is a retry");
+    assert!(unchanged.unchanged_retry);
+    assert!(!stage.has_staged(&id));
+    let (named, outcomes) = stage.finish().expect("unchanged retry stage");
+    assert!(named.is_empty() && outcomes.is_empty());
+    drop(write);
     let conflicting_reply = ValidatedServiceCommand::parse(
         ServiceAction::DoorReply,
         &json!({"schema":1,"id":id,"final_write":"succeeded-locally"}),

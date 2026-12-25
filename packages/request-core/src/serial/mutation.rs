@@ -474,9 +474,18 @@ enum Preparation {
 }
 
 impl Mutation<'_> {
+    // Every table write in a mutation goes through replace_checked, which
+    // refreshes this cache after the write. Commit's own writes follow its
+    // last read. A door command touches about twenty rows; a future bulk
+    // mutation should evict a written key instead of retaining every value.
     pub(super) fn row(&self, key: &Key) -> Result<Option<Value>, Error> {
         let address = (key.table().name(), key.encode());
         if let Some(value) = self.checked_rows.borrow().get(&address) {
+            #[cfg(debug_assertions)]
+            super::test_trace::record(super::Access::CacheHit {
+                table: key.table(),
+                key: address.1.clone(),
+            });
             return Ok(value.clone());
         }
         #[cfg(test)]
@@ -2072,6 +2081,7 @@ impl Mutation<'_> {
     }
 
     fn check_final_operations(&self) -> Result<(), Error> {
+        let mut named_requests = BTreeSet::new();
         for id in &self.touched_operations {
             let key = Key::new(Table::Operations, vec![Field::String(id.clone())])?;
             let operation = self
@@ -2084,6 +2094,7 @@ impl Mutation<'_> {
                 let request = outcome["request_id"]
                     .as_str()
                     .ok_or_else(|| conflict("operation request identity"))?;
+                named_requests.insert(request.to_owned());
                 let current_key = Key::new(Table::Requests, vec![Field::String(request.into())])?;
                 let current = self.row(&current_key)?.ok_or_else(|| {
                     Error::new("request-store-integrity", "operation request absent")
@@ -2092,6 +2103,11 @@ impl Mutation<'_> {
                     return Err(conflict("operation outcome is not a final tip"));
                 }
             }
+        }
+        if !self.touched_operations.is_empty()
+            && !self.touched_requests.is_subset(&named_requests)
+        {
+            return Err(conflict("changed request has no operation outcome"));
         }
         Ok(())
     }

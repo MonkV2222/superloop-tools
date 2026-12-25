@@ -2434,6 +2434,24 @@ mod tests {
         );
     }
 
+    /// ´test:unit:mutation-checked-row-cache-follows-writes-and-refusals´
+    #[test]
+    fn mutation_checked_row_cache_follows_writes_and_refusals() {
+        let (_temp, opened, id, prior) = filed_fixture();
+        let key = Key::new(Table::Requests, vec![name(&id)]).expect("current key");
+        let next = current(&id, "filed", 1);
+        let mut write = opened.begin_mutation(&FixtureDomains).expect("write lock");
+        assert_eq!(write.checked_row(&key), Ok(Some(prior.clone())));
+        write.replace(&key, Some(&prior), Some(&next)).expect("write");
+        assert_eq!(write.checked_row(&key), Ok(Some(next.clone())));
+        write.replace(&key, Some(&next), Some(&next)).expect("unchanged");
+        assert_eq!(write.checked_row(&key), Ok(Some(next.clone())));
+        write.replace(&key, Some(&next), None).expect("remove");
+        assert_eq!(write.checked_row(&key), Ok(None));
+        assert!(write.replace(&key, Some(&next), Some(&prior)).is_err());
+        assert_eq!(write.checked_row(&key), Ok(None));
+    }
+
     fn alter_committed_tip(opened: &super::super::Opened, id: &str, filed: &Value) {
         let key = Key::new(Table::History, vec![name(id), Field::Unsigned(0)])
             .expect("committed history key");

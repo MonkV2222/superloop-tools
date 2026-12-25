@@ -6,6 +6,10 @@ use super::Table;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Access {
+    CacheHit {
+        table: Table,
+        key: Vec<u8>,
+    },
     Read {
         table: Table,
         key: Vec<u8>,
