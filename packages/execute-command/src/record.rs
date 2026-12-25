@@ -67,7 +67,7 @@ pub struct DoorReplyEvidence<'a> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DoorReplyAssociation<'a> {
     ClaimedResult { result: &'a serde_json::Value },
-    UnclaimedWithdrawal,
+    Withdrawal,
     NonServiceEnding,
 }
 
@@ -82,13 +82,19 @@ impl<'a> DoorReplyAssociation<'a> {
         claim: Option<&str>,
         result: Option<&'a serde_json::Value>,
         waiter_gone: bool,
+        is_nonperformance_completion: fn(&serde_json::Value) -> bool,
     ) -> Result<Self, DoorReplyEvidenceError> {
         match (kind, claim, result, waiter_gone) {
+            ("door-before-effect", Some(_), Some(result), true)
+                if is_nonperformance_completion(result) =>
+            {
+                Ok(Self::Withdrawal)
+            }
             ("door-before-effect", Some(_), Some(result), _) if !result.is_null() => {
                 Ok(Self::ClaimedResult { result })
             }
             ("door-before-effect", Some(_), _, _) => Err(DoorReplyEvidenceError::ResultNotRecorded),
-            ("door-before-effect", None, None, true) => Ok(Self::UnclaimedWithdrawal),
+            ("door-before-effect", None, None, true) => Ok(Self::Withdrawal),
             ("door-after-effect", None, None, _) => Ok(Self::NonServiceEnding),
             _ => Err(DoorReplyEvidenceError::AssociationMismatch),
         }

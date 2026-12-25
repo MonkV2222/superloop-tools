@@ -4906,6 +4906,18 @@ mod addressed_tests {
         )
         .expect("withdrawal decision");
         assert!(!next.claim_service("withdraw-one").expect("departed claim"));
+        let result = next.service_result.as_ref().expect("nonperformance result");
+        assert!(request_core::is_waiter_gone_completion(result));
+        assert_eq!(
+            execute_command::record::DoorReplyAssociation::from_checked_row(
+                "door-before-effect",
+                next.service_claim.as_deref(),
+                Some(result),
+                next.waiter_gone,
+                request_core::is_waiter_gone_completion,
+            ),
+            Ok(execute_command::record::DoorReplyAssociation::Withdrawal),
+        );
         stage_current_change(&mut write, Some(&prior), &next, &"9".repeat(32), None)
             .expect("withdrawn transition");
         write.commit().expect("withdrawn batch");

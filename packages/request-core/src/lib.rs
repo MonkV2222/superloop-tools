@@ -7,7 +7,7 @@ mod review;
 pub mod serial;
 pub mod transaction;
 
-pub use model::{Collection, Decision, Kind, Request, State};
+pub use model::{Collection, Decision, Kind, Request, State, is_waiter_gone_completion};
 pub use review::{Review, now_ns, parse_utc_time, utc_time};
 
 thread_local! {

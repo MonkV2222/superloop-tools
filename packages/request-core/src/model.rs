@@ -5,6 +5,16 @@ use serde_json::{Value, json};
 
 use crate::{Error, Review, exact, hex, review};
 
+fn waiter_gone_completion() -> Value {
+    json!({"outcome":"refused","reason":"waiter-gone","performed":false})
+}
+
+/// Whether a stored service result is the owner's nonperformance completion.
+#[must_use]
+pub fn is_waiter_gone_completion(result: &Value) -> bool {
+    result == &waiter_gone_completion()
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum State {
@@ -324,8 +334,7 @@ impl Request {
         }
         self.service_claim = Some(claim.to_owned());
         if self.waiter_gone {
-            self.service_result =
-                Some(json!({"outcome":"refused","reason":"waiter-gone","performed":false}));
+            self.service_result = Some(waiter_gone_completion());
             self.state = State::Completed;
             Ok(false)
         } else {

@@ -642,6 +642,7 @@ fn door_reply_requires_the_checked_request_and_result() {
             Some("claim"),
             Some(&result),
             false,
+            |_| false,
         )
         .expect("claimed result"),
         final_write: FinalWriteObservation::SucceededLocally,
@@ -665,7 +666,7 @@ fn door_reply_requires_the_checked_request_and_result() {
         Err(DoorReplyEvidenceError::ResultNotRecorded),
     );
     assert_eq!(
-        DoorReplyAssociation::from_checked_row("door-before-effect", Some("claim"), None, false),
+        DoorReplyAssociation::from_checked_row("door-before-effect", Some("claim"), None, false, |_| false),
         Err(DoorReplyEvidenceError::ResultNotRecorded)
     );
     assert!(
@@ -674,7 +675,8 @@ fn door_reply_requires_the_checked_request_and_result() {
                 "door-before-effect",
                 None,
                 None,
-                true
+                true,
+                |_| false,
             )
             .expect("withdrawn"),
             ..evidence
@@ -687,7 +689,8 @@ fn door_reply_requires_the_checked_request_and_result() {
                 "door-after-effect",
                 None,
                 None,
-                false
+                false,
+                |_| false,
             )
             .expect("nonservice"),
             ..evidence
@@ -695,7 +698,7 @@ fn door_reply_requires_the_checked_request_and_result() {
         .is_ok()
     );
     assert_eq!(
-        DoorReplyAssociation::from_checked_row("door-before-effect", None, None, false),
+        DoorReplyAssociation::from_checked_row("door-before-effect", None, None, false, |_| false),
         Err(DoorReplyEvidenceError::AssociationMismatch)
     );
     assert_eq!(
@@ -703,7 +706,8 @@ fn door_reply_requires_the_checked_request_and_result() {
             "door-after-effect",
             Some("claim"),
             Some(&result),
-            false
+            false,
+            |_| false,
         ),
         Err(DoorReplyEvidenceError::AssociationMismatch)
     );
