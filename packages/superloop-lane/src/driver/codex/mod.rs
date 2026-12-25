@@ -260,9 +260,7 @@ impl Backend for CodexBackend {
         };
         bytes.push(b'\n');
         let _step = lane_lifecycle::write_observation(&run.join(READING), &bytes);
-        if reading.newest().is_some() && reading.newest() > snapshot(&home).newest() {
-            let _home = lane_lifecycle::write_observation(&home.join(READING), &bytes);
-        }
+        publish_newer(&home, &reading, &bytes);
         let mut full = reading
             .windows
             .iter()
@@ -589,6 +587,12 @@ impl Reading {
             .iter()
             .map(|row| row.observed_at.as_str())
             .max()
+    }
+}
+
+fn publish_newer(home: &Path, reading: &Reading, bytes: &[u8]) {
+    if reading.newest().is_some() && reading.newest() > snapshot(home).newest() {
+        let _home = lane_lifecycle::write_observation(&home.join(READING), bytes);
     }
 }
 
@@ -936,6 +940,7 @@ mod tests {
         );
         event("token_count", serde_json::Value::Null);
         event("task_complete", serde_json::Value::Null);
+        let length = file.metadata().expect("size").len();
         let start = std::time::Instant::now();
         let reading = super::last_turn(&file, 0).expect("turn");
         assert_eq!(
@@ -944,6 +949,12 @@ mod tests {
             "144 MiB tail {:?}",
             start.elapsed()
         );
+        file.set_len(length - 1).expect("remove newline");
+        let mut tail = vec![0; 1024];
+        std::os::unix::fs::FileExt::read_exact_at(&file, &mut tail, length - 1025).expect("tail");
+        let last = tail.iter().rposition(|byte| *byte == b'\n').expect("boundary");
+        file.set_len(length - 1024 + last as u64).expect("kill");
+        assert_eq!(super::last_turn(&file, 0).expect("open").windows.len(), 1);
         let home = tempfile::tempdir().expect("home");
         let table = super::allowance_table(home.path(), "alpha");
         assert!(table.contains("seven_day  unknown"));
@@ -953,6 +964,14 @@ mod tests {
         )
         .expect("publish");
         assert!(super::allowance_table(home.path(), "alpha").contains("seven_day  100%"));
+        let snapshot = serde_json::to_vec(&reading).expect("bytes");
+        super::publish_newer(&home.path().join(super::READING), &reading, &snapshot);
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| super::publish_newer(home.path(), &reading, &snapshot));
+            }
+        });
+        assert_eq!(super::snapshot(home.path()).windows.len(), 1);
         assert!(super::last_turn(&file, 1_798_128_302_174).expect("old").windows.is_empty());
     }
 
