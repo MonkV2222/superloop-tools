@@ -841,7 +841,7 @@ fn write_report<W: Write>(
 }
 
 mod entry;
-pub use entry::pool_state;
+pub use entry::{codex_pool_state, pool_state};
 
 pub(super) use entry::main as command;
 

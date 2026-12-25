@@ -592,6 +592,34 @@ fn snapshot(home: &Path) -> Reading {
     serde_json::from_reader(file.take(65536)).unwrap_or_default()
 }
 
+fn window_name(minutes: u64) -> Option<&'static str> {
+    match minutes {
+        10080 => Some("seven_day"),
+        300 => Some("five_hour"),
+        _ => None,
+    }
+}
+
+pub(crate) fn allowance_table(home: &Path, name: &str) -> String {
+    use std::fmt::Write as _;
+
+    let reading = snapshot(home);
+    let mut table = String::from("loop  member  window  used  observed UTC  resets UTC\n");
+    let mut lengths = vec![10080, 300];
+    lengths.extend(reading.windows.iter().map(|row| row.window_minutes).filter(|length| window_name(*length).is_none()));
+    for minutes in lengths {
+        let label = window_name(minutes).map_or_else(|| format!("unknown ({minutes} min)"), str::to_owned);
+        let _prefix = write!(table, "{name}  active  {label}  ");
+        if let Some(row) = reading.windows.iter().find(|row| row.window_minutes == minutes && valid_stamp(&row.observed_at)
+            && (0.0..=100.0).contains(&row.used_percent) && row.resets_at <= 253_402_300_799) {
+            let _values = writeln!(table, "{}%  {}  {}", row.used_percent, row.observed_at, lane_lifecycle::iso8601_utc(row.resets_at));
+        } else {
+            table.push_str("unknown  unknown  unknown\n");
+        }
+    }
+    table
+}
+
 fn valid_stamp(stamp: &str) -> bool {
     stamp.len() == 24 && stamp.bytes().zip(b"0000-00-00T00:00:00.000Z").all(|(byte, expected)| {
         if *expected == b'0' { byte.is_ascii_digit() } else { byte == *expected }
