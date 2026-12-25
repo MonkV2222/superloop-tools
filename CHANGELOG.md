@@ -6,10 +6,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-### Fixed
-
-- After a workspace action, `requests list`, `wait` and `status` show the reply's final write result and timing. Earlier `unknown` results may be permanent if another write has already saved them.
-
 ## [0.33.0] - 2026-12-25
 
 **Upgrading from 0.31.0.** Stop here if a loop already uses private Claude: it needs a migration route first. The import requires host-held sources and an empty private source. Without migration, private dispatch refuses `claude-pool-member-absent`.
@@ -22,7 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
-- At an idle boundary follow the lane guide’s ``alg:superlooplane:door-rollout-sequence``: stop the door service, run `install-door LOOP --dry-run` and `install-door LOOP`, restart the service and repin each listed run before resuming it.
+- After a workspace action, `requests list`, `wait` and `status` now show the reply’s final write result and timing. At an idle boundary follow the lane guide’s ``alg:superlooplane:door-rollout-sequence``: stop the door service, run `install-door LOOP --dry-run` and `install-door LOOP`, restart the service and repin each listed run before resuming it. Earlier `unknown` results may be permanent if another write has already saved them.
 
 ### Changed
 
