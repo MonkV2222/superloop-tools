@@ -149,6 +149,11 @@ fn valid_fields(table: Table, fields: &[Field], complete: bool) -> bool {
 }
 
 impl Key {
+    /// The validated typed fields of this addressed key.
+    #[must_use]
+    pub fn fields(&self) -> &[Field] {
+        &self.fields
+    }
     #[must_use]
     pub const fn table(&self) -> Table {
         self.table

@@ -49,12 +49,19 @@ impl NestedSchemas for FixtureDomains {
 
     fn valid(&self, domain: DomainValue<'_>, value: &Value) -> bool {
         match domain {
-            DomainValue::ModeSettings => value.as_array().is_some_and(Vec::is_empty),
-            DomainValue::OperationDocument {
-                command: "file" | "claim" | "effect" | "withdraw" | "reply" | "triage",
+            DomainValue::ModeSettings => {
+                value.as_array().is_some_and(|settings| settings.len() <= 1)
+            }
+            DomainValue::ModeSetting
+            | DomainValue::OperationDocument {
+                command:
+                    "file" | "claim" | "effect" | "withdraw" | "reply" | "triage" | "review"
+                    | "adjudicate",
             }
             | DomainValue::OperationResult {
-                command: "file" | "claim" | "effect" | "withdraw" | "reply" | "triage",
+                command:
+                    "file" | "claim" | "effect" | "withdraw" | "reply" | "triage" | "review"
+                    | "adjudicate",
             }
             | DomainValue::Payload { .. }
             | DomainValue::DecisionAnswer { .. }
@@ -185,12 +192,12 @@ pub fn waiting_door_record() -> execute_command::door_record::DoorRecord {
     execute_command::door_record::DoorRecord::decode(value).expect("door record")
 }
 
-/// ´test:unit:addressed-door-entry-admission-and-replay´
+/// ´test:unit:door-owner-entry-cost-stays-in-its-scope´
 #[test]
 #[cfg(debug_assertions)]
-#[allow(clippy::too_many_lines)] // One operation proves admission rollback and saved replay.
-fn addressed_door_entry_admission_and_replay() {
-    let short = addressed_door_cost_case(0);
+fn door_owner_entry_cost_stays_in_its_scope() {
+    const REVIEW_HISTORY_EXTRA: usize = 10;
+    let short = addressed_door_cost_case(20);
     let long = addressed_door_cost_case(80);
     assert_eq!(
         short.keys().collect::<Vec<_>>(),
@@ -198,47 +205,208 @@ fn addressed_door_entry_admission_and_replay() {
     );
     for (transition, short_counts) in &short {
         let long_counts = long.get(transition).expect("matching transition");
-        assert_eq!(
-            short_counts.get(&("range".to_owned(), "history".to_owned())),
-            None,
-            "{transition}: history range in short store"
-        );
-        assert_eq!(
-            long_counts.get(&("range".to_owned(), "history".to_owned())),
-            None,
-            "{transition}: history range in long store"
-        );
         for key in short_counts.keys().chain(long_counts.keys()) {
-            let before = short_counts.get(key).copied().unwrap_or(0);
-            let after = long_counts.get(key).copied().unwrap_or(0);
+            let before = short_counts.get(key).copied().unwrap_or_default();
+            let after = long_counts.get(key).copied().unwrap_or_default();
+            let own_review_history = key == &("read".to_owned(), "history".to_owned())
+                && matches!(*transition, "review" | "adjudication");
             assert_eq!(
-                before, after,
-                "{transition}: {} {} short={before} long={after}",
-                key.0, key.1
+                before.rows + usize::from(own_review_history) * REVIEW_HISTORY_EXTRA,
+                after.rows,
+                "{transition}: {} {} rows short={} long={}",
+                key.0,
+                key.1,
+                before.rows,
+                after.rows
+            );
+            assert!(
+                own_review_history
+                    || after.bytes <= before.bytes + 128 && before.bytes <= after.bytes + 128,
+                "{transition}: {} {} bytes short={} long={} (bound 128)",
+                key.0,
+                key.1,
+                before.bytes,
+                after.bytes
+            );
+        }
+        for (kind, table) in short_counts.keys() {
+            assert!(
+                kind != "range-call",
+                "{transition}: {table} range entries short={} long={} (allowed 0)",
+                short_counts
+                    .get(&("range".to_owned(), table.clone()))
+                    .map_or(0, |v| v.rows),
+                long_counts
+                    .get(&("range".to_owned(), table.clone()))
+                    .map_or(0, |v| v.rows)
+            );
+            assert!(
+                kind != "foreign-key",
+                "{transition}: {table} foreign keys short={} long={} (allowed 0)",
+                short_counts
+                    .get(&(kind.clone(), table.clone()))
+                    .map_or(0, |v| v.rows),
+                long_counts
+                    .get(&(kind.clone(), table.clone()))
+                    .map_or(0, |v| v.rows)
             );
         }
     }
 }
 
+/// ´test:unit:addressed-door-entry-admission-and-replay´
+#[test]
 #[cfg(debug_assertions)]
-type AccessCounts = std::collections::BTreeMap<(String, String), usize>;
+fn addressed_door_entry_admission_and_replay() {
+    drop(addressed_door_cost_case(20));
+}
 
 #[cfg(debug_assertions)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct AccessTotal {
+    rows: usize,
+    bytes: usize,
+}
+
+#[cfg(debug_assertions)]
+type AccessCounts = std::collections::BTreeMap<(String, String), AccessTotal>;
+
+#[cfg(debug_assertions)]
+#[allow(clippy::too_many_lines)] // Check each addressed table against its own key fields.
 fn door_accesses(
     into: &mut std::collections::BTreeMap<&'static str, AccessCounts>,
     name: &'static str,
+    request_id: &str,
+    operation_id: &str,
 ) {
-    use request_core::serial::{Access, take_test_trace};
+    use request_core::serial::{Access, Field, Key, KeyPrefix, Table, take_test_trace};
     let mut counts = AccessCounts::new();
+    let own_request = Key::new(Table::Requests, vec![Field::String(request_id.to_owned())])
+        .expect("own request key")
+        .encode();
+    let own_operation = Key::new(
+        Table::Operations,
+        vec![Field::String(operation_id.to_owned())],
+    )
+    .expect("own operation key")
+    .encode();
+    let own_shape_member = Key::new(
+        Table::ShapeMembers,
+        vec![
+            Field::String("git".to_owned()),
+            Field::String("git-upload".to_owned()),
+            Field::String("git:upload".to_owned()),
+            Field::String(request_id.to_owned()),
+        ],
+    )
+    .expect("own shape member key")
+    .encode();
+    let evidence_keys: Vec<_> = ["allow", "refuse"]
+        .iter()
+        .map(|treatment| {
+            Key::new(
+                Table::LearnedEvidence,
+                vec![
+                    Field::String("git".to_owned()),
+                    Field::String("git-upload".to_owned()),
+                    Field::String("git:upload".to_owned()),
+                    Field::String((*treatment).to_owned()),
+                    Field::String(request_id.to_owned()),
+                ],
+            )
+            .expect("own evidence key")
+            .encode()
+        })
+        .collect();
+    let own_history = KeyPrefix::new(Table::History, vec![Field::String(request_id.to_owned())])
+        .expect("own history prefix")
+        .bounds();
+    let own_payloads = KeyPrefix::new(Table::Payloads, vec![Field::String(request_id.to_owned())])
+        .expect("own payload prefix")
+        .bounds();
     for access in take_test_trace() {
-        let (kind, table) = match access {
-            Access::Read(table) => ("read", table),
-            Access::Write(table) => ("write", table),
-            Access::Range(table) => ("range", table),
+        let (kind, table, key, bytes) = match access {
+            Access::Read { table, key, bytes } => ("read", table, key, bytes),
+            Access::Write { table, key, bytes } => ("write", table, key, bytes),
+            Access::Range {
+                table,
+                lower,
+                upper,
+            } => {
+                assert!(
+                    lower < upper,
+                    "{name}: {} invalid range bounds",
+                    table.name()
+                );
+                ("range-call", table, lower, 0)
+            }
+            Access::RangeEntry { table, key, bytes } => ("range", table, key, bytes),
         };
-        *counts
+        let own = match table {
+            Table::History => Some(&own_history),
+            Table::Payloads => Some(&own_payloads),
+            _ => None,
+        };
+        let mut foreign = own.is_some_and(|(lower, upper)| key < *lower || key >= *upper);
+        let expected = match table {
+            Table::Requests => Some(key == own_request),
+            Table::Operations => Some(key == own_operation),
+            Table::ShapeMembers => Some(key == own_shape_member),
+            Table::LearnedEvidence => Some(evidence_keys.contains(&key)),
+            _ => None,
+        };
+        foreign |= expected.is_some_and(|own| !own);
+        if kind != "range-call" {
+            let decoded = Key::decode(table, &key).expect("traced key is checked");
+            let fields = decoded.fields();
+            let string_at = |index| match fields.get(index) {
+                Some(Field::String(value)) => Some(value.as_str()),
+                _ => None,
+            };
+            foreign |= match table {
+                Table::Pending => string_at(3) != Some(request_id),
+                Table::RunMembers => string_at(0) != Some("R") || string_at(1) != Some(request_id),
+                Table::ReviewIds | Table::Unresolved => string_at(0) != Some(request_id),
+                Table::Shapes => {
+                    fields
+                        != [
+                            Field::String("git".to_owned()),
+                            Field::String("git-upload".to_owned()),
+                            Field::String("git:upload".to_owned()),
+                        ]
+                }
+                Table::Runs => string_at(0) != Some("R"),
+                Table::Policy => match string_at(0) {
+                    Some("mode") => string_at(1) != Some("class") || string_at(2) != Some("git"),
+                    Some("class") => string_at(1) != Some("git"),
+                    Some("counts") => !matches!(
+                        string_at(1),
+                        Some("door-before-effect" | "door-after-effect")
+                    ),
+                    Some("learned" | "capacity") => false,
+                    _ => true,
+                },
+                Table::Requests
+                | Table::History
+                | Table::Payloads
+                | Table::Operations
+                | Table::ShapeMembers
+                | Table::LearnedEvidence
+                | Table::Metadata => false,
+                Table::IdentityAliases | Table::GatewayMembers | Table::Approvals => true,
+            };
+        }
+        if foreign {
+            counts
+                .entry(("foreign-key".to_owned(), table.name().to_owned()))
+                .or_default()
+                .rows += 1;
+        }
+        let total = counts
             .entry((kind.to_owned(), table.name().to_owned()))
-            .or_default() += 1;
+            .or_default();
+        total.rows += 1;
+        total.bytes += bytes;
     }
     into.insert(name, counts);
 }
@@ -262,18 +430,25 @@ fn addressed_door_cost_case(
     let root = File::open(directory.path()).expect("registered fixture descriptor");
     let store = request_core::serial::open(&root).expect("checked store");
     let domains = KindSchemas::new(&registry, &FixtureDomains);
+    let entry = format!(
+        "LOOP_NAME=alpha\nLOOP_CWD=/workspace/project\nLOOP_SID=main\nLOOP_STATE_ROOT={}\n",
+        directory.path().display()
+    );
+    let entries = std::collections::BTreeMap::from([("alpha.env".to_owned(), entry.into_bytes())]);
+    let role_registry = crate::parse_registry(b"alpha.env\n", &entries);
+    let caller = crate::role::resolve_role(
+        Some(&role_registry),
+        0,
+        "main",
+        "/workspace/project",
+        None,
+        false,
+    );
+    let loop_entry = caller.entry().expect("registered caller");
     if extra > 0 {
-        let mut write = store
-            .begin_mutation_until(
-                &domains,
-                Instant::now() + Duration::from_secs(30),
-                Duration::from_millis(10),
-            )
-            .expect("unrelated history mutation");
         for index in 1..=extra {
-            let mut value = waiting_compute_record().value().clone();
-            value["id"] = json!(format!("S:{index:x}f"));
-            value["run"] = json!("S");
+            let mut value = waiting_door_record().value().clone();
+            value["id"] = json!(format!("R:{index:x}f"));
             let record = execute_command::door_record::DoorRecord::decode(value)
                 .expect("unrelated door record");
             let request = Request::filed(
@@ -281,13 +456,112 @@ fn addressed_door_cost_case(
                 "door-before-effect".to_owned(),
                 json!({"source_id":record.id(),"record":record.value()}),
                 "worker".to_owned(),
-                "S".to_owned(),
+                "R".to_owned(),
                 index as u64,
             );
-            file_door_fixture(&mut write, &request, &record);
+            review
+                .addressed_change(
+                    &caller,
+                    &FixtureDomains,
+                    AddressedChange::File(&request),
+                    &std::collections::BTreeMap::new(),
+                    &format!("{:032x}", 1000 + index),
+                    Instant::now() + Duration::from_secs(30),
+                    |_| Ok(()),
+                )
+                .expect("related filing through owner entry");
+            if index % 2 == 0 {
+                let due = || Instant::now() + Duration::from_secs(30);
+                let current = || {
+                    let write = store
+                        .begin_mutation_until(&domains, due(), Duration::from_millis(10))
+                        .expect("related preimage mutation");
+                    write
+                        .request(&request.id)
+                        .expect("related checked row")
+                        .expect("related request")
+                        .current
+                };
+                let decision = json!({"schema":1,"items":[{"id":request.id,"decision":{
+                    "answer":{"outcome":"allow"},"reason":"related"}}]});
+                review
+                    .addressed_change(
+                        &caller,
+                        &FixtureDomains,
+                        AddressedChange::Triage(&decision),
+                        &std::collections::BTreeMap::from([(request.id.clone(), current())]),
+                        &format!("{:032x}", 2000 + index * 10),
+                        due(),
+                        |_| Ok(()),
+                    )
+                    .expect("related decision through owner entry");
+                let mut effect = record.value()["effect"].clone();
+                effect["state"] = json!("completed");
+                effect["ref_check"] = json!("not-applicable");
+                for (offset, command, document) in [
+                    (
+                        1,
+                        "claim",
+                        json!({"schema":1,"id":request.id,"claim":"executor"}),
+                    ),
+                    (
+                        2,
+                        "effect",
+                        json!({"schema":1,"id":request.id,"claim":"executor","result":effect}),
+                    ),
+                    (
+                        3,
+                        "reply",
+                        json!({"schema":1,"id":request.id,"final_write":"failed"}),
+                    ),
+                ] {
+                    let envelope = json!({"schema":1,"command":command,
+                        "operation_id":format!("{:032x}", 2000 + index * 10 + offset),
+                        "preimages":{request.id.clone():current()},"document":document});
+                    review
+                        .addressed_door_service(
+                            &caller,
+                            loop_entry,
+                            &FixtureDomains,
+                            &serde_json::to_vec(&envelope).expect("related envelope"),
+                            due(),
+                            |_| Ok(()),
+                        )
+                        .expect("related command through owner entry");
+                }
+            }
         }
-        write.commit().expect("unrelated retained history");
     }
+    let completed_id = format!("{extra:064x}");
+    let write = store
+        .begin_mutation_until(
+            &domains,
+            Instant::now() + Duration::from_secs(30),
+            Duration::from_millis(10),
+        )
+        .expect("related witness mutation");
+    let completed = write
+        .request(&completed_id)
+        .expect("related checked row")
+        .expect("related completed request");
+    assert_eq!(completed.body["record"]["label"]["treatment"], "allow");
+    assert_eq!(completed.body["record"]["effect"]["state"], "completed");
+    assert_eq!(
+        completed.body["record"]["effect"]["ending"]["final_write"],
+        "failed"
+    );
+    let operation = Key::new(
+        Table::Operations,
+        vec![Field::String(format!("{:032x}", 2000 + extra * 10 + 3))],
+    )
+    .expect("related reply operation key");
+    assert!(
+        write
+            .checked_row(&operation)
+            .expect("related operation row")
+            .is_some()
+    );
+    drop(write);
     request_core::serial::start_test_trace();
     let id = "a".repeat(64);
     let source = waiting_door_record();
@@ -317,22 +591,46 @@ fn addressed_door_cost_case(
         .expect("filing mutation");
     file_door_fixture(&mut write, &request, &source);
     write.commit().expect("filed request");
+    // Keep the current row small while its own older history grows.
+    for ordinal in 0..extra.saturating_sub(20) {
+        let mut write = store
+            .begin_mutation_until(
+                &domains,
+                Instant::now() + Duration::from_secs(30),
+                Duration::from_millis(10),
+            )
+            .expect("own history mutation");
+        let prior = write
+            .request(&id)
+            .expect("checked own row")
+            .expect("own request");
+        super::super::stage_current_change(
+            &mut write,
+            Some(&prior),
+            &request,
+            &format!("{:032x}", 3000 + ordinal),
+            None,
+        )
+        .expect("own history entry");
+        write.commit().expect("own history committed");
+    }
+    let write = store
+        .begin_mutation_until(
+            &domains,
+            Instant::now() + Duration::from_secs(30),
+            Duration::from_millis(10),
+        )
+        .expect("own history witness mutation");
+    assert_eq!(
+        write
+            .request(&id)
+            .expect("own history row")
+            .expect("own request")
+            .current["history_tip"],
+        extra.saturating_sub(20)
+    );
+    drop(write);
     request_core::serial::start_test_trace();
-    let entry = format!(
-        "LOOP_NAME=alpha\nLOOP_CWD=/workspace/project\nLOOP_SID=main\nLOOP_STATE_ROOT={}\n",
-        directory.path().display()
-    );
-    let entries = std::collections::BTreeMap::from([("alpha.env".to_owned(), entry.into_bytes())]);
-    let role_registry = crate::parse_registry(b"alpha.env\n", &entries);
-    let caller = crate::role::resolve_role(
-        Some(&role_registry),
-        0,
-        "main",
-        "/workspace/project",
-        None,
-        false,
-    );
-    let loop_entry = caller.entry().expect("registered caller");
     let mut filed_value = source.value().clone();
     filed_value["id"] = json!("R:1c");
     let filed_record =
@@ -357,7 +655,7 @@ fn addressed_door_cost_case(
             |_| Ok(()),
         )
         .expect("entry filing");
-    door_accesses(&mut accesses, "filing");
+    door_accesses(&mut accesses, "filing", &filed.id, &"7".repeat(32));
     let write = store
         .begin_mutation_until(
             &domains,
@@ -416,15 +714,16 @@ fn addressed_door_cost_case(
             Ok(())
         })
         .expect("claim commit");
-    door_accesses(&mut accesses, "claim");
+    door_accesses(&mut accesses, "claim", &id, &"2".repeat(32));
     assert_eq!(first["replayed"], false);
     assert_eq!(first["fresh_claim"], true);
+    request_core::serial::start_test_trace();
     let replay = review
         .addressed_door_service(&caller, loop_entry, &FixtureDomains, &input, due(), |_| {
             panic!("replay has no admission")
         })
         .expect("saved replay");
-    door_accesses(&mut accesses, "repeated request");
+    door_accesses(&mut accesses, "repeated request", &id, &"2".repeat(32));
     assert_eq!(replay["replayed"], true);
     assert_eq!(replay["fresh_claim"], false);
     let mut effect = source.value()["effect"].clone();
@@ -461,7 +760,7 @@ fn addressed_door_cost_case(
                 |_| Ok(()),
             )
             .expect("door command commit");
-        door_accesses(&mut accesses, command);
+        door_accesses(&mut accesses, command, &id, &format!("{number:032x}"));
         assert_eq!(result["replayed"], false);
     }
     let other_id = "b".repeat(64);
@@ -504,7 +803,7 @@ fn addressed_door_cost_case(
             |_| Ok(()),
         )
         .expect("withdrawal commit");
-    door_accesses(&mut accesses, "withdrawal");
+    door_accesses(&mut accesses, "withdrawal", &other_id, &"5".repeat(32));
     assert_eq!(result["result"]["waiter_gone"], true);
     let write = store
         .begin_mutation_until(&domains, due(), Duration::from_millis(10))
@@ -516,7 +815,7 @@ fn addressed_door_cost_case(
     drop(write);
     let decision = json!({"schema":1,"items":[{"id":other_id,"decision":{
         "answer":{"outcome":"allow"},"reason":"fixture"}}]});
-    let expected = std::collections::BTreeMap::from([(other_id, prior.current)]);
+    let expected = std::collections::BTreeMap::from([(other_id.clone(), prior.current)]);
     let operation = "6".repeat(32);
     request_core::serial::start_test_trace();
     let first = review
@@ -530,7 +829,8 @@ fn addressed_door_cost_case(
             |_| Ok(()),
         )
         .expect("door decision commit");
-    door_accesses(&mut accesses, "decision");
+    door_accesses(&mut accesses, "decision", &other_id, &"6".repeat(32));
+    request_core::serial::start_test_trace();
     let replay = review
         .addressed_change(
             &caller,
@@ -542,7 +842,144 @@ fn addressed_door_cost_case(
             |_| panic!("decision replay has no admission"),
         )
         .expect("door decision replay");
+    door_accesses(&mut accesses, "decision replay", &other_id, &"6".repeat(32));
     assert_eq!(replay, first);
+    let marked_id = "d".repeat(64);
+    let mut marked_value = source.value().clone();
+    marked_value["id"] = json!("R:1d");
+    let marked_record =
+        execute_command::door_record::DoorRecord::decode(marked_value).expect("marked door record");
+    let marked = Request::filed(
+        marked_id.clone(),
+        "door-before-effect".to_owned(),
+        json!({"source_id":marked_record.id(),"record":marked_record.value()}),
+        "worker".to_owned(),
+        "R".to_owned(),
+        4,
+    );
+    let mut write = store
+        .begin_mutation_until(&domains, due(), Duration::from_millis(10))
+        .expect("marked filing mutation");
+    file_door_fixture(&mut write, &marked, &marked_record);
+    write.commit().expect("marked request filed");
+    for ordinal in 0..extra.saturating_sub(20).min(10) {
+        let mut write = store
+            .begin_mutation_until(&domains, due(), Duration::from_millis(10))
+            .expect("marked history mutation");
+        let prior = write
+            .request(&marked_id)
+            .expect("marked row")
+            .expect("marked request");
+        super::super::stage_current_change(
+            &mut write,
+            Some(&prior),
+            &marked,
+            &format!("{:032x}", 4000 + ordinal),
+            None,
+        )
+        .expect("marked history entry");
+        write.commit().expect("marked history committed");
+    }
+    let mut traced_change =
+        |name: &'static str, command: AddressedChange<'_>, request_id: &str, operation: &str| {
+            let write = store
+                .begin_mutation_until(&domains, due(), Duration::from_millis(10))
+                .expect("change preimage mutation");
+            let before = write
+                .request(request_id)
+                .expect("checked row")
+                .expect("request");
+            drop(write);
+            request_core::serial::start_test_trace();
+            let result = review
+                .addressed_change(
+                    &caller,
+                    &FixtureDomains,
+                    command,
+                    &std::collections::BTreeMap::from([(request_id.to_owned(), before.current)]),
+                    operation,
+                    due(),
+                    |_| Ok(()),
+                )
+                .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+            door_accesses(&mut accesses, name, request_id, operation);
+            result
+        };
+    let mark = json!({"schema":1,"items":[{"id":marked_id,"mark_for_review":true}]});
+    traced_change(
+        "mark",
+        AddressedChange::Triage(&mark),
+        &marked_id,
+        &"9".repeat(32),
+    );
+    let reviewed = traced_change(
+        "review",
+        AddressedChange::Review {
+            id: &marked_id,
+            now_ns: 1_800_000_000_000_000_000,
+        },
+        &marked_id,
+        &"a".repeat(32),
+    );
+    let adjudication = json!({"schema":1,"id":marked_id,
+        "review_id":reviewed["review"]["review_id"],
+        "decision":{"answer":{"outcome":"allow"},"reason":"approved"}});
+    traced_change(
+        "adjudication",
+        AddressedChange::Adjudicate(&adjudication),
+        &marked_id,
+        &"b".repeat(32),
+    );
+    drop(traced_change);
+    let after_id = "e".repeat(64);
+    let mut after_value = source.value().clone();
+    after_value["id"] = json!("R:1e");
+    let after_record = execute_command::door_record::DoorRecord::decode(after_value)
+        .expect("after-effect door record");
+    let after = Request::filed(
+        after_id.clone(),
+        "door-after-effect".to_owned(),
+        json!({"source_id":after_record.id(),"record":after_record.value()}),
+        "worker".to_owned(),
+        "R".to_owned(),
+        5,
+    );
+    let mut write = store
+        .begin_mutation_until(&domains, due(), Duration::from_millis(10))
+        .expect("after-effect filing mutation");
+    file_door_fixture(&mut write, &after, &after_record);
+    write.commit().expect("after-effect request filed");
+    let write = store
+        .begin_mutation_until(&domains, due(), Duration::from_millis(10))
+        .expect("after-effect preimage mutation");
+    let before = write
+        .request(&after_id)
+        .expect("checked row")
+        .expect("after-effect request");
+    drop(write);
+    let mut after_effect = after_record.value()["effect"].clone();
+    after_effect["state"] = json!("completed");
+    after_effect["ref_check"] = json!("not-applicable");
+    let envelope = json!({"schema":1,"command":"effect","operation_id":"d".repeat(32),
+        "preimages":{after_id.clone():before.current},
+        "document":{"schema":1,"id":after_id,"claim":null,"result":after_effect}});
+    request_core::serial::start_test_trace();
+    review
+        .addressed_door_service(
+            &caller,
+            loop_entry,
+            &FixtureDomains,
+            &serde_json::to_vec(&envelope).expect("after-effect envelope"),
+            due(),
+            |_| Ok(()),
+        )
+        .expect("after-effect effect");
+    door_accesses(
+        &mut accesses,
+        "after-effect effect",
+        &after_id,
+        &"d".repeat(32),
+    );
     accesses
 }
 
@@ -796,18 +1233,65 @@ fn file_door_fixture(
 
 #[allow(clippy::too_many_lines)] // Independently recount every stored shape field and group.
 fn assert_door_recount(write: &Mutation<'_>, ids: &[String]) {
+    let mode_key = Key::new(
+        Table::Policy,
+        vec![
+            Field::String("mode".to_owned()),
+            Field::String("class".to_owned()),
+            Field::String("git".to_owned()),
+        ],
+    )
+    .expect("class mode key");
+    let setting = write
+        .checked_row(&mode_key)
+        .expect("class mode row")
+        .and_then(|row| {
+            row["settings"]
+                .as_array()
+                .and_then(|settings| settings.last().cloned())
+        });
     let mut counts = serde_json::to_value(execute_command::learning::ShapeCounts::default())
         .expect("zero shape counts");
     let mut history = Vec::new();
     let mut citations = Vec::new();
     let mut allow = 0;
     let mut refuse = 0;
+    let mut corrections = 0_u64;
+    let mut unpublished = 0_u64;
+    let mut pending = 0_u64;
     for id in ids {
         let current = write.request(id).expect("checked row").expect("request");
+        let request = checked_request(&current).expect("checked domain request");
+        pending += u64::from(request.state.pending());
         let record =
             execute_command::door_record::DoorRecord::decode(current.body["record"].clone())
                 .expect("checked door record");
         let value = record.value();
+        unpublished += u64::from(value["state"].is_null() && value["effect"]["state"] != "pending");
+        let prediction = value["would_do"]["decision"].as_str();
+        let treatment = value["label"]["treatment"].as_str();
+        if value["mode"] == "enforce"
+            && value["state"] == "adjudicated"
+            && matches!(prediction, Some("allow" | "refuse"))
+            && matches!(treatment, Some("allow" | "refuse"))
+            && prediction != treatment
+        {
+            let unresolved = setting.as_ref().is_none_or(|setting| {
+                if setting["mode"] == "audit" {
+                    return false;
+                }
+                let labelled = value["label"]["at"].as_str().and_then(|text| {
+                    text.parse::<u128>()
+                        .ok()
+                        .or_else(|| request_core::parse_utc_time(text).map(u128::from))
+                });
+                let set_at = setting["set_at"]
+                    .as_str()
+                    .and_then(|text| text.parse::<u128>().ok());
+                labelled.zip(set_at).is_none_or(|(label, set)| label >= set)
+            });
+            corrections += u64::from(unresolved);
+        }
         let mut increment = |field: &str| {
             counts[field] = Value::from(counts[field].as_u64().expect("count") + 1);
         };
@@ -873,7 +1357,6 @@ fn assert_door_recount(write: &Mutation<'_>, ids: &[String]) {
         .expect("shape row")
         .expect("shape");
     assert_eq!(shape["counts"], counts);
-    assert_eq!(shape["learned"], expected_group);
     let policy_key = Key::new(
         Table::Policy,
         vec![
@@ -887,14 +1370,18 @@ fn assert_door_recount(write: &Mutation<'_>, ids: &[String]) {
         .checked_row(&policy_key)
         .expect("policy row")
         .expect("policy");
-    let group_key = serde_json::to_string(&["git", "git-upload", "git:upload"]).expect("group key");
-    let encoded_key = serde_json::to_string(&group_key).expect("encoded group key");
-    let group_bytes = serde_json::to_vec(&expected_group).expect("encoded group");
-    assert_eq!(policy["group_count"], 1);
-    assert_eq!(
-        policy["index_bytes"],
-        json!(24 + encoded_key.len() + 1 + group_bytes.len())
-    );
+    if policy["available"] == true {
+        assert_eq!(shape["learned"], expected_group);
+        let group_key =
+            serde_json::to_string(&["git", "git-upload", "git:upload"]).expect("group key");
+        let encoded_key = serde_json::to_string(&group_key).expect("encoded group key");
+        let group_bytes = serde_json::to_vec(&expected_group).expect("encoded group");
+        assert_eq!(policy["group_count"], 1);
+        assert_eq!(
+            policy["index_bytes"],
+            json!(24 + encoded_key.len() + 1 + group_bytes.len())
+        );
+    }
     let class_key = Key::new(
         Table::Policy,
         vec![
@@ -909,12 +1396,14 @@ fn assert_door_recount(write: &Mutation<'_>, ids: &[String]) {
         .expect("class row")
         .expect("class");
     assert_eq!(class["live"], ids.len());
-    assert_eq!(class["corrections"], 0);
-    assert_eq!(class["unpublished"], 0);
+    assert_eq!(class["corrections"], corrections);
+    assert_eq!(class["unpublished"], unpublished);
     let run_key = Key::new(Table::Runs, vec![Field::String("R".to_owned())]).expect("run key");
     let run = write.checked_row(&run_key).expect("run row").expect("run");
-    assert_eq!(run["corrections"], 0);
-    assert_eq!(run["unpublished"], 0);
+    assert_eq!(run["live"], ids.len());
+    assert_eq!(run["pending"], pending);
+    assert_eq!(run["corrections"], corrections);
+    assert_eq!(run["unpublished"], unpublished);
     for id in ids {
         let key = Key::new(
             Table::ShapeMembers,
@@ -961,6 +1450,194 @@ fn unrelated_door_fixture() -> (String, Request, execute_command::door_record::D
         2,
     );
     (id, request, record)
+}
+
+/// ´test:unit:door-owner-recounts-moving-corrections-and-unpublished´
+#[test]
+#[allow(clippy::too_many_lines)] // Both moving counters are checked after every committed transition.
+fn door_owner_recounts_moving_corrections_and_unpublished() {
+    use execute_command::{door_record::ModeSetting, policy::DoorMode};
+    let directory = FixtureRoot::new();
+    let journal = Journal::from_registered_root(directory.path(), Scope::Loop)
+        .expect("registered fixture root");
+    let root = journal.root_descriptor().expect("registered descriptor");
+    let registry = kinds();
+    let names: Vec<_> = registry.iter().map(|kind| kind.name).collect();
+    request_core::serial::initialize_empty(&root, &names, &FixtureDomains)
+        .expect("checked empty store");
+    let review =
+        Journal::from_registered_descriptor_for_review(root, directory.path(), Scope::Loop);
+    let root = File::open(directory.path()).expect("registered fixture descriptor");
+    let store = request_core::serial::open(&root).expect("checked store");
+    let domains = KindSchemas::new(&registry, &FixtureDomains);
+    let entry = format!(
+        "LOOP_NAME=alpha\nLOOP_CWD=/workspace/project\nLOOP_SID=main\nLOOP_STATE_ROOT={}\n",
+        directory.path().display()
+    );
+    let entries = std::collections::BTreeMap::from([("alpha.env".to_owned(), entry.into_bytes())]);
+    let role_registry = crate::parse_registry(b"alpha.env\n", &entries);
+    let caller = crate::role::resolve_role(
+        Some(&role_registry),
+        0,
+        "main",
+        "/workspace/project",
+        None,
+        false,
+    );
+    let loop_entry = caller.entry().expect("registered caller");
+    let due = || Instant::now() + Duration::from_secs(30);
+    let correction_id = "a".repeat(64);
+    let unpublished_id = "b".repeat(64);
+    let setting = ModeSetting::first(
+        DoorMode::Enforce,
+        DoorMode::Allow,
+        "owner",
+        "correction fixture",
+        "1",
+    )
+    .expect("enforced setting");
+    let mut correction = waiting_door_record().value().clone();
+    correction["mode"] = json!("enforce");
+    correction["floor"] = json!("allow");
+    correction["class_setting"] = setting.value().clone();
+    correction["loop_setting"] = setting.value().clone();
+    correction["would_do"]["decision"] = json!("refuse");
+    let correction = execute_command::door_record::DoorRecord::decode(correction)
+        .expect("enforced correction record");
+    let mut unpublished = waiting_door_record().value().clone();
+    unpublished["id"] = json!("R:1b");
+    unpublished["filed_at"] = json!("2");
+    unpublished["state"] = Value::Null;
+    let unpublished = execute_command::door_record::DoorRecord::decode(unpublished)
+        .expect("unpublished intent record");
+    for (number, id, kind, record) in [
+        (1, &correction_id, "door-before-effect", &correction),
+        (2, &unpublished_id, "door-after-effect", &unpublished),
+    ] {
+        let request = Request::filed(
+            id.clone(),
+            kind.to_owned(),
+            json!({"source_id":record.id(),"record":record.value()}),
+            "worker".to_owned(),
+            "R".to_owned(),
+            number,
+        );
+        review
+            .addressed_change(
+                &caller,
+                &FixtureDomains,
+                AddressedChange::File(&request),
+                &std::collections::BTreeMap::new(),
+                &format!("{number:032x}"),
+                due(),
+                |_| Ok(()),
+            )
+            .expect("filed through owner entry");
+    }
+    let mut write = store
+        .begin_mutation_until(&domains, due(), Duration::from_millis(10))
+        .expect("class setting mutation");
+    write
+        .set_mode(Some("git"), None, &json!({"settings":[setting.value()]}))
+        .expect("class mode setting");
+    write.commit().expect("class mode committed");
+    let ids = [correction_id.clone(), unpublished_id.clone()];
+    assert_committed_door_recount(&store, &domains, &ids);
+    let apply = |command: AddressedChange<'_>, id: &str, operation: &str| {
+        let write = store
+            .begin_mutation_until(&domains, due(), Duration::from_millis(10))
+            .expect("preimage mutation");
+        let before = write.request(id).expect("checked row").expect("request");
+        drop(write);
+        let answer = review
+            .addressed_change(
+                &caller,
+                &FixtureDomains,
+                command,
+                &std::collections::BTreeMap::from([(id.to_owned(), before.current)]),
+                operation,
+                due(),
+                |_| Ok(()),
+            )
+            .expect("owner transition");
+        assert_committed_door_recount(&store, &domains, &ids);
+        answer
+    };
+    let mark = json!({"schema":1,"items":[{"id":correction_id,"mark_for_review":true}]});
+    apply(
+        AddressedChange::Triage(&mark),
+        &correction_id,
+        &"3".repeat(32),
+    );
+    let reviewed = apply(
+        AddressedChange::Review {
+            id: &correction_id,
+            now_ns: 1_800_000_000_000_000_000,
+        },
+        &correction_id,
+        &"4".repeat(32),
+    );
+    let adjudication = json!({"schema":1,"id":correction_id,
+        "review_id":reviewed["review"]["review_id"],
+        "decision":{"answer":{"outcome":"allow"},"reason":"correction"}});
+    apply(
+        AddressedChange::Adjudicate(&adjudication),
+        &correction_id,
+        &"5".repeat(32),
+    );
+    let write = store
+        .begin_mutation_until(&domains, due(), Duration::from_millis(10))
+        .expect("evidence read mutation");
+    let source_key = Key::new(
+        Table::LearnedEvidence,
+        vec![
+            Field::String("git".to_owned()),
+            Field::String("git-upload".to_owned()),
+            Field::String("git:upload".to_owned()),
+            Field::String("allow".to_owned()),
+            Field::String(correction_id),
+        ],
+    )
+    .expect("evidence key");
+    assert!(
+        write
+            .checked_row(&source_key)
+            .expect("evidence row")
+            .is_some()
+    );
+    drop(write);
+    let write = store
+        .begin_mutation_until(&domains, due(), Duration::from_millis(10))
+        .expect("effect preimage mutation");
+    let before = write
+        .request(&unpublished_id)
+        .expect("checked row")
+        .expect("unpublished request");
+    drop(write);
+    let mut effect = unpublished.value()["effect"].clone();
+    effect["state"] = json!("completed");
+    effect["ref_check"] = json!("not-applicable");
+    let envelope = json!({"schema":1,"command":"effect","operation_id":"6".repeat(32),
+        "preimages":{unpublished_id.clone():before.current},
+        "document":{"schema":1,"id":unpublished_id,"claim":null,"result":effect}});
+    review
+        .addressed_door_service(
+            &caller,
+            loop_entry,
+            &FixtureDomains,
+            &serde_json::to_vec(&envelope).expect("effect envelope"),
+            due(),
+            |_| Ok(()),
+        )
+        .expect("effect through owner entry");
+    assert_committed_door_recount(&store, &domains, &ids);
+    let decision = json!({"schema":1,"items":[{"id":unpublished_id,
+        "decision":{"answer":{"outcome":"allow"},"reason":"publish"}}]});
+    apply(
+        AddressedChange::Triage(&decision),
+        &unpublished_id,
+        &"7".repeat(32),
+    );
 }
 
 /// ´test:unit:door-owner-stages-changed-body-as-new-payload´
@@ -1354,6 +2031,7 @@ fn door_owner_learned_capacity_keeps_canonical_evidence() {
         .expect("filing mutation");
     file_door_fixture(&mut write, &request, &source);
     write.commit().expect("filed request");
+    assert_committed_door_recount(&store, &domains, std::slice::from_ref(&id));
     let policy_key = Key::new(
         Table::Policy,
         vec![
@@ -1418,6 +2096,7 @@ fn door_owner_learned_capacity_keeps_canonical_evidence() {
         .expect("decision with unavailable learning");
     drop(stage);
     write.commit().expect("decision commit");
+    assert_committed_door_recount(&store, &domains, std::slice::from_ref(&id));
     let write = store
         .begin_mutation_until(
             &domains,
@@ -1427,6 +2106,23 @@ fn door_owner_learned_capacity_keeps_canonical_evidence() {
         .expect("read mutation");
     let current = write.request(&id).expect("checked row").expect("request");
     assert_eq!(current.body["record"]["label"]["treatment"], "allow");
+    let evidence_key = Key::new(
+        Table::LearnedEvidence,
+        vec![
+            Field::String("git".to_owned()),
+            Field::String("git-upload".to_owned()),
+            Field::String("git:upload".to_owned()),
+            Field::String("allow".to_owned()),
+            Field::String(id.clone()),
+        ],
+    )
+    .expect("canonical evidence key");
+    assert_eq!(
+        write.checked_row(&evidence_key),
+        Ok(Some(json!({"source":{
+            "request_id":id,"ordinal":1
+        }})))
+    );
     assert_eq!(
         write
             .checked_row(&shape_key)
@@ -1511,6 +2207,7 @@ fn door_owner_completes_departure_in_either_order() {
             .expect("filing mutation");
         file_door_fixture(&mut write, &request, &source);
         write.commit().expect("filed request");
+        assert_committed_door_recount(&store, &domains, std::slice::from_ref(&id));
         let withdrawal = ValidatedServiceCommand::parse(
             ServiceAction::DoorWithdraw,
             &json!({"schema":1,"id":id,"effect":departure_effect(&source)}),
@@ -1540,6 +2237,7 @@ fn door_owner_completes_departure_in_either_order() {
         );
         assert!(stage.finish().is_err());
         drop(write);
+        assert_committed_door_recount(&store, &domains, std::slice::from_ref(&id));
 
         for (index, decide) in [decision_first, !decision_first].into_iter().enumerate() {
             let mut write = store
@@ -1572,11 +2270,14 @@ fn door_owner_completes_departure_in_either_order() {
             }
             drop(stage);
             write.commit().expect("departure commit");
+            assert_committed_door_recount(&store, &domains, std::slice::from_ref(&id));
             if !decide {
                 reply_to_departed(&store, &domains, &id, &format!("{:032x}", index + 10));
+                assert_committed_door_recount(&store, &domains, std::slice::from_ref(&id));
             }
         }
         reply_to_departed(&store, &domains, &id, &"f".repeat(32));
+        assert_committed_door_recount(&store, &domains, std::slice::from_ref(&id));
         let mut write = store
             .begin_mutation_until(
                 &domains,
@@ -1617,6 +2318,7 @@ fn door_owner_completes_departure_in_either_order() {
         );
         assert!(stage.finish().is_err());
         drop(write);
+        assert_committed_door_recount(&store, &domains, std::slice::from_ref(&id));
         let mut write = store
             .begin_mutation_until(
                 &domains,
@@ -1633,6 +2335,7 @@ fn door_owner_completes_departure_in_either_order() {
             .expect("identical withdrawal replay");
         drop(stage);
         write.commit().expect("replay commit");
+        assert_committed_door_recount(&store, &domains, std::slice::from_ref(&id));
         let read = store
             .begin_mutation_until(
                 &domains,

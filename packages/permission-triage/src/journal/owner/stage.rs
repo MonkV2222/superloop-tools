@@ -290,17 +290,9 @@ impl<'stage, 'store> OwnerStage<'stage, 'store> {
                     "service stage suppressed a staging refusal",
                 ));
             }
-            let changed = self
-                .write
-                .request(command.id())?
-                .is_some_and(|row| row.current != prior.current);
             let mut staged_rows = self.named.iter().skip(staged_from);
-            let named_row_matches = if changed {
-                staged_rows.next().is_some_and(|id| id == command.id())
-                    && staged_rows.next().is_none()
-            } else {
-                staged_rows.next().is_none()
-            };
+            let named_row_matches = staged_rows.next().is_none_or(|id| id == command.id())
+                && staged_rows.next().is_none();
             if !named_row_matches {
                 self.failed = true;
                 return Err(Error::new(

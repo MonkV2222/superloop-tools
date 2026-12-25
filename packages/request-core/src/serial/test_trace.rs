@@ -4,11 +4,28 @@ use std::cell::RefCell;
 
 use super::Table;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Access {
-    Read(Table),
-    Write(Table),
-    Range(Table),
+    Read {
+        table: Table,
+        key: Vec<u8>,
+        bytes: usize,
+    },
+    Write {
+        table: Table,
+        key: Vec<u8>,
+        bytes: usize,
+    },
+    Range {
+        table: Table,
+        lower: Vec<u8>,
+        upper: Vec<u8>,
+    },
+    RangeEntry {
+        table: Table,
+        key: Vec<u8>,
+        bytes: usize,
+    },
 }
 
 thread_local! {

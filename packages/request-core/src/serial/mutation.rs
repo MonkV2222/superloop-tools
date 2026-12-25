@@ -345,6 +345,7 @@ impl Opened {
             touched_run_members: BTreeSet::new(),
             touched_unresolved: BTreeSet::new(),
             touched_operations: BTreeSet::new(),
+            checked_rows: std::cell::RefCell::new(BTreeMap::new()),
             #[cfg(test)]
             accessed_keys: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
             #[cfg(test)]
@@ -357,6 +358,8 @@ impl Opened {
 }
 
 /// A checked write transaction. Domain-specific methods choose the affected rows.
+type CheckedRowCache = std::cell::RefCell<BTreeMap<(&'static str, Vec<u8>), Option<Value>>>;
+
 pub struct Mutation<'a> {
     transaction: WriteTransaction,
     identity: &'a str,
@@ -381,6 +384,7 @@ pub struct Mutation<'a> {
     touched_run_members: BTreeSet<Vec<u8>>,
     touched_unresolved: BTreeSet<Vec<u8>>,
     touched_operations: BTreeSet<String>,
+    checked_rows: CheckedRowCache,
     #[cfg(test)]
     accessed_keys: std::rc::Rc<std::cell::RefCell<Vec<Key>>>,
     #[cfg(test)]
@@ -471,18 +475,25 @@ enum Preparation {
 
 impl Mutation<'_> {
     pub(super) fn row(&self, key: &Key) -> Result<Option<Value>, Error> {
-        #[cfg(debug_assertions)]
-        super::test_trace::record(super::Access::Read(key.table()));
+        let address = (key.table().name(), key.encode());
+        if let Some(value) = self.checked_rows.borrow().get(&address) {
+            return Ok(value.clone());
+        }
         #[cfg(test)]
         self.accessed_keys.borrow_mut().push(key.clone());
         let table = self
             .transaction
             .open_table(definition(key.table()))
             .map_err(unavailable)?;
-        let encoded = key.encode();
-        table
-            .get(encoded.as_slice())
-            .map_err(unavailable)?
+        let encoded = address.1.clone();
+        let value = table.get(encoded.as_slice()).map_err(unavailable)?;
+        #[cfg(debug_assertions)]
+        super::test_trace::record(super::Access::Read {
+            table: key.table(),
+            key: encoded.clone(),
+            bytes: value.as_ref().map_or(0, |guard| guard.value().len()),
+        });
+        let checked = value
             .map(|guard| {
                 checked(
                     self.identity,
@@ -492,7 +503,11 @@ impl Mutation<'_> {
                     self.domains,
                 )
             })
-            .transpose()
+            .transpose()?;
+        self.checked_rows
+            .borrow_mut()
+            .insert(address, checked.clone());
+        Ok(checked)
     }
 
     #[cfg(test)]
@@ -715,7 +730,11 @@ impl Mutation<'_> {
             }
             let (lower, upper) = prefix.bounds();
             #[cfg(debug_assertions)]
-            super::test_trace::record(super::Access::Range(Table::Approvals));
+            super::test_trace::record(super::Access::Range {
+                table: Table::Approvals,
+                lower: lower.clone(),
+                upper: upper.clone(),
+            });
             #[cfg(test)]
             this.accessed_ranges
                 .borrow_mut()
@@ -732,6 +751,12 @@ impl Mutation<'_> {
                 let (key, value) = {
                     let (key_guard, value_guard) = entry.map_err(unavailable)?;
                     let encoded = key_guard.value();
+                    #[cfg(debug_assertions)]
+                    super::test_trace::record(super::Access::RangeEntry {
+                        table: Table::Approvals,
+                        key: encoded.to_vec(),
+                        bytes: value_guard.value().len(),
+                    });
                     let value = checked(
                         this.identity,
                         Table::Approvals,
@@ -873,7 +898,11 @@ impl Mutation<'_> {
             }
             let (lower, upper) = prefix.bounds();
             #[cfg(debug_assertions)]
-            super::test_trace::record(super::Access::Range(prefix.table()));
+            super::test_trace::record(super::Access::Range {
+                table: prefix.table(),
+                lower: lower.clone(),
+                upper: upper.clone(),
+            });
             #[cfg(test)]
             this.accessed_ranges
                 .borrow_mut()
@@ -894,6 +923,12 @@ impl Mutation<'_> {
                 }
                 let (key_guard, value_guard) = entry.map_err(unavailable)?;
                 let encoded = key_guard.value();
+                #[cfg(debug_assertions)]
+                super::test_trace::record(super::Access::RangeEntry {
+                    table: prefix.table(),
+                    key: encoded.to_vec(),
+                    bytes: value_guard.value().len(),
+                });
                 let value = checked(
                     this.identity,
                     prefix.table(),
@@ -1116,6 +1151,8 @@ impl Mutation<'_> {
         let new_bytes = next
             .map(|value| envelope(self.identity, key, value, self.domains))
             .transpose()?;
+        #[cfg(debug_assertions)]
+        let written_bytes = new_bytes.as_ref().map_or(0, Vec::len);
         let old_charge = before
             .as_ref()
             .map(|value| entry_charge(key, value))
@@ -1165,7 +1202,14 @@ impl Mutation<'_> {
             table.remove(encoded.as_slice()).map_err(unavailable)?;
         }
         #[cfg(debug_assertions)]
-        super::test_trace::record(super::Access::Write(key.table()));
+        super::test_trace::record(super::Access::Write {
+            table: key.table(),
+            key: encoded.clone(),
+            bytes: written_bytes,
+        });
+        self.checked_rows
+            .borrow_mut()
+            .insert((key.table().name(), encoded.clone()), next.cloned());
         self.charge_delta = charge_delta;
         if let Some(prior) = approval_before {
             self.previous_approvals
@@ -2385,7 +2429,11 @@ impl Mutation<'_> {
             .insert(encoded_generation.as_slice(), generation_bytes.as_slice())
             .map_err(unavailable)?;
         #[cfg(debug_assertions)]
-        super::test_trace::record(super::Access::Write(Table::Metadata));
+        super::test_trace::record(super::Access::Write {
+            table: Table::Metadata,
+            key: encoded_generation,
+            bytes: generation_bytes.len(),
+        });
         drop(metadata_table);
         let mut policy_table = self
             .transaction
@@ -2397,7 +2445,11 @@ impl Mutation<'_> {
             .insert(encoded_capacity.as_slice(), capacity_bytes.as_slice())
             .map_err(unavailable)?;
         #[cfg(debug_assertions)]
-        super::test_trace::record(super::Access::Write(Table::Policy));
+        super::test_trace::record(super::Access::Write {
+            table: Table::Policy,
+            key: encoded_capacity,
+            bytes: capacity_bytes.len(),
+        });
         drop(policy_table);
         self.transaction
             .commit()
