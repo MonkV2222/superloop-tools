@@ -713,10 +713,7 @@ fn door_owner_late_source_refusal_rolls_back_payload_and_history() {
     assert_eq!(current.body, body);
     let next_payload = Key::new(
         Table::Payloads,
-        vec![
-            Field::String(id),
-            Field::String("body/1".to_owned()),
-        ],
+        vec![Field::String(id), Field::String("body/1".to_owned())],
     )
     .expect("next payload key");
     assert_eq!(write.checked_row(&next_payload), Ok(None));
