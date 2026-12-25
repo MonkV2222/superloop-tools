@@ -6,13 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-25
+
 ### Fixed
 
 - After a workspace action, `requests list`, `wait` and `status` now show the reply’s final write result and timing. Refresh and restart running doors to pick up the fix. Earlier `unknown` results may be permanent if another write has already saved them.
 
 ### Changed
 
-- Codex now prints `RATE-LIMITED` instead of `FAILED` for a terminal usage stop. Compatibility: accept the new verdict at exit 1, check for partial work and keep the thread for resumption. Either boxed client can settle a limited round without a reply. Update readers of Claude’s revised diagnostic. Treat the quoted reset hint in `rate-limit.txt` as display text. A single recognized full window can supply a measured reset.
+- Codex now prints `RATE-LIMITED` instead of `FAILED` for a terminal usage stop. Compatibility: follow the 0.32.0 installation steps below when upgrading from 0.31.0. Accept the new verdict at exit 1, check for partial work and keep the thread for resumption. Either boxed client can settle a limited round without a reply. Update readers of Claude’s revised diagnostic. Treat the quoted reset hint in `rate-limit.txt` as display text. A single recognized full window can supply a measured reset.
 
 - Host runs now reuse the recorded model. For a new Codex run or the first resume of an older one, supply `-m MODEL`. Older Claude and Agy runs adopt the last observed model. Use `-m change:MODEL` to replace a selection or repair a damaged record. Drivers refuse a failed step-policy write before spawning. Report readers should allow the trailing model fields and shorter Claude session details. Update custom backends to implement `Backend::model_source`.
 
@@ -1712,7 +1714,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `superloop-claude-hook` and `permission-triage-hook` for handling harness events and command permissions.
 - GPL-3.0-or-later code and CC0-1.0 documents, with no backwards compatibility before 1.0.
 
-[Unreleased]: https://github.com/coraxloop/superloop-tools/compare/v0.32.0...HEAD
+[Unreleased]: https://github.com/coraxloop/superloop-tools/compare/v0.33.0...HEAD
+[0.33.0]: https://github.com/coraxloop/superloop-tools/compare/v0.32.0...v0.33.0
 [0.32.0]: https://github.com/coraxloop/superloop-tools/compare/v0.31.0...v0.32.0
 [0.31.0]: https://github.com/coraxloop/superloop-tools/compare/v0.30.1...v0.31.0
 [0.30.1]: https://github.com/coraxloop/superloop-tools/compare/v0.30.0...v0.30.1
