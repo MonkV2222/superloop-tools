@@ -140,6 +140,90 @@ fn pending() -> Request {
     record
 }
 
+fn waiting_door_record() -> execute_command::door_record::DoorRecord {
+    use execute_command::policy::{DoorMode, ModeSetting};
+    let first = ModeSetting::first(DoorMode::Audit, DoorMode::Audit, "owner", "fixture", "1")
+        .expect("mode setting");
+    let mut value = json!({
+        "schema":6,"id":"R:1a","loop":"alpha","run":"R",
+        "worker_uid":3000,"class":"git","shape_key":"git:upload",
+        "operation":"git-upload","mirror_ref":"refs/heads/lane/alpha",
+        "mode":"audit","floor":"audit","class_setting":first.value(),
+        "loop_setting":first.value(),"would_do":{"decision":"allow","reason":"fixture"},
+        "effect":{"state":"pending","reason":null,"exit_status":null,"ref_check":null,
+            "stdin_bytes":0,"bound":16777216,"output_bytes":0,"stdout_bytes":0,
+            "stderr_bytes":0,"queue_wall_seconds":null,"mediation_wall_seconds":0.0,
+            "compute_wall_seconds":0.0,"ending":execute_command::door_record::unobserved_ending()},
+        "state":"waiting","mark_reason":null,"review":null,"label":null,"filed_at":"1",
+        "would_do_source":"fast-lane","decision_tier":"fast-lane"
+    });
+    for key in ["matched_rule","agent_verdict","agent_scope","agent_reason","agent_model",
+        "agent_configured_model","agent_wall_ms","agent_status","rubric_digest",
+        "agent_observations"] {
+        value[key] = Value::Null;
+    }
+    execute_command::door_record::DoorRecord::decode(value).expect("door record")
+}
+
+/// ´test:unit:door-owner-stages-changed-body-as-new-payload´
+#[test]
+fn door_owner_stages_changed_body_as_new_payload() {
+    let directory = FixtureRoot::new();
+    let root = File::open(directory.path()).expect("registered fixture descriptor");
+    let registry = kinds();
+    let names: Vec<_> = registry.iter().map(|kind| kind.name).collect();
+    request_core::serial::initialize_empty(&root, &names, &FixtureDomains)
+        .expect("checked empty store");
+    let store = request_core::serial::open(&root).expect("checked store");
+    let domains = KindSchemas::new(&registry, &FixtureDomains);
+    let id = "a".repeat(64);
+    let source = waiting_door_record();
+    let body = json!({"source_id":source.id(),"record":source.value()});
+    let mut request = Request::filed(id.clone(), "door-before-effect".to_owned(), body.clone(),
+        "worker".to_owned(), "R".to_owned(), 1);
+    request.triage_decision(request_core::Decision {
+        answer: json!({"outcome":"allow"}), reason: "fixture".to_owned(),
+    }, &registry).expect("service pending");
+    let mut write = store.begin_mutation(&domains).expect("filing mutation");
+    stage_current_change(&mut write, None, &request, &"1".repeat(32), None)
+        .expect("initial request");
+    write.commit().expect("filed request");
+
+    let claim = ValidatedServiceCommand::parse(
+        ServiceAction::DoorClaim,
+        &json!({"schema":1,"id":id,"claim":"executor"}),
+    ).expect("closed claim");
+    let mut write = store.begin_mutation(&domains).expect("claim mutation");
+    let prior = write.request(&id).expect("checked row").expect("request");
+    let operation = "2".repeat(32);
+    let mut stage = OwnerStage::new(&mut write, &operation);
+    stage.stage_service(&DoorService, &claim, Some(&prior)).expect("claim stage");
+    drop(stage);
+    write.commit().expect("claim commit");
+
+    let mut effect = source.value()["effect"].clone();
+    effect["state"] = json!("completed");
+    effect["ref_check"] = json!("not-applicable");
+    let command = ValidatedServiceCommand::parse(
+        ServiceAction::DoorEffect,
+        &json!({"schema":1,"id":id,"claim":"executor","result":effect}),
+    ).expect("closed effect");
+    let mut write = store.begin_mutation(&domains).expect("effect mutation");
+    let prior = write.request(&id).expect("checked row").expect("request");
+    let operation = "3".repeat(32);
+    let mut stage = OwnerStage::new(&mut write, &operation);
+    stage.stage_service(&DoorService, &command, Some(&prior)).expect("effect stage");
+    drop(stage);
+    write.commit().expect("effect commit");
+    let current = store.request(&id, &registry, &FixtureDomains).expect("checked row").expect("request");
+    assert_eq!(current.current["body"], "body/2");
+    assert_eq!(current.current["history_tip"], 2);
+    let original = Key::new(Table::Payloads,
+        vec![Field::String(id.clone()), Field::String("body/0".to_owned())]).expect("original key");
+    assert_eq!(store.row(&original, &domains), Ok(Some(body)));
+    assert_eq!(current.body["record"]["effect"]["state"], "completed");
+}
+
 fn claim(id: &str, token: &str) -> ValidatedServiceCommand {
     ValidatedServiceCommand::parse(
         ServiceAction::GatewayClaim,

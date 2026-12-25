@@ -103,6 +103,28 @@ impl<'stage, 'store> OwnerStage<'stage, 'store> {
             .push(json!({"request_id":next.id,"ordinal":ordinal}));
     }
 
+    /// Stage a checked door body together with its common current and history row.
+    ///
+    /// # Errors
+    /// Refuses a changed immutable ground field, invalid record or engine write.
+    pub(crate) fn stage_door_record(
+        &mut self,
+        before: &CheckedRequest,
+        next: &Request,
+        record: &execute_command::door_record::DoorRecord,
+    ) -> Result<u64, Error> {
+        let ordinal = super::stage_door_record_change(
+            self.write,
+            before,
+            next,
+            self.operation_id,
+            record,
+        )
+        .inspect_err(|_| self.failed = true)?;
+        self.record(next, ordinal);
+        Ok(ordinal)
+    }
+
     /// Stage only the service command's named row and the transition calculated
     /// from its checked prior value. An unchanged retry stages no history row.
     ///
@@ -161,7 +183,6 @@ impl<'stage, 'store> OwnerStage<'stage, 'store> {
         command: &ValidatedServiceCommand,
         before: Option<&CheckedRequest>,
     ) -> Result<StagedServiceAnswer, Error> {
-        service_staging_available(command.action())?;
         let prior = before.ok_or_else(|| Error::new("requests-unknown-id", command.id()))?;
         let mut expected = checked_request(prior)?;
         if expected.id != command.id() {
@@ -181,6 +202,15 @@ impl<'stage, 'store> OwnerStage<'stage, 'store> {
                 "requests-kind",
                 "service claim does not match row kind",
             ));
+        }
+        if matches!(
+            command.action(),
+            ServiceAction::DoorClaim
+                | ServiceAction::DoorEffect
+                | ServiceAction::DoorWithdraw
+                | ServiceAction::DoorReply
+        ) {
+            return stager.stage_service(self, command, before);
         }
         let result = match command.action() {
             ServiceAction::GatewayClaim | ServiceAction::DoorClaim => ServiceResult::Claimed(

@@ -2,11 +2,123 @@
 
 #![allow(dead_code)] // Door staging remains unavailable until its owner mutation is wired.
 
-use execute_command::record::FinalWriteObservation;
+use execute_command::door_record::{DoorRecord, same_execution_effect};
+use execute_command::record::{
+    DoorReplyAssociation, DoorReplyEvidence, EffectPublication, FinalWriteObservation,
+    validate_door_reply_evidence,
+};
 use serde::{Deserialize, Deserializer, de::Error as _};
 use serde_json::Value;
 
-use super::{Error, ServiceAction, failure};
+use super::{CheckedRequest, Error, OwnerStage, ServiceAction, StagedServiceAnswer,
+    ValidatedServiceCommand, checked_request, failure};
+
+fn record_error(error: execute_command::door_record::RecordError) -> Error {
+    Error::new(error.kind.name(), error.detail)
+}
+
+fn checked_record(before: &CheckedRequest) -> Result<DoorRecord, Error> {
+    let record = DoorRecord::decode(before.body["record"].clone()).map_err(record_error)?;
+    if before.body["source_id"] != record.id() {
+        return Err(failure("door source identity differs from record"));
+    }
+    Ok(record)
+}
+
+/// Stage one closed door command internally; the addressed service entry stays closed.
+///
+/// # Errors
+/// Refuses a wrong association, checked record, result or prior state.
+pub(super) fn stage(
+    owner: &mut OwnerStage<'_, '_>,
+    command: &ValidatedServiceCommand,
+    before: &CheckedRequest,
+) -> Result<StagedServiceAnswer, Error> {
+    let document = command.door().ok_or_else(|| failure("door document absent"))?;
+    let mut next = checked_request(before)?;
+    let prior = next.clone();
+    let mut record = checked_record(before)?;
+    let result = match document {
+        Document::Claim(document) => {
+            let acquired = next.claim_service(&document.claim)?;
+            StagedServiceAnswer::claimed(acquired)
+        }
+        Document::Effect(document) => {
+            if next.kind == "door-before-effect" {
+                let claim = document.claim.as_deref().ok_or_else(|| failure("effect claim absent"))?;
+                next.complete_service(claim, document.result.clone())?;
+            } else if document.claim.is_some() {
+                return Err(failure("non-service effect has a claim"));
+            }
+            if record.value()["effect"]["state"] == "pending" {
+                record.record_effect(document.result.clone()).map_err(record_error)?;
+            } else if !same_execution_effect(&record.value()["effect"], &document.result) {
+                return Err(failure("effect differs from recorded execution"));
+            }
+            StagedServiceAnswer::completed()
+        }
+        Document::Withdraw(document) => {
+            if next.service_claim.is_some() {
+                return Err(failure("claimed execution cannot be withdrawn"));
+            }
+            next.mark_waiter_gone();
+            if next.state == request_core::State::ServicePending {
+                next.claim_service(&format!("departed:{}", next.id))?;
+            }
+            if record.value()["effect"]["state"] == "pending" {
+                record.record_effect(document.effect.clone()).map_err(record_error)?;
+            } else if !same_execution_effect(&record.value()["effect"], &document.effect) {
+                return Err(failure("withdrawal effect differs"));
+            }
+            StagedServiceAnswer::waiter_gone()
+        }
+        Document::Reply(document) => {
+            let association = DoorReplyAssociation::from_checked_row(
+                &next.kind,
+                next.service_claim.as_deref(),
+                next.service_result.as_ref(),
+                next.waiter_gone,
+                request_core::is_waiter_gone_completion,
+            )
+            .map_err(|error| failure(format!("door reply association: {error:?}")))?;
+            validate_door_reply_evidence(DoorReplyEvidence {
+                named_request_id: command.id(),
+                checked_request_id: &next.id,
+                effect: if record.value()["effect"]["state"] == "pending" {
+                    EffectPublication::Pending
+                } else {
+                    EffectPublication::Recorded
+                },
+                association,
+                final_write: document.final_write,
+            })
+            .map_err(|error| failure(format!("door reply evidence: {error:?}")))?;
+            if let DoorReplyAssociation::ClaimedResult { result } = association
+                && !same_execution_effect(result, &record.value()["effect"])
+            {
+                return Err(failure("claimed result differs from recorded effect"));
+            }
+            let mut ending = serde_json::json!({"final_write":document.final_write.as_str()});
+            if let Some(route) = &document.workspace_route {
+                ending["workspace_route"] = route.clone();
+            }
+            record.update_ending(&ending).map_err(record_error)?;
+            StagedServiceAnswer::completed()
+        }
+    };
+    if next.body["record"] != *record.value() {
+        next.body["record"] = record.value().clone();
+    }
+    if next == prior {
+        return Ok(result);
+    }
+    if next.body != prior.body {
+        owner.stage_door_record(before, &next, &record)?;
+    } else {
+        owner.stage_current(Some(before), &next, None)?;
+    }
+    Ok(result)
+}
 
 fn required_nullable<'de, D, T>(decoder: D) -> Result<Option<T>, D::Error>
 where

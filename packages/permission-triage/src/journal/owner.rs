@@ -11,6 +11,7 @@ use request_core::serial::{
     PermissionFollowup, PermissionFollowupKind, ReadOpened, Table,
 };
 use request_core::{Collection, Error, Request, transaction::Transaction};
+use execute_command::door_record::DoorRecord;
 use serde::{
     Deserialize, Deserializer, Serialize,
     de::{Error as _, MapAccess, SeqAccess, Visitor},
@@ -426,12 +427,39 @@ fn stage_current_change(
     operation_id: &str,
     journal_event: Option<&Value>,
 ) -> Result<u64, Error> {
+    stage_current_change_inner(write, before, next, operation_id, journal_event, None)
+}
+
+fn stage_door_record_change(
+    write: &mut Mutation<'_>,
+    before: &CheckedRequest,
+    next: &Request,
+    operation_id: &str,
+    record: &DoorRecord,
+) -> Result<u64, Error> {
+    if next.body["record"] != *record.value()
+        || next.body["source_id"] != before.body["source_id"]
+        || !matches!(next.kind.as_str(), "door-before-effect" | "door-after-effect")
+    {
+        return Err(failure("checked door record differs from changed body"));
+    }
+    stage_current_change_inner(write, Some(before), next, operation_id, None, Some(record))
+}
+
+fn stage_current_change_inner(
+    write: &mut Mutation<'_>,
+    before: Option<&CheckedRequest>,
+    next: &Request,
+    operation_id: &str,
+    journal_event: Option<&Value>,
+    door_record: Option<&DoorRecord>,
+) -> Result<u64, Error> {
     next.validate(&kinds())?;
     let old = before.map(checked_request).transpose()?;
     if let Some(old) = &old
         && (old.id != next.id
             || old.kind != next.kind
-            || old.body != next.body
+            || (old.body != next.body && door_record.is_none())
             || old.worker != next.worker
             || old.run != next.run
             || old.filed_ns != next.filed_ns)
@@ -456,13 +484,22 @@ fn stage_current_change(
     fields.remove("review_history");
     fields.insert("history_tip".to_owned(), Value::from(ordinal));
     fields.insert("logical_bytes".to_owned(), Value::from(0));
-    fields.insert(
-        "body".to_owned(),
+    let body_role = if let Some(old) = &old
+        && old.body != next.body
+    {
+        if door_record.is_none() {
+            return Err(failure("door record required for changed body"));
+        }
+        let role = format!("body/{ordinal}");
+        write.add_payload(&next.id, &role, &next.body)?;
+        Value::String(role)
+    } else {
         before.map_or_else(
             || Value::from("body/0"),
             |row| row.current.get("body").cloned().unwrap_or(Value::Null),
-        ),
-    );
+        )
+    };
+    fields.insert("body".to_owned(), body_role);
     let result_role = if next.service_result.as_ref()
         == old
             .as_ref()
@@ -1454,6 +1491,7 @@ impl super::ReviewJournal {
     ) -> Result<Value, Error> {
         let envelope = ValidatedServiceEnvelope::parse(input)?;
         let command = &envelope.command;
+        service_staging_available(command.action())?;
         let operation_input = json!({"command":command.action().name(),"document":envelope.input});
         let answer = run_addressed_mutation(
             &self.journal,
