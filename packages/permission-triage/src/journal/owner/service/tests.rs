@@ -282,6 +282,58 @@ fn door_owner_stages_changed_body_as_new_payload() {
     assert_eq!(current.body["record"]["effect"]["state"], "completed");
 }
 
+/// ´test:unit:door-owner-projects-decision-with-learned-source´
+#[test]
+fn door_owner_projects_decision_with_learned_source() {
+    let directory = FixtureRoot::new();
+    let root = File::open(directory.path()).expect("registered fixture descriptor");
+    let registry = kinds();
+    let names: Vec<_> = registry.iter().map(|kind| kind.name).collect();
+    request_core::serial::initialize_empty(&root, &names, &FixtureDomains)
+        .expect("checked empty store");
+    let store = request_core::serial::open(&root).expect("checked store");
+    let domains = KindSchemas::new(&registry, &FixtureDomains);
+    let id = "a".repeat(64);
+    let source = waiting_door_record();
+    let body = json!({"source_id":source.id(),"record":source.value()});
+    let request = Request::filed(id.clone(), "door-before-effect".to_owned(), body,
+        "worker".to_owned(), "R".to_owned(), 1);
+    let mut write = store.begin_mutation_until(&domains,
+        Instant::now() + Duration::from_secs(30), Duration::from_millis(10))
+        .expect("filing mutation");
+    stage_current_change(&mut write, None, &request, &"1".repeat(32), None)
+        .expect("initial request");
+    write.commit().expect("filed request");
+
+    let mut write = store.begin_mutation_until(&domains,
+        Instant::now() + Duration::from_secs(30), Duration::from_millis(10))
+        .expect("decision mutation");
+    let before = write.request(&id).expect("checked row").expect("request");
+    let mut next = checked_request(&before).expect("domain request");
+    next.triage_decision(request_core::Decision {
+        answer: json!({"outcome":"allow"}), reason: "accepted".to_owned(),
+    }, &registry).expect("decision");
+    let mut stage = OwnerStage::new(&mut write, &"2".repeat(32));
+    stage.stage_door_decided(&before, &next).expect("projected decision");
+    drop(stage);
+    write.commit().expect("decision commit");
+
+    let write = store.begin_mutation_until(&domains,
+        Instant::now() + Duration::from_secs(30), Duration::from_millis(10))
+        .expect("read mutation");
+    let current = write.request(&id).expect("checked row").expect("request");
+    assert_eq!(current.current["body"], "body/1");
+    assert_eq!(current.body["record"]["label"]["treatment"], "allow");
+    let key = Key::new(Table::LearnedEvidence, vec![
+        Field::String("git".to_owned()), Field::String("git-upload".to_owned()),
+        Field::String("git:upload".to_owned()), Field::String("allow".to_owned()),
+        Field::String(id),
+    ]).expect("source key");
+    assert_eq!(write.checked_row(&key), Ok(Some(json!({"source":{
+        "request_id":"a".repeat(64),"ordinal":1
+    }}))));
+}
+
 fn claim(id: &str, token: &str) -> ValidatedServiceCommand {
     ValidatedServiceCommand::parse(
         ServiceAction::GatewayClaim,

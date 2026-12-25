@@ -97,6 +97,21 @@ impl<'stage, 'store> OwnerStage<'stage, 'store> {
         Ok(ordinal)
     }
 
+    /// Project one checked door decision and its new label source internally.
+    ///
+    /// # Errors
+    /// Refuses a wrong record, decision or prior source and poisons this batch.
+    pub(crate) fn stage_door_decided(
+        &mut self,
+        before: &CheckedRequest,
+        next: &Request,
+    ) -> Result<u64, Error> {
+        let ordinal = super::stage_door_decided(self.write, before, next, self.operation_id)
+            .inspect_err(|_| self.failed = true)?;
+        self.record(next, ordinal);
+        Ok(ordinal)
+    }
+
     fn record(&mut self, next: &Request, ordinal: u64) {
         self.named.push(next.id.clone());
         self.outcomes

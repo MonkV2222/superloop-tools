@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
-use execute_command::door_record::DoorRecord;
+use execute_command::door_record::{DoorDecision, DoorProjection, DoorRecord};
 use request_core::serial::{ApprovalStep, ApprovalVisit, CheckedRequest, Mutation};
 use request_core::serial::{
     DomainValue, Field, Key, KeyPrefix, KindSchemas, NestedSchemas, PermissionEscalation,
@@ -1008,6 +1008,46 @@ fn approval_member(
     write.change_approval(&key, None, Some(&value))
 }
 
+fn stage_new_door_label_source(
+    write: &mut Mutation<'_>,
+    id: &str,
+    before: &DoorRecord,
+    after: &DoorRecord,
+    ordinal: u64,
+) -> Result<(), Error> {
+    let fields = |record: &DoorRecord, treatment: &str| {
+        [
+            record.value()["class"].as_str().unwrap_or_default(),
+            record.value()["operation"].as_str().unwrap_or_default(),
+            record.value()["shape_key"].as_str().unwrap_or_default(),
+            treatment,
+        ]
+    };
+    let prior_treatment = before.value()["label"]["treatment"].as_str();
+    let next_treatment = after.value()["label"]["treatment"]
+        .as_str()
+        .ok_or_else(|| failure("new door label absent"))?;
+    if let Some(prior_treatment) = prior_treatment {
+        let prior = fields(before, prior_treatment);
+        let key = Key::new(Table::LearnedEvidence,
+            prior.iter().map(|field| Field::String((*field).to_owned()))
+                .chain(std::iter::once(Field::String(id.to_owned()))).collect())?;
+        let source = write.checked_row(&key)?
+            .ok_or_else(|| Error::new("request-store-integrity", "prior door label source absent"))?;
+        let prior_ordinal = source["source"]["ordinal"].as_u64()
+            .ok_or_else(|| Error::new("request-store-integrity", "prior door label ordinal absent"))?;
+        if prior == fields(after, next_treatment) {
+            write.replace_learned_evidence(prior[0], prior[1], prior[2], prior[3], id,
+                (prior_ordinal, ordinal))?;
+            return Ok(());
+        }
+        write.remove_learned_evidence(prior[0], prior[1], prior[2], prior[3], id,
+            prior_ordinal)?;
+    }
+    let next = fields(after, next_treatment);
+    write.add_learned_evidence(next[0], next[1], next[2], next[3], id, ordinal)
+}
+
 fn stage_decided(
     write: &mut Mutation<'_>,
     before: &CheckedRequest,
@@ -1034,6 +1074,50 @@ fn stage_decided(
         .is_some_and(|row| row["outcome"] == "adjudicated-approved")
     {
         approval_member(write, next, ordinal)?;
+    }
+    Ok(ordinal)
+}
+
+fn stage_door_decided(
+    write: &mut Mutation<'_>,
+    before: &CheckedRequest,
+    next: &Request,
+    operation_id: &str,
+) -> Result<u64, Error> {
+    let old = checked_request(before)?;
+    if !matches!(next.kind.as_str(), "door-before-effect" | "door-after-effect") {
+        return Err(failure("door decision row kind"));
+    }
+    let old_record = DoorRecord::decode(before.body["record"].clone())
+        .map_err(|error| Error::new(error.kind.name(), error.detail))?;
+    let at = request_core::utc_time(request_core::now_ns()?);
+    let projected = old_record.project(&old_record, DoorProjection {
+        common_id: &next.id,
+        marked: next.state == request_core::State::Marked,
+        review_id: next.review.as_ref().map(|review| review.review_id.as_str()),
+        review_at: next.review.as_ref().map(|review| review.at.as_str()),
+        decision: next.decision.as_ref().map(|decision| DoorDecision {
+            outcome: &decision.answer["outcome"],
+            reason: &decision.reason,
+            adjudicated: next.decision_state == Some(request_core::State::Adjudicated),
+        }),
+        at: &at,
+    }).map_err(|error| Error::new(error.kind.name(), error.detail))?;
+    let mut changed = next.clone();
+    changed.body["record"] = projected.value().clone();
+    if changed.kind == "door-before-effect"
+        && changed.waiter_gone
+        && changed.state == request_core::State::ServicePending
+        && changed.service_claim.is_none()
+    {
+        let departed = format!("departed:{}", changed.id);
+        changed.claim_service(&departed)?;
+    }
+    let ordinal = stage_door_record_change(write, before, &changed, operation_id, &projected)?;
+    if next.decision.is_some()
+        && (old.decision != next.decision || old.decision_state != next.decision_state)
+    {
+        stage_new_door_label_source(write, &next.id, &old_record, &projected, ordinal)?;
     }
     Ok(ordinal)
 }
