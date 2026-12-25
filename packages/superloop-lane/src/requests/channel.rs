@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 
 use super::{DoorRecord, LaneError, Store, problem, read_leaf, replace_leaf};
 use client::Client;
-use execute_command::door_record::{DoorDecision, DoorProjection, same_execution_effect, unclaimed_withdrawal_effect};
+use execute_command::door_record::{
+    DoorDecision, DoorProjection, same_execution_effect, unclaimed_withdrawal_effect,
+};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 

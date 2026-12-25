@@ -2,7 +2,9 @@
 
 #![allow(dead_code)] // Internal staging has no dispatched door caller until contribution staging.
 
-use execute_command::door_record::{DoorRecord, same_execution_effect, unclaimed_withdrawal_effect};
+use execute_command::door_record::{
+    DoorRecord, same_execution_effect, unclaimed_withdrawal_effect,
+};
 use execute_command::record::{
     DoorReplyAssociation, DoorReplyEvidence, EffectPublication, FinalWriteObservation,
     validate_door_reply_evidence,
@@ -68,7 +70,11 @@ pub(super) fn stage(
         }
         Document::Withdraw(document) => {
             let departed = format!("departed:{}", next.id);
-            if next.service_claim.as_deref().is_some_and(|claim| claim != departed) {
+            if next
+                .service_claim
+                .as_deref()
+                .is_some_and(|claim| claim != departed)
+            {
                 return Err(failure("claimed execution cannot be withdrawn"));
             }
             if !unclaimed_withdrawal_effect(&document.effect) {
