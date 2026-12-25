@@ -69,7 +69,7 @@ The separate charter observation records the bytes observed immediately before l
 
 Several lane homes signed into one account share one window, so a dispatch can be refused before any work happens. A refused dispatch exits nonzero within seconds and its transcript's first line is a `rate_limit_event`; without reading it the step is indistinguishable from one that ran and failed, and the reset time the event carries is lost.
 
-The driver reads that event from the step's own event region alone. A top-level `rate_limit_event` line whose nested `rate_limit_info.status` is `rejected` makes the verdict `RATE-LIMITED` at exit 1, states the window and its reset on standard error, and leaves `rate-limit.txt` in the run directory with the status, window, utilization, and reset time as both epoch and ISO-8601 UTC. These are the two shapes the reader decodes:
+The driver reads that event from the step's own event region alone. A top-level `rate_limit_event` line whose nested `rate_limit_info.status` is `rejected` makes the verdict `RATE-LIMITED` at exit 1, warns that work may have taken effect and gives resume advice and the window’s reset on standard error, and leaves `rate-limit.txt` in the run directory with the status, window, utilization, and reset time as both epoch and ISO-8601 UTC. These are the two shapes the reader decodes:
 
 ```json
 {"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1789820400,"rateLimitType":"five_hour","overageStatus":"rejected","overageDisabledReason":"org_level_disabled","isUsingOverage":false,"unifiedWindows":{"five_hour":{"utilization":1,"resetsAt":1789820400},"seven_day":{"utilization":0.28,"resetsAt":1790301600}}},"uuid":"...","session_id":"..."}

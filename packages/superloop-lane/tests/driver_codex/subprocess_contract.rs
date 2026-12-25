@@ -3413,6 +3413,42 @@ fn undeclared_child_status_is_mapped_to_shared_failure() {
     assert_eq!(normalize(&harness, &run_dir, &result.stdout), expected);
 }
 
+/// A usage stop may follow work even when the client exits successfully.
+/// ´test:integration:codex-usage-stop-preserves-client-text´
+#[test]
+fn codex_usage_stop_preserves_client_text() {
+    let pair = r#"{"type":"error","message":"You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 26th, 2026 9:58 PM."}
+{"type":"turn.failed","error":{"message":"You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 26th, 2026 9:58 PM."}}"#;
+    for exit in ["0", "1"] {
+        for count in [1, 2] {
+            let harness = Harness::new("usage-stop");
+            let run = harness.run_dir("lane");
+            let mut command = harness.command();
+            command
+                .env("ORACLE_MODE", "usage-stop")
+                .env("ORACLE_EXIT", exit)
+                .env("ORACLE_STREAM", [pair; 2][..count].join("\n"));
+            let result = output(
+                &mut command,
+                &[OsStr::new("-t"), OsStr::new("60"), OsStr::new("prompt")],
+            );
+            assert_eq!(result.status.code(), Some(1));
+            let report = String::from_utf8_lossy(&result.stdout);
+            assert_eq!(report.lines().count(), 1);
+            assert!(report.contains("verdict=RATE-LIMITED"), "{report}");
+            assert!(report.contains("cause=rate-limit"));
+            let evidence = fs::read_to_string(run.join("rate-limit.txt")).expect("limit");
+            assert!(evidence.ends_with(" reset_hint=\"Dec 26th, 2026 9:58 PM\"\n"));
+            assert!(!evidence.contains("resets_at"));
+            assert!(
+                String::from_utf8_lossy(&result.stderr).contains(
+                    "Try again at Dec 26th, 2026 9:58 PM (client text, zone unspecified)."
+                )
+            );
+        }
+    }
+}
+
 /// A zero-exit failed turn retains its terminal failure verdict.
 /// ´claim:codexlane:zero-exit-failed-turn-retains-failure-verdict´
 /// ´test:integration:zero-exit-failed-turn-retains-failure-verdict´

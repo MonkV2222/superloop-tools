@@ -1394,7 +1394,7 @@ fn a_rejected_dispatch_reports_rate_limited_with_its_reset_time() {
     assert_eq!(
         result.stderr,
         format!(
-            "claude-lane: rate_limited: the pool rejected the dispatch; five_hour resets at 2026-09-19T12:20:00Z ({STUB_RESET_EPOCH})\n"
+            "claude-lane: rate_limited: usage limit reached. The step may have done work. Resume the thread when allowance is available. five_hour resets at 2026-09-19T12:20:00Z ({STUB_RESET_EPOCH})\n"
         )
         .as_bytes()
     );

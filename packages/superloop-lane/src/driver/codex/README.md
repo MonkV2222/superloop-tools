@@ -81,7 +81,7 @@ The record's `at` is the driver's UTC observation time: the scan that saw the co
 
 ## Rate limits · `sec:codexlane:rate-limits`
 
-The shared driver publishes `RATE-LIMITED` at exit 1 when a step's own event region carries the provider refusing its dispatch, and records the last such event as `lane-pool.json` in the lane home the step dispatched from — the required `CODEX_HOME` for host dispatches, or the boxed driver's `HOME/.codex` for boxed dispatches. The boxed location retains the existing driver pool metadata route; it does not select the vendor child's home, which comes from `runtime.env`. Before spawning a child it refuses to dispatch with exit 2 and a `dispatch_rate_limited` diagnostic when that record was observed before its own window reset, the window has still not reset, and either the recorded status is `rejected` or the recorded utilization is at or above `--pool-threshold` (default 0.95); `--ignore-pool` dispatches regardless, and a missing, unreadable, or already-reset record is ignored.
+Codex reports `RATE-LIMITED` at exit 1 when the final complete event of this step is a `turn.failed` whose own `error.message` begins “You’ve hit your usage limit.” Either apostrophe works. A preceding error alone supplies no verdict. The client’s reset text is a display hint with unspecified zone. Codex writes no lane pool reading. Claude supplies the shared writer with structured state for `lane-pool.json`.
 
 These are the event shapes the shared reader decodes, as the Claude backend records them:
 
@@ -89,8 +89,6 @@ These are the event shapes the shared reader decodes, as the Claude backend reco
 {"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1789820400,"rateLimitType":"five_hour","overageStatus":"rejected","overageDisabledReason":"org_level_disabled","isUsingOverage":false,"unifiedWindows":{"five_hour":{"utilization":1,"resetsAt":1789820400},"seven_day":{"utilization":0.28,"resetsAt":1790301600}}},"uuid":"...","session_id":"..."}
 {"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","surpassedThreshold":0.9,"resetsAt":1789820400,"rateLimitType":"five_hour","unifiedWindows":{"five_hour":{"utilization":0.97,"resetsAt":1789820400}}},"uuid":"...","session_id":"..."}
 ```
-
-No recorded Codex transcript in this package's fixtures carries an event for the vendor's usage limit, so the Codex shape is not yet known to carry a rejection at all. This backend therefore reports no rejection and no pool state for every transcript: a refused Codex dispatch stays a `FAILED` step, and it will keep doing so until a captured transcript states the shape. Classifying on a guessed shape would be worse than the true poorer report, because a wrong guess misclassifies ordinary failures.
 
 ## PURE mode · `sec:codexlane:pure-mode`
 

@@ -122,6 +122,10 @@ case "$ORACLE_MODE" in
         printf '%s\n' '{"type":"thread.started","thread_id":"session-1"}'
         exit "$ORACLE_EXIT"
         ;;
+    usage-stop)
+        printf '%s\n' '{"type":"thread.started","thread_id":"session-1"}' "$ORACLE_STREAM"
+        exit "$ORACLE_EXIT"
+        ;;
     zero-terminal-error|zero-terminal-error-delay)
         printf '%s\n' '{"type":"thread.started","thread_id":"session-1"}'
         if [ "$ORACLE_MODE" = zero-terminal-error-delay ]; then sleep 2; fi

@@ -311,13 +311,27 @@ impl Backend for CodexBackend {
         }
     }
 
-    fn rate_limit_rejection(&self, _events: &[u8]) -> Option<RateLimitRejection> {
-        // No recorded Codex transcript carries an event for the vendor's
-        // usage limit, so this shape is not known to state a refusal.
-        // Answering None keeps a refused Codex dispatch a FAILED step, which
-        // is a worse report than the Claude driver's but a true one; the
-        // alternative is to invent a shape and classify on a guess.
-        None
+    fn rate_limit_rejection(&self, events: &[u8]) -> Option<RateLimitRejection> {
+        // Only the final complete event speaks for this turn.
+        let event: serde_json::Value = serde_json::from_slice(last_complete_line(events)?).ok()?;
+        if event["type"] != "turn.failed" {
+            return None;
+        }
+        let message = event["error"]["message"].as_str()?;
+        if !message.starts_with("You’ve hit your usage limit.")
+            && !message.starts_with("You've hit your usage limit.")
+        {
+            return None;
+        }
+        let state = RateLimitState::new("rejected".to_owned(), None, None, None);
+        let rejection = RateLimitRejection::from_state(state)?;
+        let Some((prefix, hint)) = message.rsplit_once("ry again at ") else {
+            return Some(rejection);
+        };
+        if !prefix.ends_with(['t', 'T']) {
+            return Some(rejection);
+        }
+        Some(rejection.with_reset_hint(hint.strip_suffix('.').unwrap_or(hint)))
     }
 
     fn rate_limit_state(&self, _events: &[u8]) -> Option<RateLimitState> {
@@ -634,6 +648,32 @@ mod tests {
             .expect("terminal result");
         assert!(terminal.is_error());
         assert_eq!(terminal.duration_ms(), None);
+    }
+
+    /// ´test:unit:usage-stop-requires-the-final-failed-turn´
+    #[test]
+    fn usage_stop_requires_the_final_failed_turn() {
+        let failed = |message: &str| {
+            serde_json::json!({"type":"turn.failed","error":{"message":message}}).to_string() + "\n"
+        };
+        let stop = failed("You've hit your usage limit. Try again at 9:58 PM.");
+        assert!(CodexBackend.rate_limit_rejection(stop.as_bytes()).is_some());
+        for events in [
+            failed("You've hit your usage limit for MODEL."),
+            failed("429 after retries"),
+            format!("{stop}{{\"type\":\"turn.completed\"}}\n"),
+            format!("{stop}{{\"type\":\"item.completed\"}}\n"),
+            serde_json::json!({"type":"error","message":"You’ve hit your usage limit."})
+                .to_string()
+                + "\n",
+            serde_json::json!({"type":"item.completed","item":{"text":stop}}).to_string() + "\n",
+        ] {
+            assert!(
+                CodexBackend
+                    .rate_limit_rejection(events.as_bytes())
+                    .is_none()
+            );
+        }
     }
 
     /// ´test:unit:an-unfinished-codex-region-has-no-terminal-result´

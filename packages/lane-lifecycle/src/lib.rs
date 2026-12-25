@@ -349,11 +349,7 @@ pub trait Backend {
         None
     }
 
-    /// Read a refused dispatch from one step's own event region.
-    ///
-    /// A backend whose event shape is not known to carry a refusal answers
-    /// `None` for every transcript, which leaves its refused dispatches
-    /// indistinguishable from steps that ran and failed.
+    /// Read evidence of a provider usage stop from this step alone.
     fn rate_limit_rejection(&self, events: &[u8]) -> Option<RateLimitRejection>;
 
     /// Read the last pool state one step's own event region records.
@@ -662,20 +658,35 @@ impl RateLimitState {
     }
 }
 
-/// A dispatch the pool refused, as the step's own event recorded it.
-///
-/// The type exists only for a state whose status is a refusal, so holding one
-/// is the evidence that this step never got to run.
+/// Evidence that the provider stopped a step at a usage limit after possibly doing work.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RateLimitRejection {
     state: RateLimitState,
+    reset_hint: Option<String>,
 }
 
 impl RateLimitRejection {
     /// Accept one pool state as a refusal, or reject it as something else.
     #[must_use]
     pub fn from_state(state: RateLimitState) -> Option<Self> {
-        state.rejected().then_some(Self { state })
+        state.rejected().then_some(Self {
+            state,
+            reset_hint: None,
+        })
+    }
+
+    /// Keep safe client text solely for display alongside this stop.
+    #[must_use]
+    pub fn with_reset_hint(mut self, hint: &str) -> Self {
+        if hint.len() <= 32
+            && hint.bytes().any(|byte| byte.is_ascii_digit())
+            && hint
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b" ,:".contains(&byte))
+        {
+            self.reset_hint = Some(hint.to_owned());
+        }
+        self
     }
 
     /// The pool state this refusal carries.
@@ -1239,7 +1250,7 @@ pub enum Verdict {
     StalledKilled,
     /// Historical protocol runaway kill; no new report writes this value.
     RunawayKilled,
-    /// The pool refused the dispatch, so no work was done.
+    /// The provider stopped the step at a usage limit. Work may have taken effect.
     RateLimited,
 }
 
@@ -3170,7 +3181,7 @@ fn execute_with_clock(
     if let Some(rejection) = &rejection {
         let _ignored = atomic_write(
             &run_dir.join(RATE_LIMIT_FILE),
-            &rate_limit_evidence(rejection.state()),
+            &rate_limit_evidence(rejection),
         );
     }
     if let Some(state) = step_region
@@ -3239,7 +3250,7 @@ fn execute_with_clock(
                         1,
                         Verdict::RateLimited,
                         None,
-                        Some(rate_limited_diagnostic(backend.name(), rejection.state())),
+                        Some(rate_limited_diagnostic(backend.name(), rejection)),
                     )
                 })
         }
@@ -5813,32 +5824,38 @@ fn unwritten_message_diagnostic(backend_name: &str, path: &Path, error: &io::Err
 }
 
 /// Classed evidence that the pool refused this step's dispatch.
-fn rate_limited_diagnostic(backend_name: &str, state: &RateLimitState) -> Vec<u8> {
+fn rate_limited_diagnostic(backend_name: &str, rejection: &RateLimitRejection) -> Vec<u8> {
+    let state = rejection.state();
     let mut diagnostic = String::new();
     write!(
         &mut diagnostic,
-        "{backend_name}: rate_limited: the pool rejected the dispatch"
+        "{backend_name}: rate_limited: usage limit reached. The step may have done work. Resume the thread when allowance is available."
     )
     .expect("writing to a String cannot fail");
     if let Some(resets_at) = state.resets_at() {
         write!(
             &mut diagnostic,
-            "; {} resets at {} ({resets_at})",
+            " {} resets at {} ({resets_at})",
             state.window(),
             iso8601_utc(resets_at)
         )
         .expect("writing to a String cannot fail");
+    } else if let Some(hint) = &rejection.reset_hint {
+        write!(
+            diagnostic,
+            " Try again at {hint} (client text, zone unspecified)."
+        )
+        .expect("writing to a String cannot fail");
+    } else {
+        diagnostic.push_str(" Reset unknown.");
     }
     diagnostic.push('\n');
     diagnostic.into_bytes()
 }
 
-/// The sidecar a refused dispatch leaves beside its report.
-///
-/// A verdict word states that the pool refused; the window and its reset
-/// state when the next dispatch can succeed, which the report line has no
-/// field for.
-fn rate_limit_evidence(state: &RateLimitState) -> Vec<u8> {
+/// Record the stop and any reset information supplied by the provider.
+fn rate_limit_evidence(rejection: &RateLimitRejection) -> Vec<u8> {
+    let state = rejection.state();
     let mut evidence = String::new();
     write!(&mut evidence, "status={}", state.status()).expect("writing to a String cannot fail");
     if let Some(window) = state.rate_limit_type() {
@@ -5857,7 +5874,11 @@ fn rate_limit_evidence(state: &RateLimitState) -> Vec<u8> {
         .expect("writing to a String cannot fail");
     }
     let stamp = utc_stamp().unwrap_or_else(|| String::from("unknown"));
-    writeln!(&mut evidence, " at={stamp}").expect("writing to a String cannot fail");
+    write!(&mut evidence, " at={stamp}").expect("writing to a String cannot fail");
+    if let Some(hint) = &rejection.reset_hint {
+        write!(&mut evidence, " reset_hint=\"{hint}\"").expect("writing to a String cannot fail");
+    }
+    evidence.push('\n');
     evidence.into_bytes()
 }
 
@@ -7919,6 +7940,31 @@ mod tests {
             Some(refused)
         );
         assert_eq!(RateLimitRejection::from_state(allowed), None);
+    }
+
+    /// ´claim:lanelifecycle:reset-hints-are-bounded-display-text´
+    /// ´test:unit:reset-hints-are-bounded-display-text´
+    #[test]
+    fn reset_hints_are_bounded_display_text() {
+        let state = RateLimitState::new("rejected".to_owned(), None, None, None);
+        let stop = RateLimitRejection::from_state(state).expect("rejected");
+        for hint in ["", "soon", "1\n", "1=", "1\"", &"1".repeat(33)] {
+            let rejection = stop.clone().with_reset_hint(hint);
+            assert!(
+                super::rate_limited_diagnostic("lane", &rejection).ends_with(b"Reset unknown.\n")
+            );
+            assert!(
+                !String::from_utf8_lossy(&super::rate_limit_evidence(&rejection))
+                    .contains("reset_hint")
+            );
+        }
+        for hint in ["9:58 PM", &"1".repeat(32)] {
+            let rejection = stop.clone().with_reset_hint(hint);
+            assert!(
+                String::from_utf8_lossy(&super::rate_limit_evidence(&rejection))
+                    .ends_with(&format!(" reset_hint=\"{hint}\"\n"))
+            );
+        }
     }
 
     /// An older run cannot overwrite the selected member's newer reading.
