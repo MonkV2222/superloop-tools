@@ -432,6 +432,21 @@ pub struct DoorProjection<'a> {
     pub at: &'a str,
 }
 
+/// Whether this terminal effect names a withdrawal made without a service claim.
+#[must_use]
+pub fn unclaimed_withdrawal_effect(effect: &Value) -> bool {
+    matches!(
+        effect["reason"].as_str(),
+        Some(
+            "door-disconnect-refusal"
+                | "door-request-deadline"
+                | "door-abandoned"
+                | "door-handler-ended"
+                | "door-handler-panicked"
+        )
+    )
+}
+
 /// Compare execution effects without the observations overlaid by a reply.
 #[must_use]
 pub fn same_execution_effect(left: &Value, right: &Value) -> bool {

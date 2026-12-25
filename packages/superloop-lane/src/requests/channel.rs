@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::{DoorRecord, LaneError, Store, problem, read_leaf, replace_leaf};
 use client::Client;
-use execute_command::door_record::{DoorDecision, DoorProjection, same_execution_effect};
+use execute_command::door_record::{DoorDecision, DoorProjection, same_execution_effect, unclaimed_withdrawal_effect};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -152,17 +152,7 @@ fn imported(record: &DoorRecord, loop_name: &str) -> Result<Request, LaneError> 
             .and_then(|time| time.parse().ok())
             .ok_or_else(|| core("door filing time invalid"))?,
     );
-    row.waiter_gone = !after
-        && matches!(
-            value["effect"]["reason"].as_str(),
-            Some(
-                "door-disconnect-refusal"
-                    | "door-request-deadline"
-                    | "door-abandoned"
-                    | "door-handler-ended"
-                    | "door-handler-panicked"
-            )
-        );
+    row.waiter_gone = !after && unclaimed_withdrawal_effect(&value["effect"]);
     if value["state"] == "marked" {
         row.state = State::Marked;
     }
@@ -1453,16 +1443,7 @@ impl Store {
         }
         record.record_effect(effect.clone())?;
         let (action, document) = if row.service_claim.is_none() {
-            if !matches!(
-                effect["reason"].as_str(),
-                Some(
-                    "door-disconnect-refusal"
-                        | "door-request-deadline"
-                        | "door-abandoned"
-                        | "door-handler-ended"
-                        | "door-handler-panicked"
-                )
-            ) {
+            if !unclaimed_withdrawal_effect(&effect) {
                 return Err(core("unjudged effect is not a waiter refusal"));
             }
             ("withdraw", json!({"schema":1,"id":id}))

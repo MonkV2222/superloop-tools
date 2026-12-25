@@ -1030,20 +1030,32 @@ fn stage_new_door_label_source(
         .ok_or_else(|| failure("new door label absent"))?;
     if let Some(prior_treatment) = prior_treatment {
         let prior = door_label_source_fields(before, prior_treatment);
-        let key = Key::new(Table::LearnedEvidence,
-            prior.iter().map(|field| Field::String((*field).to_owned()))
-                .chain(std::iter::once(Field::String(id.to_owned()))).collect())?;
-        let source = write.checked_row(&key)?
-            .ok_or_else(|| Error::new("request-store-integrity", "prior door label source absent"))?;
-        let prior_ordinal = source["source"]["ordinal"].as_u64()
-            .ok_or_else(|| Error::new("request-store-integrity", "prior door label ordinal absent"))?;
+        let key = Key::new(
+            Table::LearnedEvidence,
+            prior
+                .iter()
+                .map(|field| Field::String((*field).to_owned()))
+                .chain(std::iter::once(Field::String(id.to_owned())))
+                .collect(),
+        )?;
+        let source = write.checked_row(&key)?.ok_or_else(|| {
+            Error::new("request-store-integrity", "prior door label source absent")
+        })?;
+        let prior_ordinal = source["source"]["ordinal"].as_u64().ok_or_else(|| {
+            Error::new("request-store-integrity", "prior door label ordinal absent")
+        })?;
         if prior == door_label_source_fields(after, next_treatment) {
-            write.replace_learned_evidence(prior[0], prior[1], prior[2], prior[3], id,
-                (prior_ordinal, ordinal))?;
+            write.replace_learned_evidence(
+                prior[0],
+                prior[1],
+                prior[2],
+                prior[3],
+                id,
+                (prior_ordinal, ordinal),
+            )?;
             return Ok(());
         }
-        write.remove_learned_evidence(prior[0], prior[1], prior[2], prior[3], id,
-            prior_ordinal)?;
+        write.remove_learned_evidence(prior[0], prior[1], prior[2], prior[3], id, prior_ordinal)?;
     }
     let next = door_label_source_fields(after, next_treatment);
     write.add_learned_evidence(next[0], next[1], next[2], next[3], id, ordinal)
@@ -1086,24 +1098,32 @@ fn stage_door_decided(
     operation_id: &str,
 ) -> Result<u64, Error> {
     let old = checked_request(before)?;
-    if !matches!(next.kind.as_str(), "door-before-effect" | "door-after-effect") {
+    if !matches!(
+        next.kind.as_str(),
+        "door-before-effect" | "door-after-effect"
+    ) {
         return Err(failure("door decision row kind"));
     }
     let old_record = DoorRecord::decode(before.body["record"].clone())
         .map_err(|error| Error::new(error.kind.name(), error.detail))?;
     let at = request_core::utc_time(request_core::now_ns()?);
-    let projected = old_record.project(&old_record, DoorProjection {
-        common_id: &next.id,
-        marked: next.state == request_core::State::Marked,
-        review_id: next.review.as_ref().map(|review| review.review_id.as_str()),
-        review_at: next.review.as_ref().map(|review| review.at.as_str()),
-        decision: next.decision.as_ref().map(|decision| DoorDecision {
-            outcome: &decision.answer["outcome"],
-            reason: &decision.reason,
-            adjudicated: next.decision_state == Some(request_core::State::Adjudicated),
-        }),
-        at: &at,
-    }).map_err(|error| Error::new(error.kind.name(), error.detail))?;
+    let projected = old_record
+        .project(
+            &old_record,
+            DoorProjection {
+                common_id: &next.id,
+                marked: next.state == request_core::State::Marked,
+                review_id: next.review.as_ref().map(|review| review.review_id.as_str()),
+                review_at: next.review.as_ref().map(|review| review.at.as_str()),
+                decision: next.decision.as_ref().map(|decision| DoorDecision {
+                    outcome: &decision.answer["outcome"],
+                    reason: &decision.reason,
+                    adjudicated: next.decision_state == Some(request_core::State::Adjudicated),
+                }),
+                at: &at,
+            },
+        )
+        .map_err(|error| Error::new(error.kind.name(), error.detail))?;
     let mut changed = next.clone();
     changed.body["record"] = projected.value().clone();
     if changed.kind == "door-before-effect"

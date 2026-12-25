@@ -2,7 +2,7 @@
 
 #![allow(dead_code)] // Door staging remains unavailable until its owner mutation is wired.
 
-use execute_command::door_record::{DoorRecord, same_execution_effect};
+use execute_command::door_record::{DoorRecord, same_execution_effect, unclaimed_withdrawal_effect};
 use execute_command::record::{
     DoorReplyAssociation, DoorReplyEvidence, EffectPublication, FinalWriteObservation,
     validate_door_reply_evidence,
@@ -67,12 +67,16 @@ pub(super) fn stage(
             StagedServiceAnswer::completed()
         }
         Document::Withdraw(document) => {
-            if next.service_claim.is_some() {
+            let departed = format!("departed:{}", next.id);
+            if next.service_claim.as_deref().is_some_and(|claim| claim != departed) {
                 return Err(failure("claimed execution cannot be withdrawn"));
+            }
+            if !unclaimed_withdrawal_effect(&document.effect) {
+                return Err(failure("withdrawal effect is not a waiter refusal"));
             }
             next.mark_waiter_gone();
             if next.state == request_core::State::ServicePending {
-                next.claim_service(&format!("departed:{}", next.id))?;
+                next.claim_service(&departed)?;
             }
             if record.value()["effect"]["state"] == "pending" {
                 record
