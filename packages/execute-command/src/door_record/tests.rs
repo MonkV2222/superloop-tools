@@ -537,3 +537,19 @@ fn request_publication_pending_matches_effect_boundary() {
         "published work is no longer in this listing"
     );
 }
+
+/// ´test:unit:unclaimed-interruption-has-no-output´
+#[test]
+fn unclaimed_interruption_has_no_output() {
+    let mut effect = waiting("R", "1a", 3000, Mode::Audit).value()["effect"].clone();
+    effect["state"] = json!("interrupted");
+    effect["reason"] = json!("door-abandoned");
+    assert!(super::unclaimed_withdrawal_effect(&effect));
+    for field in ["output_bytes", "stdout_bytes", "stderr_bytes"] {
+        effect[field] = json!(1);
+        assert!(!super::unclaimed_withdrawal_effect(&effect), "{field}");
+        effect[field] = Value::Null;
+        assert!(super::unclaimed_withdrawal_effect(&effect), "{field} null");
+        effect[field] = json!(0);
+    }
+}
