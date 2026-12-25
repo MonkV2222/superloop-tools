@@ -141,7 +141,6 @@ fn scan(
     Ok(present)
 }
 
-#[cfg(test)]
 /// Pin one rollout without retaining creator metadata.
 pub(crate) fn rollout(home: &Path, thread: &str) -> Option<std::fs::File> {
     use std::io::{BufRead, BufReader, Read};

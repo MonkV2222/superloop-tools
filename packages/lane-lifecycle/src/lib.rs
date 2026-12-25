@@ -297,6 +297,9 @@ pub trait Backend {
     /// Extract the durable thread identifier from an event stream.
     fn thread_id(&self, events: &[u8]) -> Option<String>;
 
+    /// Collect optional local usage evidence after the child has exited.
+    fn observe_usage(&self, _events: &[u8], _bound: Option<&str>, _start: u64, _run: &Path) {}
+
     /// Extract the last nonempty assistant message from an event stream.
     fn last_message(&self, events: &[u8]) -> Option<Vec<u8>>;
 
@@ -2049,6 +2052,7 @@ fn undo_preparation(run_dir: &Path, prior: &str, step: &str) -> io::Result<()> {
         ("last-message.txt", "last-message.txt"),
         ("feed-offset.txt", ".feed-offset"),
         ("reconstructed.txt", RECONSTRUCTED_FILE),
+        ("codex-reading.json", "codex-reading.json"),
         (RATE_LIMIT_FILE, RATE_LIMIT_FILE),
         (CAPACITY_ATTEMPTS_FILE, CAPACITY_ATTEMPTS_FILE),
         ("kill-evidence.txt", "kill-evidence.txt"),
@@ -3170,6 +3174,12 @@ fn execute_with_clock(
     let natural_child_end = matches!(&child_result, Ok(ChildResult::Natural(_)));
     let failed_result = matches!(&child_result, Ok(ChildResult::Natural(exit)) if !exit.success())
         || matches!(&child_result, Ok(ChildResult::Terminal(result)) if result.is_error());
+    if !backend.boxed_runtime()
+        && matches!(&child_result, Ok(ChildResult::Natural(_) | ChildResult::Terminal(_)))
+        && let (Some(events), Some(start)) = (&step_region, pool_order_ms)
+    {
+        backend.observe_usage(events, config.session(), start, &run_dir);
+    }
     let rejection = (failed_result
         && (zero_exit_terminal_error || step_attempt_wall(backend, &run_dir).is_none()))
     .then(|| {
@@ -3853,6 +3863,11 @@ fn prepare_resume_with_size<F: FnOnce(&Path) -> io::Result<u64>>(
     )
     .map_err(|_error| PreparationFailure::Runtime { live: false })?;
     archive_optional(
+        &run_dir.join("codex-reading.json"),
+        &history.join("codex-reading.json"),
+    )
+    .map_err(|_error| PreparationFailure::Runtime { live: false })?;
+    archive_optional(
         &run_dir.join(RATE_LIMIT_FILE),
         &history.join(RATE_LIMIT_FILE),
     )
@@ -3892,6 +3907,7 @@ fn prepare_resume_with_size<F: FnOnce(&Path) -> io::Result<u64>>(
         .and_then(|()| remove_optional(run_dir.join(".feed-offset")))
         .and_then(|()| remove_optional(run_dir.join("last-message.txt")))
         .and_then(|()| remove_optional(run_dir.join(RECONSTRUCTED_FILE)))
+        .and_then(|()| remove_optional(run_dir.join("codex-reading.json")))
         .and_then(|()| remove_optional(run_dir.join(RATE_LIMIT_FILE)))
         .and_then(|()| remove_optional(run_dir.join(CAPACITY_ATTEMPTS_FILE)))
         .and_then(|()| remove_optional(run_dir.join("kill-evidence.txt")))
@@ -6218,7 +6234,9 @@ fn epoch_milliseconds() -> Option<u64> {
 /// A reset time is useless to an operator as an epoch alone, and a driver
 /// that shells out for the conversion would fail exactly when the shell is
 /// unavailable.
-fn iso8601_utc(epoch: u64) -> String {
+/// Render a provider instant for display.
+#[must_use]
+pub fn iso8601_utc(epoch: u64) -> String {
     let (year, month, day) = civil_from_days(epoch / SECONDS_PER_DAY);
     let second_of_day = epoch % SECONDS_PER_DAY;
     let mut stamp = String::new();
@@ -6344,6 +6362,15 @@ pub fn publish<W: io::Write>(output: &mut W, result: &LaneResult) -> io::Result<
 ///
 /// Returns an I/O error if creation, writing, synchronization or rename fails.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    atomic_write_mode(path, bytes, 0o666)
+}
+
+/// Publish a private observation.
+pub fn write_observation(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    atomic_write_mode(path, bytes, 0o600)
+}
+
+fn atomic_write_mode(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing parent"))?;
@@ -6358,6 +6385,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     ));
     let mut file = OpenOptions::new()
         .write(true)
+        .mode(mode)
         .create_new(true)
         .open(&temporary)?;
     let result = (|| {
