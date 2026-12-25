@@ -164,11 +164,14 @@ impl<'stage, 'store> OwnerStage<'stage, 'store> {
         service_staging_available(command.action())?;
         let prior = before.ok_or_else(|| Error::new("requests-unknown-id", command.id()))?;
         let mut expected = checked_request(prior)?;
-        if expected.id != command.id()
-            || !command.action().accepts_kind(&expected.kind)
-            || !command.claim_matches_kind(&expected.kind)
-        {
-            return Err(Error::new("requests-kind", command.id()));
+        if expected.id != command.id() {
+            return Err(Error::new("requests-kind", "service request identity differs"));
+        }
+        if !command.action().accepts_kind(&expected.kind) {
+            return Err(Error::new("requests-kind", "service command does not accept row kind"));
+        }
+        if !command.claim_matches_kind(&expected.kind) {
+            return Err(Error::new("requests-kind", "service claim does not match row kind"));
         }
         let result = match command.action() {
             ServiceAction::GatewayClaim | ServiceAction::DoorClaim => ServiceResult::Claimed(

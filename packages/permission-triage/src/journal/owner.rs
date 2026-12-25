@@ -11,7 +11,7 @@ use request_core::serial::{
     PermissionFollowup, PermissionFollowupKind, ReadOpened, Table,
 };
 use request_core::{Collection, Error, Request, transaction::Transaction};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::{MapAccess, SeqAccess, Visitor, Error as _}};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
@@ -636,8 +636,65 @@ struct ServiceEnvelopeWire {
     schema: u32,
     command: String,
     operation_id: String,
-    preimages: BTreeMap<String, Option<Value>>,
+    preimages: Box<serde_json::value::RawValue>,
     document: Box<serde_json::value::RawValue>,
+}
+
+/// Preserve duplicate detection through the envelope's dynamic preimage object.
+struct UniqueValue(Value);
+
+impl<'de> Deserialize<'de> for UniqueValue {
+    fn deserialize<D: Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+        struct UniqueVisitor;
+        impl<'de> Visitor<'de> for UniqueVisitor {
+            type Value = UniqueValue;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("JSON without repeated object members")
+            }
+            fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<Self::Value, E> {
+                Ok(UniqueValue(Value::Bool(value)))
+            }
+            fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Self::Value, E> {
+                Ok(UniqueValue(Value::from(value)))
+            }
+            fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Self::Value, E> {
+                Ok(UniqueValue(Value::from(value)))
+            }
+            fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<Self::Value, E> {
+                serde_json::Number::from_f64(value)
+                    .map(Value::Number)
+                    .map(UniqueValue)
+                    .ok_or_else(|| E::custom("non-finite JSON number"))
+            }
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(UniqueValue(Value::String(value.to_owned())))
+            }
+            fn visit_string<E: serde::de::Error>(self, value: String) -> Result<Self::Value, E> {
+                Ok(UniqueValue(Value::String(value)))
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(UniqueValue(Value::Null))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut values: A) -> Result<Self::Value, A::Error> {
+                let mut out = Vec::new();
+                while let Some(value) = values.next_element::<UniqueValue>()? {
+                    out.push(value.0);
+                }
+                Ok(UniqueValue(Value::Array(out)))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut values: A) -> Result<Self::Value, A::Error> {
+                let mut out = serde_json::Map::new();
+                while let Some((key, value)) = values.next_entry::<String, UniqueValue>()? {
+                    if out.insert(key, value.0).is_some() {
+                        return Err(A::Error::custom("repeated envelope member"));
+                    }
+                }
+                Ok(UniqueValue(Value::Object(out)))
+            }
+        }
+        decoder.deserialize_any(UniqueVisitor)
+    }
 }
 
 /// A closed envelope whose named current row remains a precondition, not
@@ -678,13 +735,15 @@ impl ValidatedServiceEnvelope {
             _ => return Err(failure("service command")),
         };
         let command = ValidatedServiceCommand::parse_raw(action, wire.document.get())?;
-        if wire.preimages.len() != 1 {
+        let preimages: UniqueValue = serde_json::from_str(wire.preimages.get()).map_err(failure)?;
+        let preimages = preimages.0.as_object().ok_or_else(|| failure("service preimages object"))?;
+        if preimages.len() != 1 {
             return Err(failure("service preimage count"));
         }
         let expected = wire
             .preimages
             .get(command.id())
-            .and_then(Option::as_ref)
+            .filter(|value| !value.is_null())
             .cloned()
             .ok_or_else(|| failure("service current preimage absent"))?;
         if !expected.is_object() {
@@ -1025,8 +1084,11 @@ fn checked_service_authority(
         .request(command.id())?
         .ok_or_else(|| Error::new("requests-unknown-id", command.id()))?;
     let row = checked_request(&before)?;
-    if !command.action().accepts_kind(&row.kind) || !command.claim_matches_kind(&row.kind) {
-        return Err(Error::new("requests-kind", command.id()));
+    if !command.action().accepts_kind(&row.kind) {
+        return Err(Error::new("requests-kind", "service command does not accept row kind"));
+    }
+    if !command.claim_matches_kind(&row.kind) {
+        return Err(Error::new("requests-kind", "service claim does not match row kind"));
     }
     if row.kind == "gateway-proposal"
         && row.body.get("loop_name").and_then(Value::as_str) != Some(loop_entry.name())
@@ -2744,6 +2806,16 @@ mod addressed_tests {
             id
         );
         assert!(ValidatedServiceEnvelope::parse(raw.as_bytes()).is_err());
+        for preimages in [
+            format!("{{\"{id}\":{{\"id\":\"{id}\"}},\"{id}\":{{\"id\":\"{id}\"}}}}"),
+            format!("{{\"{id}\":{{\"id\":\"{id}\",\"id\":\"{id}\"}}}}"),
+        ] {
+            let raw = format!(
+                "{{\"schema\":1,\"command\":\"claim\",\"operation_id\":\"{}\",\"preimages\":{},\"document\":{{\"schema\":1,\"id\":\"{}\",\"claim\":\"one\"}}}}",
+                "1".repeat(32), preimages, id
+            );
+            assert!(ValidatedServiceEnvelope::parse(raw.as_bytes()).is_err());
+        }
     }
 
     /// ´test:unit:service-stage-documents-are-closed-before-staging´

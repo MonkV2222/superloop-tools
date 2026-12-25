@@ -102,14 +102,14 @@ impl Document {
                     return Err(failure("service claim reserved"));
                 }
                 if !effect.result.is_object() {
-                    return Err(failure("service result"));
+                    return Err(failure("service result must be an object"));
                 }
                 Self::Effect(effect)
             }
             ServiceAction::DoorWithdraw => {
                 let withdraw: Withdraw = serde_json::from_str(raw).map_err(decode)?;
                 if !withdraw.effect.is_object() {
-                    return Err(failure("service effect"));
+                    return Err(failure("service effect must be an object"));
                 }
                 Self::Withdraw(withdraw)
             }
@@ -122,13 +122,15 @@ impl Document {
             Self::Withdraw(value) => (value.schema, &value.id),
             Self::Reply(value) => (value.schema, &value.id),
         };
-        if schema != 1
-            || id.len() != 64
+        if schema != 1 {
+            return Err(failure("service document schema"));
+        }
+        if id.len() != 64
             || !id
                 .bytes()
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
         {
-            return Err(failure("service document fields"));
+            return Err(failure("service request identity"));
         }
         Ok(Some(document))
     }
