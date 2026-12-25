@@ -152,7 +152,7 @@ impl Backend for CodexBackend {
         resolve_series(&home, family).map_err(|(kind, detail)| {
             (
                 kind,
-                format!("{detail}; refresh the selected CODEX_HOME catalogue or pass -m MODEL"),
+                format!("{detail}; pass -m MODEL to bypass the selected CODEX_HOME catalogue"),
             )
         })
     }

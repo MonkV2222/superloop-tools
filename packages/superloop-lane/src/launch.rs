@@ -558,7 +558,7 @@ impl LaunchModel {
                 ));
             }
             let resolved = crate::driver::codex::resolve_series(home, family)
-                .map_err(|(kind, detail)| LaneError::input(kind, format!("{detail}; refresh the loop’s Codex sign-in catalogue or use Model: MODEL in the letter or --model MODEL")))?;
+                .map_err(|(kind, detail)| LaneError::input(kind, format!("{detail}; use a literal in the loop’s Model: line or pass --model MODEL if the letter omits it")))?;
             self.request = Some(json!({"requested":self.model,"catalogue":resolved.catalogue}));
             self.model = resolved.model;
         }
@@ -4289,12 +4289,11 @@ fn run_with_program(
     let saved_reservation = read_reservation(&reservation)?;
     // An interrupted reservation settles without a new worker or vendor proxy.
     let recovering = saved_reservation
-        .as_ref()
-        .is_some_and(|saved| saved["phase"] == "started" || failed_driver_recovery(saved));
+        .filter(|saved| saved["phase"] == "started" || failed_driver_recovery(saved));
     let proxy_service = proxy_service_for_launch(
         &request.loop_name,
         request.observe,
-        recovering,
+        recovering.is_some(),
         &mut proxy_state,
     )?;
     check_mount_roots(&plan, &settings, owner_home)?;
@@ -4316,7 +4315,7 @@ fn run_with_program(
     let selection =
         LaunchModel::select(&letter, request.model.as_deref(), request.effort.as_deref())?
             .dispatch(
-                saved_reservation.as_ref().filter(|_| recovering),
+                recovering.as_ref(),
                 selected_backend,
                 &crate::credential::sign_in_dir(owner_home, &request.loop_name),
             )?;
@@ -4388,9 +4387,7 @@ fn run_with_program(
     )?;
     image_check(&request.podman_bin, image, owner_home)?;
     let proxy_bin = installed_proxy(owner_home, request)?;
-    if let Some(saved) = saved_reservation
-        && (saved["phase"] == "started" || failed_driver_recovery(&saved))
-    {
+    if let Some(saved) = recovering {
         let runs = home::verify_host_launch_root(host_root, owner_home, &root, caller.0, root_uid)?;
         let report_step = if saved["rounds"]
             .as_array()

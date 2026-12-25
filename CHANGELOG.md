@@ -8,16 +8,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
-- After a workspace effect was recorded, `requests list`, `wait` and `status` showed its reply's `final_write` as `unknown` and omitted final-frame times, even after a delivered or failed reply. The next write to the same run could make that loss permanent; an older `unknown` cannot be distinguished from a genuine unknown observation. Other request kinds were unaffected. A running door retains the old behaviour until it is refreshed and restarted.
-
-### Added
-
-- Boxed Codex accepts `Model: series:sol` and `--model series:sol`. Dispatch selects once from the loop catalogue and later rounds reuse the recorded literal. Dry runs preview the current catalogue.
-- Start host Codex with `-m series:sol` to select the newest listed family member in its local cache. The first report gives the catalogue timestamp. Later steps retain the selected literal across cache updates. The optional `model_catalogue_fetched_at` follows `model_observed` and precedes `model_changed_from` in the model group. It appears only on the resolving step. A missing or invalid catalogue gives `model-catalogue`. No listed match or a tie at the highest version gives `model-series-unresolved`. An older driver treats a series record as damaged. Resume with `-m change:MODEL` to replace it with a literal.
+- After a workspace action, `requests list`, `wait` and `status` now show the reply’s final write result and timing. Refresh and restart running doors to pick up the fix. Earlier `unknown` results may be permanent if another write has already saved them.
 
 ### Changed
 
-- Persist each host lane's model selection across steps and append model evidence to run reports. Compatibility: an unchanged command resumes a legacy Claude or Agy run with the latest observed model, while a legacy Codex run adopts its supplied literal once. A legacy Codex resume without `-m` stops once with `model-required`; repeat that step with the intended literal. Fresh host Codex requires a model. Later steps accept omission or the recorded selection or original spelling, and an explicit `-m change:MODEL` replaces the selection, including a damaged record with unknown former model. A failed host `step_policy` write refuses before spawn so the driver retains the evidence needed for recovery. Readers encounter `model` followed by optional `model_requested`, `model_observed` and `model_changed_from` fields after the existing report fields. Near the 4096-byte bound, Claude omits session plugin and server names as needed to retain the model words. Boxed runs keep their protected selection and report it from dispatch onward.
+- Host runs now reuse the recorded model. For a new Codex run or the first resume of an older one, supply `-m MODEL`. Older Claude and Agy runs adopt the last observed model. Use `-m change:MODEL` to replace a selection or repair a damaged record. Drivers refuse a failed step-policy write before spawning. Report readers should allow the trailing model fields and shorter Claude session details. Update custom backends to implement `Backend::model_source`.
+
+### Added
+
+- Codex can select the newest listed model in a family once. Use `-m series:sol` on the host or `Model: series:sol` in a boxed letter (`--model series:sol` if omitted). Dispatch checks the cache again after a dry run. Later steps keep the literal across catalogue updates. Host reports include `model_catalogue_fetched_at` on selection. Boxed launches keep that evidence in the launch report. An older host driver treats a series record as damaged. Use `-m change:MODEL` to resume with a literal.
 
 ## [0.32.0] - 2026-12-24
 
