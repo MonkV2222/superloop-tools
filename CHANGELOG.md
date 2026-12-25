@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- Boxed Codex accepts `Model: series:sol` and `--model series:sol`. Dispatch selects once from the loop catalogue and later rounds reuse the recorded literal. Dry runs preview the current catalogue.
 - Start host Codex with `-m series:sol` to select the newest listed family member in its local cache. The first report gives the catalogue timestamp. Later steps retain the selected literal across cache updates. The optional `model_catalogue_fetched_at` follows `model_observed` and precedes `model_changed_from` in the model group. It appears only on the resolving step. A missing or invalid catalogue gives `model-catalogue`. No listed match or a tie at the highest version gives `model-series-unresolved`. An older driver treats a series record as damaged. Resume with `-m change:MODEL` to replace it with a literal.
 
 ### Changed

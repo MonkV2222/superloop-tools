@@ -2075,7 +2075,7 @@ fn resume_with_program(
         let driver_report = result.as_ref().map_or_else(LaneError::line, Clone::clone);
         let publication = super::report::credential_publication(&publication)?;
         Ok(
-            json!({"schema":1,"command":"launch","dry_run":false,"round":step,"round_dir":round_dir,"budget_seconds":request.budget,"letter":letter_name,"letter_reconciliation":letter_reconciliation,"thread_id":thread,"driver_report":driver_report,"settlement":settlement_report,"credential_publication":publication,"wall_seconds":began.elapsed().as_secs_f64()}),
+            json!({"schema":1,"command":"launch","dry_run":false,"round":step,"round_dir":round_dir,"budget_seconds":request.budget,"letter":letter_name,"letter_reconciliation":letter_reconciliation,"thread_id":thread,"model_request":record.get("model_request"),"driver_report":driver_report,"settlement":settlement_report,"credential_publication":publication,"wall_seconds":began.elapsed().as_secs_f64()}),
         )
     })();
     let report = if settlement.is_err() {

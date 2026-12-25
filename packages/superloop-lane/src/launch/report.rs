@@ -593,7 +593,11 @@ fn exact_shape(report: &Value, step: Option<&str>) -> bool {
     } else {
         FIRST.as_slice()
     };
-    if fields.keys().map(String::as_str).collect::<BTreeSet<_>>()
+    if fields
+        .keys()
+        .map(String::as_str)
+        .filter(|key| *key != "model_request")
+        .collect::<BTreeSet<_>>()
         != expected.iter().copied().collect::<BTreeSet<_>>()
         || report["schema"] != 1
         || report["command"] != "launch"
