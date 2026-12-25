@@ -83,11 +83,11 @@ The record's `at` is the driver's UTC observation time: the scan that saw the co
 
 Codex reports `RATE-LIMITED` at exit 1 when the final complete event of this step is a `turn.failed` whose own `error.message` begins “You’ve hit your usage limit.” Either apostrophe works. A preceding error alone supplies no verdict. The client’s reset text is a display hint with unspecified zone. Codex writes no lane pool reading. Claude supplies the shared writer with structured state for `lane-pool.json`.
 
-These are the event shapes the shared reader decodes, as the Claude backend records them:
+An existing `lane-pool.json` can still refuse dispatch at the configured threshold. Use `--ignore-pool` to dispatch regardless. The client can emit this pair.
 
 ```json
-{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1789820400,"rateLimitType":"five_hour","overageStatus":"rejected","overageDisabledReason":"org_level_disabled","isUsingOverage":false,"unifiedWindows":{"five_hour":{"utilization":1,"resetsAt":1789820400},"seven_day":{"utilization":0.28,"resetsAt":1790301600}}},"uuid":"...","session_id":"..."}
-{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","surpassedThreshold":0.9,"resetsAt":1789820400,"rateLimitType":"five_hour","unifiedWindows":{"five_hour":{"utilization":0.97,"resetsAt":1789820400}}},"uuid":"...","session_id":"..."}
+{"type":"error","message":"You’ve hit your usage limit."}
+{"type":"turn.failed","error":{"message":"You’ve hit your usage limit."}}
 ```
 
 ## PURE mode · `sec:codexlane:pure-mode`
@@ -120,4 +120,4 @@ Subprocess tests inject only a committed fake Codex executable, isolated homes a
 
 The entry transports executable arrays and their trusted source evidence in `LANE_DRIVER_ARGV`, `LANE_BACKEND_ARGV` and `LANE_SETTINGS_EVIDENCE`. Missing selectors refuse before allocating a run directory. Each executed step saves `backend-settings.json`; its run report names the configured absolute backend program, settings path and SHA-256 of the selected settings evidence. Report words percent-encode nonportable bytes. Host execution appends the backend grammar to the configured vector; boxed execution retains its fixed run-directory protocol.
 
-Host Codex steps save `codex-reading.json` beside the report and publish newer nonempty snapshots in the host Codex home. Run `superloop-lane pool-state --backend codex LOOP` to see the last observation. Compare its UTC time with any manual switch. The reader checks the session header and scans backwards through at most 8 MiB of the last turn. Missing evidence shows `unknown`. Only a terminal usage stop with one full recognized window supplies a measured reset. The observation never gates dispatch.
+Host Codex steps save `codex-reading.json` beside the report and publish newer nonempty snapshots in the host Codex home. Run `superloop-lane pool-state --backend codex LOOP` to see the last observation. Compare its UTC time with any manual switch. The reader checks the session header and scans backwards through at most 1 MiB of the last turn. Missing evidence shows `unknown`. Only a terminal usage stop with one full recognized window supplies a measured reset. The observation never gates dispatch.

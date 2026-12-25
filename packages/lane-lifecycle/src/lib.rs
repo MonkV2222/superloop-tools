@@ -657,7 +657,7 @@ impl RateLimitState {
         self.resets_at
     }
 
-    /// Whether this state is the pool refusing a dispatch.
+    /// Whether this state is a provider stopping a step at a usage limit.
     #[must_use]
     pub fn rejected(&self) -> bool {
         self.status == "rejected"
@@ -5852,7 +5852,7 @@ fn unwritten_message_diagnostic(backend_name: &str, path: &Path, error: &io::Err
     diagnostic.into_bytes()
 }
 
-/// Classed evidence that the pool refused this step's dispatch.
+/// Classed evidence that the provider stopped this step at a usage limit.
 fn rate_limited_diagnostic(backend_name: &str, rejection: &RateLimitRejection) -> Vec<u8> {
     let state = rejection.state();
     let mut diagnostic = String::new();

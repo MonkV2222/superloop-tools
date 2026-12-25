@@ -323,7 +323,7 @@ fn classify_report(report: &[u8]) -> Result<Verdict, WatchError> {
 /// The lane verdicts that report a failed step at runtime-failure status 1.
 ///
 /// Each names a way a step ended without completing: the monitor killed it,
-/// the provider refused its dispatch, or its driver died and a later step
+/// the provider stopped it at a usage limit, or its driver died and a later step
 /// settled the record. A watcher that met one of these and answered with a
 /// contract error would report a broken producer where the lane in fact
 /// reported a failure precisely, which hides the very outcome an operator is
