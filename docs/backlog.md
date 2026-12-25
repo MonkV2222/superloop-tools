@@ -5111,3 +5111,11 @@ Subagent attachment looks the spawning call up by identifier, first occurrence w
 **Problem (Recover a prepared step after settings publication fails)** · `prob:lanelifecycle:recover-prepared-settings-publication-failure`
 
 **OPEN.** (2026-12-24, model selection review) A failed publication of ``backend-settings.json`` after preparation leaves the prior report archived and the step lock released. The next resume refuses with `MissingReport`. Settle the prepared failure or restore its prior boundary and test that the next resume can proceed without losing prior evidence.
+
+**Problem (Name the Codex allowance reading consistently)** · `prob:superlooplane:codex-allowance-reading`
+
+**OPEN.** (2026-12-25, release review) Several names obscure that the Codex table only displays usage. Use one term across the guides and usage text so operators can distinguish it from the Claude pool gate.
+
+**Problem (Resume a limited series after a sign-in switch)** · `prob:superlooplane:series-after-usage-stop`
+
+**OPEN.** (2026-12-25, release review) The dispatch contract ends at the usage stop. Test a resume with the original series after changing the catalogue and explain that the saved literal survives a sign-in switch until an explicit `-m change:MODEL`.

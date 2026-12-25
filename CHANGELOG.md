@@ -8,13 +8,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [0.33.0] - 2026-12-25
 
+**Upgrading from 0.31.0.** Stop here if a loop already uses private Claude: it needs a migration route first. The import requires host-held sources and an empty private source. Without migration, private dispatch refuses `claude-pool-member-absent`.
+
+1. Install superloop-lint 0.34.0 and select it through `SUPERLOOP_LINTER_BINARY`. Implement `Backend::model_source` in custom backends before building.
+2. Build and install matching lane and entry binaries before any launch or pool command.
+3. Roll out the door at an idle boundary as described under Fixed.
+4. Before dispatch, teach verdict readers to accept `RATE-LIMITED` at exit 1 and report readers to accept trailing model fields. Supply `-m MODEL` for new host Codex runs and the first resume of a legacy run without a recorded selection.
+5. If moving eligible Claude members into private custody, run the reviewed import described under 0.32.0.
+
 ### Fixed
 
-- After a workspace action, `requests list`, `wait` and `status` now show the reply’s final write result and timing. Refresh and restart running doors to pick up the fix. Earlier `unknown` results may be permanent if another write has already saved them.
+- After a workspace action, `requests list`, `wait` and `status` now show the reply’s final write result and timing. At an idle boundary follow (`alg:superlooplane:door-rollout-sequence`): stop the door service, run `install-door LOOP --dry-run` and `install-door LOOP`, restart the service and repin each listed run before resuming it. Earlier `unknown` results may be permanent if another write has already saved them.
 
 ### Changed
 
-- Codex now prints `RATE-LIMITED` instead of `FAILED` for a terminal usage stop. Compatibility: follow the 0.32.0 installation steps below when upgrading from 0.31.0. Accept the new verdict at exit 1, check for partial work and keep the thread for resumption. Either boxed client can settle a limited round without a reply. Update readers of Claude’s revised diagnostic. Treat the quoted reset hint in `rate-limit.txt` as display text. A single recognized full window can supply a measured reset.
+- Codex now prints `RATE-LIMITED` instead of `FAILED` for a terminal usage stop (`spec:output:codex-lane-report`). The report keeps its field order. Compatibility: accept the new verdict at exit 1, check for partial work and keep the thread for resumption. Either boxed client can settle a limited round without a reply. Update readers of Claude’s revised diagnostic. Treat the quoted reset hint in `rate-limit.txt` as display text. A single recognized full window can supply a measured reset.
 
 - Host runs now reuse the recorded model. For a new Codex run or the first resume of an older one, supply `-m MODEL`. Older Claude and Agy runs adopt the last observed model. Use `-m change:MODEL` to replace a selection or repair a damaged record. Drivers refuse a failed step-policy write before spawning. Report readers should allow the trailing model fields and shorter Claude session details. Update custom backends to implement `Backend::model_source`.
 
@@ -22,7 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Run `pool-state --backend codex LOOP` to see the last account windows saved by host Codex. After switching sign-ins, use only a reading from a step started after the switch. The default Claude JSON stays unchanged.
 
-- Codex can select the newest listed model in a family once. Use `-m series:sol` on the host or `Model: series:sol` in a boxed letter (`--model series:sol` if omitted). Dispatch checks the cache again after a dry run. Later steps keep the literal across catalogue updates. Host reports include `model_catalogue_fetched_at` on selection. Boxed launches keep that evidence in the launch report. An older host driver treats a series record as damaged. Use `-m change:MODEL` to resume with a literal.
+- Codex can select the newest listed model in a family once. Use `-m series:sol` on the host or `Model: series:sol` in a boxed letter (`--model series:sol` if omitted). A missing or invalid catalogue gives `model-catalogue`. No match or a tie at the newest version gives `model-series-unresolved`. Dispatch checks the cache again after a dry run. Later steps keep the literal across catalogue updates. Host reports include `model_catalogue_fetched_at` on selection. Boxed launches keep that evidence in the launch report. An older host driver treats a series record as damaged. Use `-m change:MODEL` to resume with a literal.
 
 ## [0.32.0] - 2026-12-24
 

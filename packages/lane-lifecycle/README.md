@@ -56,7 +56,7 @@ A request to stop the driver stops the step. The driver blocks `SIGTERM` and `SI
 
 New steps do not write `kill-evidence.txt`; a historical one left by an earlier driver moves into the prior step's history at the next resume boundary, and no other reader remains. Historical `STALLED-KILLED` and `RUNAWAY-KILLED` reports remain accepted by report and watcher readers.
 
-## Refused dispatches · `sec:lanelifecycle:refused-dispatches`
+## Usage stops and refused dispatches · `sec:lanelifecycle:refused-dispatches`
 
 A provider can stop a step at a usage limit even after work has taken effect. The step's own rejection evidence yields `RATE-LIMITED` at exit 1 with `cause=rate-limit`. Preserve the work, report the stop to operations and resume the same thread if one exists when allowance returns, checking effects before repeating actions. Standard error and `rate-limit.txt` retain a structured reset when supplied. A final quoted `reset_hint` field carries client text as one display field with unspecified zone. The reset may be unknown. Reconstruction and explicit signal disposition retain their own verdicts. A failed step whose box helper stopped its attempt at the attempt wall is neither rate-limited nor retried for capacity: the helper client leaves the `.attempt-end` record at the path the driver exports as `LANE_ATTEMPT_END`, and the report keeps `FAILED` with `cause=attempt-wall`, the elapsed and the bound seconds after `dir`.
 

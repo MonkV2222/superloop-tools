@@ -558,7 +558,7 @@ impl LaunchModel {
                 ));
             }
             let resolved = crate::driver::codex::resolve_series(home, family)
-                .map_err(|(kind, detail)| LaneError::input(kind, format!("{detail}; use a literal in the loop’s Model: line or pass --model MODEL if the letter omits it")))?;
+                .map_err(|(kind, detail)| LaneError::input(kind, format!("{detail}; use a literal in the letter’s Model: line or pass --model MODEL if the letter omits it")))?;
             self.request = Some(json!({"requested":self.model,"catalogue":resolved.catalogue}));
             self.model = resolved.model;
         }
