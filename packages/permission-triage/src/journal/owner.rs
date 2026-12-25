@@ -448,6 +448,11 @@ fn stage_door_record_change(
     {
         return Err(failure("checked door record differs from changed body"));
     }
+    let saved = DoorRecord::decode(before.body["record"].clone())
+        .map_err(|error| Error::new(error.kind.name(), error.detail))?;
+    record
+        .check_source(&saved)
+        .map_err(|error| Error::new(error.kind.name(), error.detail))?;
     stage_current_change_inner(write, Some(before), next, operation_id, None, Some(record))
 }
 
@@ -1035,34 +1040,11 @@ fn stage_new_door_label_source(
     let next_treatment = after.value()["label"]["treatment"]
         .as_str()
         .ok_or_else(|| failure("new door label absent"))?;
-    if let Some(prior_treatment) = prior_treatment {
-        let prior = door_label_source_fields(before, prior_treatment);
-        let key = Key::new(
-            Table::LearnedEvidence,
-            prior
-                .iter()
-                .map(|field| Field::String((*field).to_owned()))
-                .chain(std::iter::once(Field::String(id.to_owned())))
-                .collect(),
-        )?;
-        let source = write.checked_row(&key)?.ok_or_else(|| {
-            Error::new("request-store-integrity", "prior door label source absent")
-        })?;
-        let prior_ordinal = source["source"]["ordinal"].as_u64().ok_or_else(|| {
-            Error::new("request-store-integrity", "prior door label ordinal absent")
-        })?;
-        if prior == door_label_source_fields(after, next_treatment) {
-            write.replace_learned_evidence(
-                prior[0],
-                prior[1],
-                prior[2],
-                prior[3],
-                id,
-                (prior_ordinal, ordinal),
-            )?;
-            return Ok(());
-        }
-        write.remove_learned_evidence(prior[0], prior[1], prior[2], prior[3], id, prior_ordinal)?;
+    if prior_treatment.is_some() {
+        return Err(Error::new(
+            "request-store-integrity",
+            "prior door label before decision",
+        ));
     }
     let next = door_label_source_fields(after, next_treatment);
     write.add_learned_evidence(next[0], next[1], next[2], next[3], id, ordinal)
@@ -1396,7 +1378,7 @@ fn run_addressed_mutation(
         let Some(staged) = stage(&mut owner_stage)? else {
             return Ok(None);
         };
-        let (named, outcomes) = owner_stage.finish();
+        let (named, outcomes) = owner_stage.finish()?;
         (staged, named, outcomes)
     };
     let generation_key = Key::new(
@@ -5162,7 +5144,6 @@ mod addressed_tests {
                 next.service_claim.as_deref(),
                 Some(result),
                 next.waiter_gone,
-                request_core::is_waiter_gone_completion,
             ),
             Ok(execute_command::record::DoorReplyAssociation::Withdrawal),
         );

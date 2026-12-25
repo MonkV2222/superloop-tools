@@ -52,25 +52,25 @@ pub(super) fn stage(
             StagedServiceAnswer::claimed(acquired)
         }
         Document::Effect(document) => {
+            let result = record.normalized_effect(document.result.clone());
             if next.kind == "door-before-effect" {
                 let claim = document
                     .claim
                     .as_deref()
                     .ok_or_else(|| failure("effect claim absent"))?;
-                next.complete_service(claim, document.result.clone())?;
+                next.complete_service(claim, result.clone())?;
             } else if document.claim.is_some() {
                 return Err(failure("non-service effect has a claim"));
             }
             if record.value()["effect"]["state"] == "pending" {
-                record
-                    .record_effect(document.result.clone())
-                    .map_err(record_error)?;
-            } else if !same_execution_effect(&record.value()["effect"], &document.result) {
+                record.record_effect(result).map_err(record_error)?;
+            } else if !same_execution_effect(&record.value()["effect"], &result) {
                 return Err(failure("effect differs from recorded execution"));
             }
             StagedServiceAnswer::completed()
         }
         Document::Withdraw(document) => {
+            let effect = record.normalized_effect(document.effect.clone());
             let departed = format!("departed:{}", next.id);
             if next
                 .service_claim
@@ -79,7 +79,7 @@ pub(super) fn stage(
             {
                 return Err(failure("claimed execution cannot be withdrawn"));
             }
-            if !unclaimed_withdrawal_effect(&document.effect) {
+            if !unclaimed_withdrawal_effect(&effect) {
                 return Err(failure("withdrawal effect is not a waiter refusal"));
             }
             next.mark_waiter_gone();
@@ -87,10 +87,8 @@ pub(super) fn stage(
                 next.claim_service(&departed)?;
             }
             if record.value()["effect"]["state"] == "pending" {
-                record
-                    .record_effect(document.effect.clone())
-                    .map_err(record_error)?;
-            } else if !same_execution_effect(&record.value()["effect"], &document.effect) {
+                record.record_effect(effect).map_err(record_error)?;
+            } else if !same_execution_effect(&record.value()["effect"], &effect) {
                 return Err(failure("withdrawal effect differs"));
             }
             StagedServiceAnswer::waiter_gone()
@@ -101,7 +99,6 @@ pub(super) fn stage(
                 next.service_claim.as_deref(),
                 next.service_result.as_ref(),
                 next.waiter_gone,
-                request_core::is_waiter_gone_completion,
             )
             .map_err(|error| failure(format!("door reply association: {error:?}")))?;
             validate_door_reply_evidence(DoorReplyEvidence {

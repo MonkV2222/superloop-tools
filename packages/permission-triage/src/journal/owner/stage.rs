@@ -38,8 +38,14 @@ impl<'stage, 'store> OwnerStage<'stage, 'store> {
         }
     }
 
-    pub(super) fn finish(self) -> (Vec<String>, Vec<Value>) {
-        (self.named, self.outcomes)
+    pub(super) fn finish(self) -> Result<(Vec<String>, Vec<Value>), Error> {
+        if self.failed {
+            return Err(Error::new(
+                "request-store-conflict",
+                "owner stage previously refused",
+            ));
+        }
+        Ok((self.named, self.outcomes))
     }
 
     pub(super) fn has_staged(&self, id: &str) -> bool {
@@ -205,6 +211,7 @@ impl<'stage, 'store> OwnerStage<'stage, 'store> {
     /// # Errors
     /// Refuses unavailable door validation, a wrong transition, a missing
     /// changed row or an unnecessary unchanged-row rewrite.
+    #[allow(clippy::too_many_lines)] // Keep the door and gateway post-stage checks beside dispatch.
     pub(crate) fn stage_service(
         &mut self,
         stager: &impl ServiceStager,
@@ -238,7 +245,35 @@ impl<'stage, 'store> OwnerStage<'stage, 'store> {
                 | ServiceAction::DoorWithdraw
                 | ServiceAction::DoorReply
         ) {
-            return stager.stage_service(self, command, before);
+            let staged_from = self.named.len();
+            let proposed = stager
+                .stage_service(self, command, before)
+                .inspect_err(|_| self.failed = true)?;
+            if self.failed {
+                return Err(Error::new(
+                    "request-store-conflict",
+                    "service stage suppressed a staging refusal",
+                ));
+            }
+            let changed = self
+                .write
+                .request(command.id())?
+                .is_some_and(|row| row.current != prior.current);
+            let mut staged_rows = self.named.iter().skip(staged_from);
+            let named_row_matches = if changed {
+                staged_rows.next().is_some_and(|id| id == command.id())
+                    && staged_rows.next().is_none()
+            } else {
+                staged_rows.next().is_none()
+            };
+            if !named_row_matches {
+                self.failed = true;
+                return Err(Error::new(
+                    "request-store-conflict",
+                    "door stage differs from named row",
+                ));
+            }
+            return Ok(proposed);
         }
         let result = match command.action() {
             ServiceAction::GatewayClaim | ServiceAction::DoorClaim => ServiceResult::Claimed(

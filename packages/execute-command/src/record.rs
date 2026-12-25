@@ -82,11 +82,10 @@ impl<'a> DoorReplyAssociation<'a> {
         claim: Option<&str>,
         result: Option<&'a serde_json::Value>,
         waiter_gone: bool,
-        is_nonperformance_completion: fn(&serde_json::Value) -> bool,
     ) -> Result<Self, DoorReplyEvidenceError> {
         match (kind, claim, result, waiter_gone) {
             ("door-before-effect", Some(_), Some(result), true)
-                if is_nonperformance_completion(result) =>
+                if is_waiter_gone_completion(result) =>
             {
                 Ok(Self::Withdrawal)
             }
@@ -99,6 +98,12 @@ impl<'a> DoorReplyAssociation<'a> {
             _ => Err(DoorReplyEvidenceError::AssociationMismatch),
         }
     }
+}
+
+/// Whether a stored result is the owner's exact waiter-gone nonperformance value.
+#[must_use]
+pub fn is_waiter_gone_completion(result: &serde_json::Value) -> bool {
+    result == &serde_json::json!({"outcome":"refused","reason":"waiter-gone","performed":false})
 }
 
 /// A fault in the supplied observation or its checked association.

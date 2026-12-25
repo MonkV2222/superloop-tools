@@ -179,6 +179,243 @@ fn waiting_door_record() -> execute_command::door_record::DoorRecord {
     execute_command::door_record::DoorRecord::decode(value).expect("door record")
 }
 
+fn waiting_compute_record() -> execute_command::door_record::DoorRecord {
+    let mut value = waiting_door_record().value().clone();
+    value["class"] = json!("compute");
+    value["operation"] = json!("compute");
+    value["shape_key"] = json!("compute:cargo test");
+    value["effect"]["compute"] = json!({
+        "words":["cargo","--locked","test"],"checkout_path":null,
+        "checkout_ref":null,"checkout_commit":null,"wrapper_exit_status":null,
+        "wrapper_wall_seconds":null,"wrapper_user_cpu_seconds":null,
+        "wrapper_system_cpu_seconds":null,"preparation_wall_seconds":null,
+        "tree_clean":null,"tree_change_count":null,"discarded":null
+    });
+    execute_command::door_record::DoorRecord::decode(value).expect("compute record")
+}
+
+/// ´test:unit:door-owner-compute-withdrawal-repeat-normalizes-once´
+#[test]
+#[allow(clippy::too_many_lines)] // Withdrawal replay and claimed-result reply share the compute source.
+fn door_owner_compute_withdrawal_repeat_normalizes_once() {
+    let directory = FixtureRoot::new();
+    let root = File::open(directory.path()).expect("registered fixture descriptor");
+    let registry = kinds();
+    let names: Vec<_> = registry.iter().map(|kind| kind.name).collect();
+    request_core::serial::initialize_empty(&root, &names, &FixtureDomains)
+        .expect("checked empty store");
+    let store = request_core::serial::open(&root).expect("checked store");
+    let domains = KindSchemas::new(&registry, &FixtureDomains);
+    let id = "a".repeat(64);
+    let source = waiting_compute_record();
+    let request = Request::filed(
+        id.clone(),
+        "door-before-effect".to_owned(),
+        json!({"source_id":source.id(),"record":source.value()}),
+        "worker".to_owned(),
+        "R".to_owned(),
+        1,
+    );
+    let mut write = store
+        .begin_mutation_until(
+            &domains,
+            Instant::now() + Duration::from_secs(30),
+            Duration::from_millis(10),
+        )
+        .expect("filing mutation");
+    file_door_fixture(&mut write, &request, &source);
+    write.commit().expect("filed request");
+    let mut effect = departure_effect(&source);
+    effect
+        .as_object_mut()
+        .expect("effect object")
+        .remove("compute");
+    let command = ValidatedServiceCommand::parse(
+        ServiceAction::DoorWithdraw,
+        &json!({"schema":1,"id":id,"effect":effect}),
+    )
+    .expect("withdrawal document");
+    for sequence in 2..=3 {
+        let mut write = store
+            .begin_mutation_until(
+                &domains,
+                Instant::now() + Duration::from_secs(30),
+                Duration::from_millis(10),
+            )
+            .expect("withdrawal mutation");
+        let before = write.request(&id).expect("checked row").expect("request");
+        let operation = format!("{sequence:032x}");
+        let mut stage = OwnerStage::new(&mut write, &operation);
+        stage
+            .stage_service(&DoorService, &command, Some(&before))
+            .expect("normalized withdrawal");
+        drop(stage);
+        write.commit().expect("withdrawal commit");
+    }
+    let write = store
+        .begin_mutation_until(
+            &domains,
+            Instant::now() + Duration::from_secs(30),
+            Duration::from_millis(10),
+        )
+        .expect("read mutation");
+    let current = write.request(&id).expect("checked row").expect("request");
+    assert_eq!(current.current["history_tip"], 1);
+    assert_eq!(
+        current.body["record"]["effect"]["compute"],
+        source.value()["effect"]["compute"]
+    );
+    assert_eq!(current.current["service_result"], Value::Null);
+    drop(write);
+
+    let other_id = "b".repeat(64);
+    let mut other_value = source.value().clone();
+    other_value["id"] = json!("R:1b");
+    let other_source = execute_command::door_record::DoorRecord::decode(other_value)
+        .expect("other compute record");
+    let mut other = Request::filed(
+        other_id.clone(),
+        "door-before-effect".to_owned(),
+        json!({"source_id":other_source.id(),"record":other_source.value()}),
+        "worker".to_owned(),
+        "R".to_owned(),
+        2,
+    );
+    other
+        .triage_decision(
+            request_core::Decision {
+                answer: json!({"outcome":"allow"}),
+                reason: "fixture".to_owned(),
+            },
+            &registry,
+        )
+        .expect("service pending");
+    let mut write = store
+        .begin_mutation_until(
+            &domains,
+            Instant::now() + Duration::from_secs(30),
+            Duration::from_millis(10),
+        )
+        .expect("other filing mutation");
+    file_door_fixture(&mut write, &other, &other_source);
+    write.commit().expect("other filing");
+    let claim = ValidatedServiceCommand::parse(
+        ServiceAction::DoorClaim,
+        &json!({"schema":1,"id":other_id,"claim":"executor"}),
+    )
+    .expect("claim");
+    let mut effect = departure_effect(&other_source);
+    effect
+        .as_object_mut()
+        .expect("effect object")
+        .remove("compute");
+    let effect = ValidatedServiceCommand::parse(
+        ServiceAction::DoorEffect,
+        &json!({"schema":1,"id":other_id,"claim":"executor","result":effect}),
+    )
+    .expect("effect");
+    let reply = ValidatedServiceCommand::parse(
+        ServiceAction::DoorReply,
+        &json!({"schema":1,"id":other_id,"final_write":"failed"}),
+    )
+    .expect("reply");
+    for (number, command) in [claim, effect, reply].iter().enumerate() {
+        let mut write = store
+            .begin_mutation_until(
+                &domains,
+                Instant::now() + Duration::from_secs(30),
+                Duration::from_millis(10),
+            )
+            .expect("claimed compute mutation");
+        let before = write
+            .request(&other_id)
+            .expect("checked row")
+            .expect("request");
+        let operation = format!("{:032x}", number + 4);
+        let mut stage = OwnerStage::new(&mut write, &operation);
+        stage
+            .stage_service(&DoorService, command, Some(&before))
+            .expect("claimed compute transition");
+        drop(stage);
+        write.commit().expect("claimed compute commit");
+    }
+}
+
+/// ´test:unit:door-reply-association-agrees-with-request-core´
+#[test]
+fn door_reply_association_agrees_with_request_core() {
+    let result = json!({"outcome":"refused","reason":"waiter-gone","performed":false});
+    assert!(request_core::is_waiter_gone_completion(&result));
+    assert!(execute_command::record::is_waiter_gone_completion(&result));
+    assert_eq!(
+        execute_command::record::DoorReplyAssociation::from_checked_row(
+            "door-before-effect",
+            Some("departed:request"),
+            Some(&result),
+            true
+        ),
+        Ok(execute_command::record::DoorReplyAssociation::Withdrawal)
+    );
+    let changed = json!({"outcome":"refused","reason":"waiter-gone","performed":true});
+    assert!(!request_core::is_waiter_gone_completion(&changed));
+    assert!(!execute_command::record::is_waiter_gone_completion(
+        &changed
+    ));
+}
+
+/// ´test:unit:door-owner-refuses-changed-record-source´
+#[test]
+fn door_owner_refuses_changed_record_source() {
+    let directory = FixtureRoot::new();
+    let root = File::open(directory.path()).expect("registered fixture descriptor");
+    let registry = kinds();
+    let names: Vec<_> = registry.iter().map(|kind| kind.name).collect();
+    request_core::serial::initialize_empty(&root, &names, &FixtureDomains)
+        .expect("checked empty store");
+    let store = request_core::serial::open(&root).expect("checked store");
+    let domains = KindSchemas::new(&registry, &FixtureDomains);
+    let id = "a".repeat(64);
+    let source = waiting_door_record();
+    let request = Request::filed(
+        id.clone(),
+        "door-before-effect".to_owned(),
+        json!({"source_id":source.id(),"record":source.value()}),
+        "worker".to_owned(),
+        "R".to_owned(),
+        1,
+    );
+    let mut write = store
+        .begin_mutation_until(
+            &domains,
+            Instant::now() + Duration::from_secs(30),
+            Duration::from_millis(10),
+        )
+        .expect("filing mutation");
+    file_door_fixture(&mut write, &request, &source);
+    write.commit().expect("filed request");
+    let mut changed = source.value().clone();
+    changed["worker_uid"] = json!(3001);
+    let changed =
+        execute_command::door_record::DoorRecord::decode(changed).expect("changed decoded record");
+    let mut write = store
+        .begin_mutation_until(
+            &domains,
+            Instant::now() + Duration::from_secs(30),
+            Duration::from_millis(10),
+        )
+        .expect("changed source mutation");
+    let before = write.request(&id).expect("checked row").expect("request");
+    let mut next = checked_request(&before).expect("domain request");
+    next.body["record"] = changed.value().clone();
+    let operation = "2".repeat(32);
+    let mut stage = OwnerStage::new(&mut write, &operation);
+    let error = stage
+        .stage_door_record(&before, &next, &changed)
+        .expect_err("immutable source change");
+    assert_eq!(error.class, "requests-source-conflict");
+    assert!(stage.finish().is_err());
+}
+
 fn file_door_fixture(
     write: &mut Mutation<'_>,
     request: &Request,
@@ -848,6 +1085,33 @@ fn departure_effect(source: &execute_command::door_record::DoorRecord) -> Value 
     effect
 }
 
+fn reply_to_departed(
+    store: &request_core::serial::Opened,
+    domains: &KindSchemas<'_, '_>,
+    id: &str,
+    operation: &str,
+) {
+    let reply = ValidatedServiceCommand::parse(
+        ServiceAction::DoorReply,
+        &json!({"schema":1,"id":id,"final_write":"failed"}),
+    )
+    .expect("closed reply");
+    let mut write = store
+        .begin_mutation_until(
+            domains,
+            Instant::now() + Duration::from_secs(30),
+            Duration::from_millis(10),
+        )
+        .expect("reply mutation");
+    let prior = write.request(id).expect("checked row").expect("request");
+    let mut stage = OwnerStage::new(&mut write, operation);
+    stage
+        .stage_service(&DoorService, &reply, Some(&prior))
+        .expect("departed reply");
+    drop(stage);
+    write.commit().expect("departed reply commit");
+}
+
 /// ´test:unit:door-owner-completes-departure-in-either-order´
 #[test]
 #[allow(clippy::too_many_lines)] // Both orderings use the same setup and replay assertion.
@@ -885,6 +1149,30 @@ fn door_owner_completes_departure_in_either_order() {
             &json!({"schema":1,"id":id,"effect":departure_effect(&source)}),
         )
         .expect("closed withdrawal");
+        let mut performed = departure_effect(&source);
+        performed["state"] = json!("completed");
+        let invalid = ValidatedServiceCommand::parse(
+            ServiceAction::DoorWithdraw,
+            &json!({"schema":1,"id":id,"effect":performed}),
+        )
+        .expect("closed performed document");
+        let mut write = store
+            .begin_mutation_until(
+                &domains,
+                Instant::now() + Duration::from_secs(30),
+                Duration::from_millis(10),
+            )
+            .expect("invalid withdrawal mutation");
+        let before = write.request(&id).expect("checked row").expect("request");
+        let operation = "d".repeat(32);
+        let mut stage = OwnerStage::new(&mut write, &operation);
+        assert!(
+            stage
+                .stage_service(&DoorService, &invalid, Some(&before))
+                .is_err()
+        );
+        assert!(stage.finish().is_err());
+        drop(write);
 
         for (index, decide) in [decision_first, !decision_first].into_iter().enumerate() {
             let mut write = store
@@ -917,7 +1205,11 @@ fn door_owner_completes_departure_in_either_order() {
             }
             drop(stage);
             write.commit().expect("departure commit");
+            if !decide {
+                reply_to_departed(&store, &domains, &id, &format!("{:032x}", index + 10));
+            }
         }
+        reply_to_departed(&store, &domains, &id, &"f".repeat(32));
         let mut write = store
             .begin_mutation_until(
                 &domains,
@@ -940,6 +1232,32 @@ fn door_owner_completes_departure_in_either_order() {
                 .is_some_and(request_core::is_waiter_gone_completion)
         );
         assert_eq!(current.body["record"]["effect"]["state"], "interrupted");
+        assert_eq!(
+            current.body["record"]["effect"]["ending"]["final_write"],
+            "failed"
+        );
+        let effect = ValidatedServiceCommand::parse(
+            ServiceAction::DoorEffect,
+            &json!({"schema":1,"id":id,"claim":"executor","result":departure_effect(&source)}),
+        )
+        .expect("closed effect");
+        let operation = "e".repeat(32);
+        let mut stage = OwnerStage::new(&mut write, &operation);
+        assert!(
+            stage
+                .stage_service(&DoorService, &effect, Some(&current))
+                .is_err()
+        );
+        assert!(stage.finish().is_err());
+        drop(write);
+        let mut write = store
+            .begin_mutation_until(
+                &domains,
+                Instant::now() + Duration::from_secs(30),
+                Duration::from_millis(10),
+            )
+            .expect("replay mutation");
+        let current = write.request(&id).expect("checked row").expect("request");
         let previous_tip = current.current["history_tip"].clone();
         let operation = "4".repeat(32);
         let mut stage = OwnerStage::new(&mut write, &operation);

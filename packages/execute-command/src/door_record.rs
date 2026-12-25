@@ -435,16 +435,17 @@ pub struct DoorProjection<'a> {
 /// Whether this terminal effect names a withdrawal made without a service claim.
 #[must_use]
 pub fn unclaimed_withdrawal_effect(effect: &Value) -> bool {
-    matches!(
-        effect["reason"].as_str(),
-        Some(
-            "door-disconnect-refusal"
-                | "door-request-deadline"
-                | "door-abandoned"
-                | "door-handler-ended"
-                | "door-handler-panicked"
+    matches!(effect["state"].as_str(), Some("refused" | "interrupted"))
+        && matches!(
+            effect["reason"].as_str(),
+            Some(
+                "door-disconnect-refusal"
+                    | "door-request-deadline"
+                    | "door-abandoned"
+                    | "door-handler-ended"
+                    | "door-handler-panicked"
+            )
         )
-    )
 }
 
 /// Compare execution effects without the observations overlaid by a reply.
@@ -1539,12 +1540,20 @@ impl DoorRecord {
         self.0
     }
 
+    /// Fill the recorded compute context when a result omits it.
+    #[must_use]
+    pub fn normalized_effect(&self, mut effect: Value) -> Value {
+        if self.0["operation"] == "compute" && effect.get("compute").is_none() {
+            effect["compute"] = self.0["effect"]["compute"].clone();
+        }
+        effect
+    }
+
     /// Record one compute or no-effect outcome while preserving the request's label.
     ///
     /// # Errors
-    ///
     /// Refuses a second outcome or an invalid effect document.
-    pub fn record_effect(&mut self, mut effect: Value) -> Result<(), RecordError> {
+    pub fn record_effect(&mut self, effect: Value) -> Result<(), RecordError> {
         if self.0["effect"]["state"] != "pending" {
             return Err(refusal(
                 RecordErrorKind::RequestsStateRefusal,
@@ -1552,9 +1561,7 @@ impl DoorRecord {
             ));
         }
         let mut changed = self.0.clone();
-        if self.0["operation"] == "compute" && effect.get("compute").is_none() {
-            effect["compute"] = self.0["effect"]["compute"].clone();
-        }
+        let effect = self.normalized_effect(effect);
         if self.0["operation"] == "compute"
             && effect["compute"]["words"] != self.0["effect"]["compute"]["words"]
         {

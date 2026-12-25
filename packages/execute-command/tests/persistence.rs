@@ -642,7 +642,6 @@ fn door_reply_requires_the_checked_request_and_result() {
             Some("claim"),
             Some(&result),
             false,
-            |_| false,
         )
         .expect("claimed result"),
         final_write: FinalWriteObservation::SucceededLocally,
@@ -666,13 +665,7 @@ fn door_reply_requires_the_checked_request_and_result() {
         Err(DoorReplyEvidenceError::ResultNotRecorded),
     );
     assert_eq!(
-        DoorReplyAssociation::from_checked_row(
-            "door-before-effect",
-            Some("claim"),
-            None,
-            false,
-            |_| false
-        ),
+        DoorReplyAssociation::from_checked_row("door-before-effect", Some("claim"), None, false,),
         Err(DoorReplyEvidenceError::ResultNotRecorded)
     );
     assert!(
@@ -682,7 +675,6 @@ fn door_reply_requires_the_checked_request_and_result() {
                 None,
                 None,
                 true,
-                |_| false,
             )
             .expect("withdrawn"),
             ..evidence
@@ -696,7 +688,6 @@ fn door_reply_requires_the_checked_request_and_result() {
                 None,
                 None,
                 false,
-                |_| false,
             )
             .expect("nonservice"),
             ..evidence
@@ -704,7 +695,7 @@ fn door_reply_requires_the_checked_request_and_result() {
         .is_ok()
     );
     assert_eq!(
-        DoorReplyAssociation::from_checked_row("door-before-effect", None, None, false, |_| false),
+        DoorReplyAssociation::from_checked_row("door-before-effect", None, None, false),
         Err(DoorReplyEvidenceError::AssociationMismatch)
     );
     assert_eq!(
@@ -713,7 +704,6 @@ fn door_reply_requires_the_checked_request_and_result() {
             Some("claim"),
             Some(&result),
             false,
-            |_| false,
         ),
         Err(DoorReplyEvidenceError::AssociationMismatch)
     );
