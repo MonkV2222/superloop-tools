@@ -2328,10 +2328,11 @@ mod tests {
         drop(write.take_accessed_keys());
         write.prepare_totals().expect("affected charge preparation");
         let charge_reads = write.take_accessed_keys();
+        // The current row was checked earlier in this mutation and is cached.
         assert!(
             charge_reads
                 .iter()
-                .any(|key| key.table() == Table::Requests)
+                .all(|key| key.table() != Table::Requests)
         );
         assert!(charge_reads.iter().all(|key| key.table() != Table::History));
         assert!(
