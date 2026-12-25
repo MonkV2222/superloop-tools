@@ -1,7 +1,5 @@
 //! Closed door service documents; checked values remain with the live owner.
 
-#![allow(dead_code)] // Internal staging has no dispatched door caller until contribution staging.
-
 use execute_command::door_record::{
     DoorRecord, same_execution_effect, unclaimed_withdrawal_effect,
 };

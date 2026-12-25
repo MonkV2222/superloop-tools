@@ -97,6 +97,16 @@ impl<'stage, 'store> OwnerStage<'stage, 'store> {
         next: &Request,
         caller: &CallerRole,
     ) -> Result<u64, Error> {
+        if matches!(
+            next.kind.as_str(),
+            "door-before-effect" | "door-after-effect"
+        ) {
+            self.failed = true;
+            return Err(Error::new(
+                "requests-kind",
+                "door decision requires door projection",
+            ));
+        }
         let ordinal = super::stage_decided(self.write, before, next, self.operation_id, caller)
             .inspect_err(|_| self.failed = true)?;
         self.record(next, ordinal);
@@ -107,7 +117,6 @@ impl<'stage, 'store> OwnerStage<'stage, 'store> {
     ///
     /// # Errors
     /// Refuses a wrong record, decision or prior source and poisons this batch.
-    #[allow(dead_code)] // Called by the checked decision entry when slice 1.4 connects it.
     pub(crate) fn stage_door_decided(
         &mut self,
         before: &CheckedRequest,
@@ -123,6 +132,35 @@ impl<'stage, 'store> OwnerStage<'stage, 'store> {
         self.named.push(next.id.clone());
         self.outcomes
             .push(json!({"request_id":next.id,"ordinal":ordinal}));
+    }
+
+    /// File the checked door body and its first contribution in one mutation.
+    ///
+    /// # Errors
+    /// Refuses a wrong record binding or any serial staging failure.
+    pub(crate) fn stage_door_filed(&mut self, next: &Request) -> Result<u64, Error> {
+        let result = (|| {
+            let record = execute_command::door_record::DoorRecord::decode(
+                next.body
+                    .get("record")
+                    .ok_or_else(|| super::failure("door record absent"))?
+                    .clone(),
+            )
+            .map_err(|error| Error::new(error.kind.name(), error.detail))?;
+            if next.body.get("source_id").and_then(Value::as_str) != Some(record.id()) {
+                return Err(super::failure("door source identity differs from record"));
+            }
+            let ordinal =
+                super::stage_current_change(self.write, None, next, self.operation_id, None)?;
+            super::contribution::stage(self.write, &next.id, None, &record, ordinal, false)?;
+            Ok::<_, Error>(ordinal)
+        })();
+        if result.is_err() {
+            self.failed = true;
+        }
+        let ordinal = result?;
+        self.record(next, ordinal);
+        Ok(ordinal)
     }
 
     /// Stage a checked door body together with its common current and history row.

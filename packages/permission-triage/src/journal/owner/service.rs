@@ -6,14 +6,12 @@ pub(super) mod door;
 mod gateway;
 
 #[cfg(test)]
-mod tests;
+pub mod tests;
 
 /// Stages checked gateway transitions without owning a transaction or effect.
-#[allow(dead_code)] // The owner wires this stager into its service entry separately.
 pub(super) struct GatewayService;
 
-/// Internal door transitions; the addressed service entry stays unavailable.
-#[allow(dead_code)] // Installed entry selection waits for contribution staging.
+/// Internal door transitions for the checked library entry.
 pub(super) struct DoorService;
 
 impl ServiceStager for DoorService {

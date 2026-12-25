@@ -570,14 +570,12 @@ fn stage_current_change_inner(
 
 /// A service stage returns one of the existing closed domain results. The
 /// result is provisional until the common owner entry commits it.
-#[allow(dead_code)] // The service entry consumes this after the module is wired.
 #[derive(Debug)]
 pub struct StagedServiceAnswer {
     result: ServiceResult,
     newly_acquired: bool,
 }
 
-#[allow(dead_code)] // Constructors are used by the subordinate service module.
 impl StagedServiceAnswer {
     pub(crate) const fn claimed(newly_acquired: bool) -> Self {
         Self {
@@ -602,14 +600,12 @@ impl StagedServiceAnswer {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // Converted by the service entry when wired.
 enum ServiceResult {
     Claimed(bool),
     Completed,
     WaiterGone,
 }
 
-#[allow(dead_code)] // Service results have the same closed forms as the installed helper.
 impl ServiceResult {
     fn into_value(self) -> Value {
         match self {
@@ -622,7 +618,6 @@ impl ServiceResult {
 
 /// The owner validates the command and authority; the subordinate service
 /// module supplies only the domain transition within the borrowed stage.
-#[allow(dead_code)] // Implemented by the separately owned service module.
 pub trait ServiceStager {
     fn stage_service(
         &self,
@@ -633,18 +628,17 @@ pub trait ServiceStager {
 }
 
 /// The closed service document, validated before the stage receives it.
-#[allow(dead_code)] // The command is passed to the subordinate service module.
 pub struct ValidatedServiceCommand {
     action: ServiceAction,
     id: String,
     claim: Option<String>,
     result: Option<Value>,
+    #[allow(dead_code)] // The closed-document equality witness is read by decoder tests.
     document: Value,
     door: Option<service::door::Document>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[allow(dead_code)] // Door and gateway service commands share this closed selector.
 pub enum ServiceAction {
     DoorClaim,
     DoorEffect,
@@ -750,7 +744,6 @@ impl<'de> Deserialize<'de> for UniqueValue {
 
 /// A closed envelope whose named current row remains a precondition, not
 /// authority. The owner checks that row after replay lookup for fresh work.
-#[allow(dead_code)] // Consumed by helper dispatch after the service module is wired.
 pub struct ValidatedServiceEnvelope {
     pub(crate) operation_id: String,
     pub(crate) expected: Value,
@@ -758,7 +751,6 @@ pub struct ValidatedServiceEnvelope {
     pub(crate) input: Value,
 }
 
-#[allow(dead_code)] // The private helper gains the selector after service wiring.
 impl ValidatedServiceEnvelope {
     pub(crate) fn parse(input: &[u8]) -> Result<Self, Error> {
         if input.len() > 64 * 1024 {
@@ -827,9 +819,9 @@ fn service_staging_available(action: ServiceAction) -> Result<(), Error> {
     Ok(())
 }
 
-#[allow(dead_code)] // Called when the service command is wired into the owner.
 impl ValidatedServiceCommand {
     /// Decode the routed service document; door fields have one closed decoder.
+    #[allow(dead_code)] // Direct decoder fixtures avoid constructing a full service envelope.
     pub(crate) fn parse(action: ServiceAction, document: &Value) -> Result<Self, Error> {
         let raw = serde_json::to_string(document).map_err(failure)?;
         Self::parse_raw(action, &raw)
@@ -927,6 +919,7 @@ impl ValidatedServiceCommand {
 
     /// The closed document, including door contribution fields whose nested
     /// interpretation belongs to the shared record domain.
+    #[allow(dead_code)] // Used by the decoder's round-trip fixture.
     pub(crate) const fn document(&self) -> &Value {
         &self.document
     }
@@ -1016,7 +1009,6 @@ fn approval_member(
     write.change_approval(&key, None, Some(&value))
 }
 
-#[allow(dead_code)] // The door decision entry waits for contribution staging in slice 1.4.
 #[allow(clippy::indexing_slicing)] // Decoded door records have the three named source fields.
 fn door_label_source_fields<'a>(record: &'a DoorRecord, treatment: &'a str) -> [&'a str; 4] {
     [
@@ -1027,7 +1019,6 @@ fn door_label_source_fields<'a>(record: &'a DoorRecord, treatment: &'a str) -> [
     ]
 }
 
-#[allow(dead_code)] // The door decision entry waits for contribution staging in slice 1.4.
 #[allow(clippy::indexing_slicing)] // Label objects are decoded before source membership moves.
 fn stage_new_door_label_source(
     write: &mut Mutation<'_>,
@@ -1080,7 +1071,6 @@ fn stage_decided(
     Ok(ordinal)
 }
 
-#[allow(dead_code)] // The door decision entry waits for contribution staging in slice 1.4.
 #[allow(clippy::indexing_slicing)] // The stored body and projected decision have checked shapes.
 fn stage_door_decided(
     write: &mut Mutation<'_>,
@@ -1321,7 +1311,6 @@ fn approval_candidate(
     Ok(ApprovalStep::Select)
 }
 
-#[allow(dead_code)] // The service reply uses the invocation-only fields when wired.
 struct AddressedMutationAnswer {
     result: Value,
     replayed: bool,
@@ -1441,7 +1430,14 @@ fn stage_addressed_change(
                 return Err(failure("permission filing source binding"));
             }
             let journal_event = (record.kind == "permission-case").then_some(&record.body);
-            stage.stage_current(None, record, journal_event)?;
+            if matches!(
+                record.kind.as_str(),
+                "door-before-effect" | "door-after-effect"
+            ) {
+                stage.stage_door_filed(record)?;
+            } else {
+                stage.stage_current(None, record, journal_event)?;
+            }
             Ok(json!({"filed":1}))
         }
         AddressedChange::Triage(document) => {
@@ -1467,7 +1463,14 @@ fn stage_addressed_change(
             for (before, next) in befores.iter().zip(&selected.requests) {
                 let old = checked_request(before)?;
                 checked_change_authority(journal, caller, command.name(), Some(&old), next)?;
-                stage.stage_decided(before, next, caller)?;
+                if matches!(
+                    next.kind.as_str(),
+                    "door-before-effect" | "door-after-effect"
+                ) {
+                    stage.stage_door_decided(before, next)?;
+                } else {
+                    stage.stage_decided(before, next, caller)?;
+                }
             }
             Ok(result)
         }
@@ -1482,7 +1485,14 @@ fn stage_addressed_change(
             next.review_at_with_index(now_ns, |review_id| stage.review_id_occupied(id, review_id))?;
             let old = checked_request(&before)?;
             checked_change_authority(journal, caller, command.name(), Some(&old), &next)?;
-            let ordinal = stage.stage_current(Some(&before), &next, None)?;
+            let ordinal = if matches!(
+                next.kind.as_str(),
+                "door-before-effect" | "door-after-effect"
+            ) {
+                stage.stage_door_decided(&before, &next)?
+            } else {
+                stage.stage_current(Some(&before), &next, None)?
+            };
             stage.complete_request_result(&next, ordinal)
         }
         AddressedChange::Adjudicate(document) => {
@@ -1500,7 +1510,14 @@ fn stage_addressed_change(
             let next = selected.adjudicate(document, &registry)?;
             let old = checked_request(&before)?;
             checked_change_authority(journal, caller, command.name(), Some(&old), &next)?;
-            let ordinal = stage.stage_decided(&before, &next, caller)?;
+            let ordinal = if matches!(
+                next.kind.as_str(),
+                "door-before-effect" | "door-after-effect"
+            ) {
+                stage.stage_door_decided(&before, &next)?
+            } else {
+                stage.stage_decided(&before, &next, caller)?
+            };
             stage.complete_request_result(&next, ordinal)
         }
     }
@@ -1597,8 +1614,58 @@ impl super::ReviewJournal {
         admit: impl FnOnce(&request_core::serial::PreparedTotals) -> Result<(), Error>,
     ) -> Result<Value, Error> {
         let envelope = ValidatedServiceEnvelope::parse(input)?;
+        service_staging_available(envelope.command.action())?;
+        self.addressed_service_inner(caller, loop_entry, nested, &envelope, stager, due, admit)
+    }
+
+    /// Apply a closed door command through the same checked owner mutation as
+    /// other addressed service commands. The installed helper has no selector for it.
+    ///
+    /// # Errors
+    /// Refuses a wrong command, authority, preimage, admission or commit.
+    #[allow(clippy::too_many_arguments)] // The selected loop and admission are independent checks.
+    pub fn addressed_door_service(
+        &self,
+        caller: &CallerRole,
+        loop_entry: &crate::role::RegistryEntry,
+        nested: &dyn NestedSchemas,
+        input: &[u8],
+        due: Instant,
+        admit: impl FnOnce(&request_core::serial::PreparedTotals) -> Result<(), Error>,
+    ) -> Result<Value, Error> {
+        let envelope = ValidatedServiceEnvelope::parse(input)?;
+        if !matches!(
+            envelope.command.action(),
+            ServiceAction::DoorClaim
+                | ServiceAction::DoorEffect
+                | ServiceAction::DoorWithdraw
+                | ServiceAction::DoorReply
+        ) {
+            return Err(failure("door command required"));
+        }
+        self.addressed_service_inner(
+            caller,
+            loop_entry,
+            nested,
+            &envelope,
+            &service::DoorService,
+            due,
+            admit,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)] // The selected loop and admission are independent checks.
+    fn addressed_service_inner(
+        &self,
+        caller: &CallerRole,
+        loop_entry: &crate::role::RegistryEntry,
+        nested: &dyn NestedSchemas,
+        envelope: &ValidatedServiceEnvelope,
+        stager: &impl ServiceStager,
+        due: Instant,
+        admit: impl FnOnce(&request_core::serial::PreparedTotals) -> Result<(), Error>,
+    ) -> Result<Value, Error> {
         let command = &envelope.command;
-        service_staging_available(command.action())?;
         let operation_input = json!({"command":command.action().name(),"document":envelope.input});
         let answer = run_addressed_mutation(
             &self.journal,
@@ -4511,10 +4578,11 @@ mod addressed_tests {
         let root = File::open(directory.path()).expect("registered descriptor");
         let reader = request_core::serial::open_read_only(&root).expect("checked reader");
         let id = "a".repeat(64);
+        let source = super::service::tests::waiting_door_record();
         let filed = Request::filed(
             id.clone(),
             "door-after-effect".to_owned(),
-            json!({"source_id":"R:1","record":{"id":"R:1"}}),
+            json!({"source_id":source.id(),"record":source.value()}),
             "worker".to_owned(),
             "R".to_owned(),
             1,
@@ -4715,10 +4783,13 @@ mod addressed_tests {
         let ids = ["a".repeat(64), "b".repeat(64)];
         for (index, id) in ids.iter().enumerate() {
             let source = format!("R:{index}");
+            let mut record = super::service::tests::waiting_door_record().value().clone();
+            record["id"] = json!(source);
+            let record = DoorRecord::decode(record).expect("door fixture");
             let filed = Request::filed(
                 id.clone(),
                 "door-after-effect".to_owned(),
-                json!({"source_id":source,"record":{"id":source}}),
+                json!({"source_id":record.id(),"record":record.value()}),
                 "worker".to_owned(),
                 "R".to_owned(),
                 1,
@@ -4820,7 +4891,9 @@ mod addressed_tests {
                     value.as_array().is_some_and(Vec::is_empty)
                 }
                 request_core::serial::DomainValue::Payload { .. }
-                | request_core::serial::DomainValue::DecisionAnswer { .. } => value.is_object(),
+                | request_core::serial::DomainValue::DecisionAnswer { .. }
+                | request_core::serial::DomainValue::LearnedGroup
+                | request_core::serial::DomainValue::LearnedHistory => value.is_object(),
                 _ => false,
             }
         }

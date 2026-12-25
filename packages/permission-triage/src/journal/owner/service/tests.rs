@@ -50,7 +50,13 @@ impl NestedSchemas for FixtureDomains {
     fn valid(&self, domain: DomainValue<'_>, value: &Value) -> bool {
         match domain {
             DomainValue::ModeSettings => value.as_array().is_some_and(Vec::is_empty),
-            DomainValue::Payload { .. }
+            DomainValue::OperationDocument {
+                command: "claim" | "effect" | "withdraw" | "reply" | "triage",
+            }
+            | DomainValue::OperationResult {
+                command: "claim" | "effect" | "withdraw" | "reply" | "triage",
+            }
+            | DomainValue::Payload { .. }
             | DomainValue::DecisionAnswer { .. }
             | DomainValue::LearnedGroup
             | DomainValue::LearnedHistory => value.is_object(),
@@ -145,7 +151,7 @@ fn pending() -> Request {
     record
 }
 
-fn waiting_door_record() -> execute_command::door_record::DoorRecord {
+pub fn waiting_door_record() -> execute_command::door_record::DoorRecord {
     use execute_command::{door_record::ModeSetting, policy::DoorMode};
     let first = ModeSetting::first(DoorMode::Audit, DoorMode::Audit, "owner", "fixture", "1")
         .expect("mode setting");
@@ -177,6 +183,244 @@ fn waiting_door_record() -> execute_command::door_record::DoorRecord {
         value[key] = Value::Null;
     }
     execute_command::door_record::DoorRecord::decode(value).expect("door record")
+}
+
+/// ´test:unit:addressed-door-entry-admission-and-replay´
+#[test]
+#[allow(clippy::too_many_lines)] // One operation proves admission rollback and saved replay.
+fn addressed_door_entry_admission_and_replay() {
+    let directory = FixtureRoot::new();
+    let journal = Journal::from_registered_root(directory.path(), Scope::Loop)
+        .expect("registered fixture root");
+    let root = journal.root_descriptor().expect("registered descriptor");
+    let registry = kinds();
+    let names: Vec<_> = registry.iter().map(|kind| kind.name).collect();
+    request_core::serial::initialize_empty(&root, &names, &FixtureDomains)
+        .expect("checked empty store");
+    let review =
+        Journal::from_registered_descriptor_for_review(root, directory.path(), Scope::Loop);
+    let root = File::open(directory.path()).expect("registered fixture descriptor");
+    let store = request_core::serial::open(&root).expect("checked store");
+    let domains = KindSchemas::new(&registry, &FixtureDomains);
+    let id = "a".repeat(64);
+    let source = waiting_door_record();
+    let mut request = Request::filed(
+        id.clone(),
+        "door-before-effect".to_owned(),
+        json!({"source_id":source.id(),"record":source.value()}),
+        "worker".to_owned(),
+        "R".to_owned(),
+        1,
+    );
+    request
+        .triage_decision(
+            request_core::Decision {
+                answer: json!({"outcome":"allow"}),
+                reason: "fixture".to_owned(),
+            },
+            &registry,
+        )
+        .expect("service pending");
+    let mut write = store
+        .begin_mutation_until(
+            &domains,
+            Instant::now() + Duration::from_secs(30),
+            Duration::from_millis(10),
+        )
+        .expect("filing mutation");
+    file_door_fixture(&mut write, &request, &source);
+    write.commit().expect("filed request");
+    let entry = format!(
+        "LOOP_NAME=alpha\nLOOP_CWD=/workspace/project\nLOOP_SID=main\nLOOP_STATE_ROOT={}\n",
+        directory.path().display()
+    );
+    let entries = std::collections::BTreeMap::from([("alpha.env".to_owned(), entry.into_bytes())]);
+    let role_registry = crate::parse_registry(b"alpha.env\n", &entries);
+    let caller = crate::role::resolve_role(
+        Some(&role_registry),
+        0,
+        "main",
+        "/workspace/project",
+        None,
+        false,
+    );
+    let loop_entry = caller.entry().expect("registered caller");
+    let write = store
+        .begin_mutation_until(
+            &domains,
+            Instant::now() + Duration::from_secs(30),
+            Duration::from_millis(10),
+        )
+        .expect("preimage mutation");
+    let prior = write.request(&id).expect("checked row").expect("request");
+    drop(write);
+    let operation = "2".repeat(32);
+    let envelope = json!({"schema":1,"command":"claim","operation_id":operation,
+        "preimages":{id.clone():prior.current},
+        "document":{"schema":1,"id":id,"claim":"executor"}});
+    let input = serde_json::to_vec(&envelope).expect("closed envelope");
+    let due = || Instant::now() + Duration::from_secs(30);
+    assert_eq!(
+        review
+            .addressed_service(
+                &caller,
+                loop_entry,
+                &FixtureDomains,
+                &input,
+                &DoorService,
+                due(),
+                |_| Ok(())
+            )
+            .expect_err("installed entry stays closed")
+            .class,
+        "request-store-unavailable"
+    );
+    let refusal = review
+        .addressed_door_service(&caller, loop_entry, &FixtureDomains, &input, due(), |_| {
+            Err(Error::new("requests-limit", "fixture admission refusal"))
+        })
+        .expect_err("admission refuses");
+    assert_eq!(refusal.class, "requests-limit");
+    let write = store
+        .begin_mutation_until(&domains, due(), Duration::from_millis(10))
+        .expect("rollback read");
+    assert_eq!(
+        write.request(&id).expect("row").expect("request").current,
+        prior.current
+    );
+    let outcome_key =
+        Key::new(Table::Operations, vec![Field::String(operation)]).expect("operation key");
+    assert!(
+        write
+            .checked_row(&outcome_key)
+            .expect("checked outcome")
+            .is_none()
+    );
+    drop(write);
+    let first = review
+        .addressed_door_service(&caller, loop_entry, &FixtureDomains, &input, due(), |_| {
+            Ok(())
+        })
+        .expect("claim commit");
+    assert_eq!(first["replayed"], false);
+    assert_eq!(first["fresh_claim"], true);
+    let replay = review
+        .addressed_door_service(&caller, loop_entry, &FixtureDomains, &input, due(), |_| {
+            panic!("replay has no admission")
+        })
+        .expect("saved replay");
+    assert_eq!(replay["replayed"], true);
+    assert_eq!(replay["fresh_claim"], false);
+    let mut effect = source.value()["effect"].clone();
+    effect["state"] = json!("completed");
+    effect["ref_check"] = json!("not-applicable");
+    for (number, command, document) in [
+        (
+            3,
+            "effect",
+            json!({"schema":1,"id":id,"claim":"executor","result":effect}),
+        ),
+        (
+            4,
+            "reply",
+            json!({"schema":1,"id":id,"final_write":"failed"}),
+        ),
+    ] {
+        let write = store
+            .begin_mutation_until(&domains, due(), Duration::from_millis(10))
+            .expect("next preimage");
+        let current = write.request(&id).expect("checked row").expect("request");
+        drop(write);
+        let envelope = json!({"schema":1,"command":command,
+            "operation_id":format!("{number:032x}"),
+            "preimages":{id.clone():current.current},"document":document});
+        let result = review
+            .addressed_door_service(
+                &caller,
+                loop_entry,
+                &FixtureDomains,
+                &serde_json::to_vec(&envelope).expect("closed envelope"),
+                due(),
+                |_| Ok(()),
+            )
+            .expect("door command commit");
+        assert_eq!(result["replayed"], false);
+    }
+    let other_id = "b".repeat(64);
+    let mut other_value = source.value().clone();
+    other_value["id"] = json!("R:1b");
+    let other_source =
+        execute_command::door_record::DoorRecord::decode(other_value).expect("other door record");
+    let other = Request::filed(
+        other_id.clone(),
+        "door-before-effect".to_owned(),
+        json!({"source_id":other_source.id(),"record":other_source.value()}),
+        "worker".to_owned(),
+        "R".to_owned(),
+        2,
+    );
+    let mut write = store
+        .begin_mutation_until(&domains, due(), Duration::from_millis(10))
+        .expect("other filing mutation");
+    file_door_fixture(&mut write, &other, &other_source);
+    write.commit().expect("other filed request");
+    let write = store
+        .begin_mutation_until(&domains, due(), Duration::from_millis(10))
+        .expect("withdrawal preimage");
+    let before = write
+        .request(&other_id)
+        .expect("checked row")
+        .expect("request");
+    drop(write);
+    let envelope = json!({"schema":1,"command":"withdraw","operation_id":"5".repeat(32),
+        "preimages":{other_id.clone():before.current},
+        "document":{"schema":1,"id":other_id,"effect":departure_effect(&other_source)}});
+    let result = review
+        .addressed_door_service(
+            &caller,
+            loop_entry,
+            &FixtureDomains,
+            &serde_json::to_vec(&envelope).expect("closed withdrawal"),
+            due(),
+            |_| Ok(()),
+        )
+        .expect("withdrawal commit");
+    assert_eq!(result["result"]["waiter_gone"], true);
+    let write = store
+        .begin_mutation_until(&domains, due(), Duration::from_millis(10))
+        .expect("decision preimage");
+    let prior = write
+        .request(&other_id)
+        .expect("checked row")
+        .expect("withdrawn request");
+    drop(write);
+    let decision = json!({"schema":1,"items":[{"id":other_id,"decision":{
+        "answer":{"outcome":"allow"},"reason":"fixture"}}]});
+    let expected = std::collections::BTreeMap::from([(other_id, prior.current)]);
+    let operation = "6".repeat(32);
+    let first = review
+        .addressed_change(
+            &caller,
+            &FixtureDomains,
+            AddressedChange::Triage(&decision),
+            &expected,
+            &operation,
+            due(),
+            |_| Ok(()),
+        )
+        .expect("door decision commit");
+    let replay = review
+        .addressed_change(
+            &caller,
+            &FixtureDomains,
+            AddressedChange::Triage(&decision),
+            &expected,
+            &operation,
+            due(),
+            |_| panic!("decision replay has no admission"),
+        )
+        .expect("door decision replay");
+    assert_eq!(replay, first);
 }
 
 fn waiting_compute_record() -> execute_command::door_record::DoorRecord {
