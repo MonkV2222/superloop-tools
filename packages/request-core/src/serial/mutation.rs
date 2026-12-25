@@ -471,7 +471,7 @@ enum Preparation {
 
 impl Mutation<'_> {
     pub(super) fn row(&self, key: &Key) -> Result<Option<Value>, Error> {
-        #[cfg(feature = "test-trace")]
+        #[cfg(debug_assertions)]
         super::test_trace::record(super::Access::Read(key.table()));
         #[cfg(test)]
         self.accessed_keys.borrow_mut().push(key.clone());
@@ -714,7 +714,7 @@ impl Mutation<'_> {
                 return Err(Error::new("request-store-schema", "approval match prefix"));
             }
             let (lower, upper) = prefix.bounds();
-            #[cfg(feature = "test-trace")]
+            #[cfg(debug_assertions)]
             super::test_trace::record(super::Access::Range(Table::Approvals));
             #[cfg(test)]
             this.accessed_ranges
@@ -872,7 +872,7 @@ impl Mutation<'_> {
                 return Err(unavailable("membership inspection deadline"));
             }
             let (lower, upper) = prefix.bounds();
-            #[cfg(feature = "test-trace")]
+            #[cfg(debug_assertions)]
             super::test_trace::record(super::Access::Range(prefix.table()));
             #[cfg(test)]
             this.accessed_ranges
@@ -1164,7 +1164,7 @@ impl Mutation<'_> {
         } else {
             table.remove(encoded.as_slice()).map_err(unavailable)?;
         }
-        #[cfg(feature = "test-trace")]
+        #[cfg(debug_assertions)]
         super::test_trace::record(super::Access::Write(key.table()));
         self.charge_delta = charge_delta;
         if let Some(prior) = approval_before {
@@ -2384,7 +2384,7 @@ impl Mutation<'_> {
         metadata_table
             .insert(encoded_generation.as_slice(), generation_bytes.as_slice())
             .map_err(unavailable)?;
-        #[cfg(feature = "test-trace")]
+        #[cfg(debug_assertions)]
         super::test_trace::record(super::Access::Write(Table::Metadata));
         drop(metadata_table);
         let mut policy_table = self
@@ -2396,7 +2396,7 @@ impl Mutation<'_> {
         policy_table
             .insert(encoded_capacity.as_slice(), capacity_bytes.as_slice())
             .map_err(unavailable)?;
-        #[cfg(feature = "test-trace")]
+        #[cfg(debug_assertions)]
         super::test_trace::record(super::Access::Write(Table::Policy));
         drop(policy_table);
         self.transaction

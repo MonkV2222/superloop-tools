@@ -12,9 +12,6 @@ rust-version.workspace = true
 tier = 1
 release-group = "request-core"
 
-[features]
-test-trace = []
-
 [dependencies]
 tracing = { workspace = true }
 nix.workspace = true

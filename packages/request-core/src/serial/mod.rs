@@ -9,10 +9,10 @@ mod object;
 mod open;
 mod read;
 mod schema;
-#[cfg(feature = "test-trace")]
+#[cfg(debug_assertions)]
 mod test_trace;
-#[cfg(feature = "test-trace")]
-pub use test_trace::{Access, take_test_trace};
+#[cfg(debug_assertions)]
+pub use test_trace::{Access, start_test_trace, take_test_trace};
 
 use accounting::entry_charge;
 pub use initial::initial_rows;

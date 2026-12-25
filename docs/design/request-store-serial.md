@@ -705,7 +705,7 @@ The typed door decoder, contribution calculation, checked source replacement/rem
 **Table (Door owner entry row accesses, short and long retained history)** · `tab:requeststore:door-owner-entry-accesses`
 
 |Transition|Reads by table: requests/history/payloads/policy/other|Writes by table: requests/history/payloads/policy/other|Total reads/writes|History ranges|
-|----------|---------------------------------------------------------|----------------------------------------------------------|------------------|--------------|
+|----------|------------------------------------------------------|-------------------------------------------------------|------------------|--------------|
 |Filing|23/7/8/14/22|2/1/1/5/8|74/17|0|
 |Claim|22/9/11/6/17|2/1/0/3/5|65/11|0|
 |Effect|23/9/18/10/21|2/1/2/3/6|81/14|0|
@@ -714,7 +714,7 @@ The typed door decoder, contribution calculation, checked source replacement/rem
 |Decision|21/10/14/11/22|2/1/2/4/7|78/16|0|
 |Repeated claim|1/1/1/0/1|0/0/0/0/0|4/0|0|
 
-The test compares each table separately in a short store and one retaining 80 unrelated requests; every listed number is the same at both sizes. Counts include the owner entry and engine commit, exclude fixture setup, and are row accesses rather than redb page I/O or whole-request latency. The trace is compiled only for tests.
+The test compares each table separately in a short store and one retaining 80 unrelated requests; every listed number is the same at both sizes. Counts include the owner entry and engine commit, exclude fixture setup, and are row accesses rather than redb page I/O or whole-request latency. The trace is compiled only with debug assertions, and the installed release build has no trace code.
 
 The production child-handoff mechanism remains an open decision within (`def:requeststore:program-selection`). The feasibility evidence supports same-open-description comparison and observation of the shared hold after identity drop, but supplies no independently authenticated production reference. Selection owns the receiver and neutral evidence type; installation supplies held inventory/root/wrapper evidence; participants own direct and interpreted execution. Settle it through the end-to-end proposal described below, in the paragraph beginning “The loop-home shared-boundary owner presents”, extending (`req:workercontracts:namespace-anchor-authority`), (`proto:workercontracts:namespace-anchor-handoff`) and (`req:workercontracts:namespace-file-anchors`). Its receiver obtains the reference through the namespace-anchor transport rather than the offered frame and validates the held inventory bytes after identity drop. Its witnesses run through the real child-entry path and both exec forms: substitution of a forged self-consistent pair, fresh-open and unlocked-description refusal, missing comparison support, shared versus exclusive hold, spawn failure and descendant closure. That receiver and its two demonstration routes are the settling work and are not held. Until the proposal is accepted, hold the installer’s adapter to selection’s evidence type, whose concrete shape the interface agreement fixes, and the independent participant implementations. Independent status, owner staging and record work can proceed. No new invariant or alternate storage engine is adopted.
 

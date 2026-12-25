@@ -187,6 +187,7 @@ pub fn waiting_door_record() -> execute_command::door_record::DoorRecord {
 
 /// ´test:unit:addressed-door-entry-admission-and-replay´
 #[test]
+#[cfg(debug_assertions)]
 #[allow(clippy::too_many_lines)] // One operation proves admission rollback and saved replay.
 fn addressed_door_entry_admission_and_replay() {
     let short = addressed_door_cost_case(0);
@@ -219,8 +220,10 @@ fn addressed_door_entry_admission_and_replay() {
     }
 }
 
+#[cfg(debug_assertions)]
 type AccessCounts = std::collections::BTreeMap<(String, String), usize>;
 
+#[cfg(debug_assertions)]
 fn door_accesses(
     into: &mut std::collections::BTreeMap<&'static str, AccessCounts>,
     name: &'static str,
@@ -241,6 +244,7 @@ fn door_accesses(
 }
 
 #[allow(clippy::too_many_lines)] // Reuse the routed entry sequence for both history sizes.
+#[cfg(debug_assertions)]
 fn addressed_door_cost_case(
     extra: usize,
 ) -> std::collections::BTreeMap<&'static str, AccessCounts> {
@@ -284,7 +288,7 @@ fn addressed_door_cost_case(
         }
         write.commit().expect("unrelated retained history");
     }
-    drop(request_core::serial::take_test_trace());
+    request_core::serial::start_test_trace();
     let id = "a".repeat(64);
     let source = waiting_door_record();
     let mut request = Request::filed(
@@ -313,7 +317,7 @@ fn addressed_door_cost_case(
         .expect("filing mutation");
     file_door_fixture(&mut write, &request, &source);
     write.commit().expect("filed request");
-    drop(request_core::serial::take_test_trace());
+    request_core::serial::start_test_trace();
     let entry = format!(
         "LOOP_NAME=alpha\nLOOP_CWD=/workspace/project\nLOOP_SID=main\nLOOP_STATE_ROOT={}\n",
         directory.path().display()
@@ -341,7 +345,7 @@ fn addressed_door_cost_case(
         "R".to_owned(),
         3,
     );
-    drop(request_core::serial::take_test_trace());
+    request_core::serial::start_test_trace();
     review
         .addressed_change(
             &caller,
@@ -406,7 +410,7 @@ fn addressed_door_cost_case(
             .is_none()
     );
     drop(write);
-    drop(request_core::serial::take_test_trace());
+    request_core::serial::start_test_trace();
     let first = review
         .addressed_door_service(&caller, loop_entry, &FixtureDomains, &input, due(), |_| {
             Ok(())
@@ -446,7 +450,7 @@ fn addressed_door_cost_case(
         let envelope = json!({"schema":1,"command":command,
             "operation_id":format!("{number:032x}"),
             "preimages":{id.clone():current.current},"document":document});
-        drop(request_core::serial::take_test_trace());
+        request_core::serial::start_test_trace();
         let result = review
             .addressed_door_service(
                 &caller,
@@ -489,7 +493,7 @@ fn addressed_door_cost_case(
     let envelope = json!({"schema":1,"command":"withdraw","operation_id":"5".repeat(32),
         "preimages":{other_id.clone():before.current},
         "document":{"schema":1,"id":other_id,"effect":departure_effect(&other_source)}});
-    drop(request_core::serial::take_test_trace());
+    request_core::serial::start_test_trace();
     let result = review
         .addressed_door_service(
             &caller,
@@ -514,7 +518,7 @@ fn addressed_door_cost_case(
         "answer":{"outcome":"allow"},"reason":"fixture"}}]});
     let expected = std::collections::BTreeMap::from([(other_id, prior.current)]);
     let operation = "6".repeat(32);
-    drop(request_core::serial::take_test_trace());
+    request_core::serial::start_test_trace();
     let first = review
         .addressed_change(
             &caller,

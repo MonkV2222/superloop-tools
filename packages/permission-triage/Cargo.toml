@@ -41,8 +41,5 @@ serde = { workspace = true }
 nix.workspace = true
 serde_json.workspace = true
 
-[dev-dependencies]
-request-core = { workspace = true, features = ["test-trace"] }
-
 [lints]
 workspace = true
