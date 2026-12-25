@@ -101,6 +101,39 @@ fn door_ending_update_preserves_effect_and_checks_observation() {
     );
 }
 
+/// ´test:unit:reply-keeps-execution-times-and-admits-later-route´
+#[test]
+fn reply_keeps_execution_times_and_admits_later_route() {
+    let mut record = waiting("R", "1a", 3000, Mode::Audit);
+    let mut effect = record.value()["effect"].clone();
+    effect["state"] = json!("completed");
+    effect["ref_check"] = json!("not-applicable");
+    record.record_effect(effect).expect("effect");
+    let route = json!({"receipt_ms":0,"node_start_ms":10,"terminal_ms":20,
+        "final_frame_ms":30,"final_frame_attempts":1,"final_frame_successes":1});
+    record
+        .update_ending(&json!({"final_write":"succeeded-locally"}))
+        .expect("first observation without route");
+    record
+        .update_ending(&json!({"final_write":"succeeded-locally","workspace_route":route}))
+        .expect("later route");
+    let observed = record.value().clone();
+    record
+        .update_ending(&json!({"final_write":"unknown"}))
+        .expect("unknown adds no contradiction");
+    assert_eq!(record.value(), &observed);
+    let mut changed = route.clone();
+    changed["node_start_ms"] = json!(11);
+    assert_eq!(
+        record
+            .update_ending(&json!({"final_write":"succeeded-locally","workspace_route":changed}))
+            .expect_err("execution timing differs")
+            .kind,
+        super::RecordErrorKind::RequestsStateRefusal,
+    );
+    assert_eq!(record.value(), &observed);
+}
+
 /// ´test:unit:reply-observations-do-not-change-execution-identity´
 #[test]
 fn reply_observations_do_not_change_execution_identity() {

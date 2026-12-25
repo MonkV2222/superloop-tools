@@ -1019,18 +1019,35 @@ impl DoorRecord {
     pub fn update_ending(&mut self, ending: &Value) -> Result<(), RecordError> {
         let mut value = self.value().clone();
         let current = &value["effect"]["ending"];
+        let current_route = current.get("workspace_route");
+        let reply_route = ending.get("workspace_route");
+        if current_route.zip(reply_route).is_some_and(|(stored, reply)| {
+            ["receipt_ms", "node_start_ms", "terminal_ms"]
+                .iter()
+                .any(|field| stored[*field] != reply[*field])
+        }) {
+            return Err(refusal(
+                RecordErrorKind::RequestsStateRefusal,
+                "reply execution timing differs",
+            ));
+        }
         if current["final_write"] != "unknown"
+            && ending["final_write"] != "unknown"
             && (current["final_write"] != ending["final_write"]
-                || ending
-                    .get("workspace_route")
-                    .is_some_and(|route| current.get("workspace_route") != Some(route)))
+                || current_route.zip(reply_route).is_some_and(|(stored, reply)| stored != reply))
         {
             return Err(refusal(
                 RecordErrorKind::RequestsStateRefusal,
                 "reply observation differs",
             ));
         }
-        overlay_reply_observation(&mut value["effect"]["ending"], ending, false);
+        if current["final_write"] != "unknown" && ending["final_write"] == "unknown" {
+            if current_route.is_none() && let Some(route) = reply_route {
+                value["effect"]["ending"]["workspace_route"] = route.clone();
+            }
+        } else {
+            overlay_reply_observation(&mut value["effect"]["ending"], ending, false);
+        }
         *self = Self::decode(value)?;
         Ok(())
     }
