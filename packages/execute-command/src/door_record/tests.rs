@@ -538,18 +538,29 @@ fn request_publication_pending_matches_effect_boundary() {
     );
 }
 
-/// ´test:unit:unclaimed-interruption-has-no-output´
+/// ´test:unit:unclaimed-withdrawal-has-no-performance-evidence´
 #[test]
-fn unclaimed_interruption_has_no_output() {
+fn unclaimed_withdrawal_has_no_performance_evidence() {
     let mut effect = waiting("R", "1a", 3000, Mode::Audit).value()["effect"].clone();
-    effect["state"] = json!("interrupted");
-    effect["reason"] = json!("door-abandoned");
-    assert!(super::unclaimed_withdrawal_effect(&effect));
-    for field in ["output_bytes", "stdout_bytes", "stderr_bytes"] {
-        effect[field] = json!(1);
-        assert!(!super::unclaimed_withdrawal_effect(&effect), "{field}");
-        effect[field] = Value::Null;
-        assert!(super::unclaimed_withdrawal_effect(&effect), "{field} null");
-        effect[field] = json!(0);
+    for state in ["refused", "interrupted"] {
+        effect["state"] = json!(state);
+        for reason in [
+            "door-disconnect-refusal",
+            "door-request-deadline",
+            "door-abandoned",
+            "door-handler-ended",
+            "door-handler-panicked",
+        ] {
+            effect["reason"] = json!(reason);
+            assert!(super::unclaimed_withdrawal_effect(&effect), "{state} {reason}");
+            for field in ["output_bytes", "stdout_bytes", "stderr_bytes", "stdin_bytes"] {
+                effect[field] = json!(1);
+                assert!(!super::unclaimed_withdrawal_effect(&effect), "{state} {reason} {field}");
+                effect[field] = Value::Null;
+            }
+            effect["exit_status"] = json!(0);
+            assert!(!super::unclaimed_withdrawal_effect(&effect), "{state} {reason} exit");
+            effect["exit_status"] = Value::Null;
+        }
     }
 }

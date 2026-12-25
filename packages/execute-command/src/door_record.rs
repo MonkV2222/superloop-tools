@@ -446,10 +446,10 @@ pub fn unclaimed_withdrawal_effect(effect: &Value) -> bool {
                     | "door-handler-panicked"
             )
         )
-        && (effect["state"] != "interrupted"
-            || ["output_bytes", "stdout_bytes", "stderr_bytes"]
-                .iter()
-                .all(|field| effect[*field].is_null() || effect[*field] == 0))
+        && ["output_bytes", "stdout_bytes", "stderr_bytes", "stdin_bytes"]
+            .iter()
+            .all(|field| effect[*field].is_null() || effect[*field] == 0)
+        && effect["exit_status"].is_null()
 }
 
 /// Compare execution effects without the observations overlaid by a reply.

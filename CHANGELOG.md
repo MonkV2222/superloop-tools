@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- A door request with output, input bytes or an exit status is no longer treated as an unperformed withdrawal when the lane imports it or publishes its effect; its recorded execution evidence is retained.
+
 ## [0.33.0] - 2026-12-25
 
 **Upgrading from 0.31.0.** Stop here if a loop already uses private Claude: it needs a migration route first. The import requires host-held sources and an empty private source. Without migration, private dispatch refuses `claude-pool-member-absent`.
