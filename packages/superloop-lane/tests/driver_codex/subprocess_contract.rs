@@ -3419,6 +3419,65 @@ fn undeclared_child_status_is_mapped_to_shared_failure() {
 fn codex_usage_stop_preserves_client_text() {
     let pair = r#"{"type":"error","message":"You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 26th, 2026 9:58 PM."}
 {"type":"turn.failed","error":{"message":"You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 26th, 2026 9:58 PM."}}"#;
+    for (suffix, expected) in [
+        (" Try again at 9:58 PM.", "Try again at 9:58 PM"),
+        ("", "Reset unknown."),
+    ] {
+        let harness = Harness::new("short-stop");
+        let run = harness.run_dir("lane");
+        let stream = serde_json::json!({"type":"turn.failed","error":{"message":format!("You've hit your usage limit.{suffix}")}});
+        let mut command = harness.command();
+        command
+            .env("ORACLE_MODE", "usage-stop")
+            .env("ORACLE_EXIT", "1")
+            .env("ORACLE_STREAM", stream.to_string());
+        let result = output(
+            &mut command,
+            &[OsStr::new("-t"), OsStr::new("60"), OsStr::new("prompt")],
+        );
+        assert!(String::from_utf8_lossy(&result.stderr).contains(expected));
+        let sidecar = fs::read_to_string(run.join("rate-limit.txt")).expect("stop");
+        assert_eq!(sidecar.contains("reset_hint"), !suffix.is_empty());
+        assert!(!harness.root().join("codex-home/lane-pool.json").exists());
+    }
+    for limited in [true, false] {
+        let harness = Harness::new("resume-stop");
+        let previous = format!(
+            "{}\n{}\n{pair}\n",
+            r#"{"type":"thread.started","thread_id":"session-1"}"#,
+            r#"{"type":"item.completed","item":{"type":"agent_message","text":"old"}}"#
+        );
+        let run = harness.seed_resume("run", format!("{}\n", previous.len()).as_bytes());
+        fs::write(run.join("events.jsonl"), previous).expect("prior events");
+        fs::write(run.join("rate-limit.txt"), "status=rejected\n").expect("prior");
+        let mut command = harness.command();
+        command
+            .env("ORACLE_MODE", "usage-stop")
+            .env("ORACLE_EXIT", "1")
+            .env("ORACLE_STREAM", if limited { pair } else { "{}" });
+        let result = output(
+            &mut command,
+            &[
+                OsStr::new("-t"),
+                OsStr::new("60"),
+                OsStr::new("-r"),
+                OsStr::new("session-1"),
+                OsStr::new("-d"),
+                argument(&run),
+                OsStr::new("-n"),
+                OsStr::new("work"),
+                OsStr::new("PROCEED"),
+            ],
+        );
+        let diagnostic = String::from_utf8_lossy(&result.stderr);
+        if limited {
+            let (_, rest) = diagnostic.split_once("rate_limited:").expect("limit");
+            assert!(rest.contains("step_message_withheld"), "{diagnostic}");
+        } else {
+            assert!(String::from_utf8_lossy(&result.stdout).contains("verdict=FAILED"));
+            assert!(!run.join("rate-limit.txt").exists());
+        }
+    }
     for exit in ["0", "1"] {
         for count in [1, 2] {
             let harness = Harness::new("usage-stop");

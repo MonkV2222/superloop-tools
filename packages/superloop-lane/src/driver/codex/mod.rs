@@ -933,7 +933,10 @@ mod tests {
             writeln!(file, "{line}").expect("event");
         };
         event("task_started", serde_json::Value::Null);
-        event("item", serde_json::Value::String("x".repeat(2 * 1024 * 1024)));
+        event(
+            "item",
+            serde_json::Value::String("x".repeat(2 * 1024 * 1024)),
+        );
         event(
             "token_count",
             serde_json::json!({"secondary":{"window_minutes":10080,"used_percent":100.0,"resets_at":1_798_322_334}}),
@@ -952,7 +955,10 @@ mod tests {
         file.set_len(length - 1).expect("remove newline");
         let mut tail = vec![0; 1024];
         std::os::unix::fs::FileExt::read_exact_at(&file, &mut tail, length - 1025).expect("tail");
-        let last = tail.iter().rposition(|byte| *byte == b'\n').expect("boundary");
+        let last = tail
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .expect("boundary");
         file.set_len(length - 1024 + last as u64).expect("kill");
         assert_eq!(super::last_turn(&file, 0).expect("open").windows.len(), 1);
         let home = tempfile::tempdir().expect("home");
@@ -972,7 +978,12 @@ mod tests {
             }
         });
         assert_eq!(super::snapshot(home.path()).windows.len(), 1);
-        assert!(super::last_turn(&file, 1_798_128_302_174).expect("old").windows.is_empty());
+        assert!(
+            super::last_turn(&file, 1_798_128_302_174)
+                .expect("old")
+                .windows
+                .is_empty()
+        );
     }
 
     /// ´test:unit:an-unfinished-codex-region-has-no-terminal-result´
