@@ -7,17 +7,19 @@ The backend-independent durable process lifecycle lives in `lane-lifecycle`; thi
 ## Command line · `sec:codexlane:command-line`
 
 ```text
-superloop-lane driver start --backend codex -t BUDGET [-C DIR] [-s SANDBOX] -m MODEL [-e EFFORT]
+superloop-lane driver start --backend codex -t BUDGET [-C DIR] [-s SANDBOX] -m MODEL|series:NAME [-e EFFORT]
            [-n NAME] [--pool-threshold F] [--ignore-pool]
            [--gateway-lane LANE] [--step-letter FILE] PROMPT|-
 superloop-lane driver start --backend codex -t BUDGET -r SESSION -d RUN_DIR [-C DIR] [-s SANDBOX]
-           [-m MODEL|change:MODEL] [-e EFFORT] [-n STEP] [--pool-threshold F]
+           [-m MODEL|series:NAME|change:MODEL] [-e EFFORT] [-n STEP] [--pool-threshold F]
            [--ignore-pool] [--gateway-lane LANE] [--step-letter FILE] MESSAGE|-
 Fresh launch environment: LANE_RUNS_ROOT=/absolute/runs
 Boxed entry also supplies: LANE_RUN_DIR=/absolute/runs/R
 ```
 
 `CODEX_HOME` must be nonempty for host start and resume. An absent or empty value is refused by name before the vendor child starts. Boxed starts and resumes take the child environment, including its home, from `runtime.env`; the boxed driver does not require or inherit a host `CODEX_HOME`.
+
+See the [lane guide](../../../README.md) for `-m series:NAME`.
 
 `--step-letter FILE` saves the letter body as the named step text while retaining the positional pointer as child input, on host and boxed routes alike (`[LANELIFECYCLE-sec:lanelifecycle:resume-boundary]`).
 
