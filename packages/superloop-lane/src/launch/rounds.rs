@@ -1258,7 +1258,9 @@ fn selected_round_model(record: &Value, letter: &[u8]) -> Result<super::LaunchMo
         letter,
         record["model_selection"]["model"].as_str(),
         record["model_selection"]["effort"].as_str(),
-    )?;
+    )?
+    .pinned(&record["model_selection"], record.get("model_request"));
+    // Enforce the protected run’s recorded model (`inv:superlooplane:recorded-model-selects-later-steps`).
     if selection.model != record["model_selection"]["model"]
         || selection.effort != record["model_selection"]["effort"]
     {
@@ -3747,6 +3749,20 @@ mod tests {
         .expect("production resumed launch form");
         assert_eq!(request.round.as_deref(), Some("verify-1"));
         let record = json!({"model_selection":{"model":"gpt-6-sol","effort":"high"}});
+        let mut pinned = record.clone();
+        pinned["model_request"] = json!({"requested":"series:sol"});
+        assert_eq!(
+            selected_round_model(&pinned, b"Model: series:sol")
+                .unwrap()
+                .model,
+            "gpt-6-sol"
+        );
+        assert_eq!(
+            selected_round_model(&pinned, b"Model: series:other")
+                .unwrap_err()
+                .kind,
+            "round-selection"
+        );
         let omitted = selected_round_model(&record, b"Verify the result.\n")
             .expect("recorded selection supplies both missing fields");
         assert_eq!(

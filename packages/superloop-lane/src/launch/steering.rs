@@ -618,7 +618,8 @@ fn declarations(bytes: &[u8], record: &Value) -> Result<bool, LaneError> {
         bytes,
         record["model_selection"]["model"].as_str(),
         record["model_selection"]["effort"].as_str(),
-    )?;
+    )?
+    .pinned(&record["model_selection"], record.get("model_request"));
     if selection.model != record["model_selection"]["model"]
         || selection.effort != record["model_selection"]["effort"]
     {

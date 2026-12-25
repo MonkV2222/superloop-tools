@@ -432,6 +432,7 @@ impl LaunchRequest {
 
 #[derive(Clone, Debug)]
 pub struct LaunchModel {
+    request: Option<Value>,
     model: String,
     effort: String,
     model_source: &'static str,
@@ -492,7 +493,19 @@ impl LaunchModel {
             .ok_or_else(|| {
                 LaneError::input("letter-model", "effort is absent from letter and --effort")
             })?;
-        if model.is_empty()
+        if let Some(family) = model.strip_prefix("series:") {
+            if model.len() > 80
+                || family.is_empty()
+                || !family
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            {
+                return Err(LaneError::input(
+                    "model-selector-invalid",
+                    "use series:NAME with lowercase letters, digits or hyphens",
+                ));
+            }
+        } else if model.is_empty()
             || model.len() > 80
             || !model
                 .bytes()
@@ -510,11 +523,57 @@ impl LaunchModel {
             ));
         }
         Ok(Self {
+            request: None,
             model,
             effort,
             model_source,
             effort_source,
         })
+    }
+
+    fn dispatch(
+        self,
+        prior: Option<&Value>,
+        backend: crate::settings::BoxBackend,
+        home: &Path,
+    ) -> Result<Self, LaneError> {
+        if let Some(record) = prior {
+            let mut selected = self.pinned(&record["model_selection"], record.get("model_request"));
+            selected.request = record.get("model_request").cloned();
+            return Ok(selected);
+        }
+        self.resolve(backend, home)
+    }
+
+    fn resolve(
+        mut self,
+        backend: crate::settings::BoxBackend,
+        home: &Path,
+    ) -> Result<Self, LaneError> {
+        if let Some(family) = self.model.strip_prefix("series:") {
+            if backend != crate::settings::BoxBackend::Codex {
+                return Err(LaneError::input(
+                    "model-selector-invalid",
+                    "use a native client alias or literal model",
+                ));
+            }
+            let resolved = crate::driver::codex::resolve_series(home, family)
+                .map_err(|(kind, detail)| LaneError::input(kind, format!("{detail}; refresh the loop’s Codex sign-in catalogue or use Model: MODEL in the letter or --model MODEL")))?;
+            self.request = Some(json!({"requested":self.model,"catalogue":resolved.catalogue}));
+            self.model = resolved.model;
+        }
+        Ok(self)
+    }
+
+    fn pinned(mut self, saved: &Value, request: Option<&Value>) -> Self {
+        if let Some(evidence) = request
+            && self.model.starts_with("series:")
+            && evidence["requested"] == self.model
+            && let Some(literal) = saved["model"].as_str()
+        {
+            literal.clone_into(&mut self.model);
+        }
+        self
     }
 
     fn record(&self) -> Value {
@@ -2163,6 +2222,9 @@ fn private_argv(
         "--backend".into(),
         backend.name().into(),
     ];
+    if let Some(request) = &selection.request {
+        argv.extend(["--model-request".into(), request.to_string()]);
+    }
     if let Some(declaration) = &request.compute_workspace {
         let digest = match request.expect_digest.as_ref() {
             Some(digest) => digest.clone(),
@@ -4252,7 +4314,12 @@ fn run_with_program(
     let stop = letters::stop_declaration(&letter)?;
     let declared_sources = declared_sources(&letter)?;
     let selection =
-        LaunchModel::select(&letter, request.model.as_deref(), request.effort.as_deref())?;
+        LaunchModel::select(&letter, request.model.as_deref(), request.effort.as_deref())?
+            .dispatch(
+                saved_reservation.as_ref().filter(|_| recovering),
+                selected_backend,
+                &crate::credential::sign_in_dir(owner_home, &request.loop_name),
+            )?;
     plan.select_launch_model(&selection.record())?;
     let image = settings
         .image_digest
@@ -4494,6 +4561,11 @@ fn run_with_program(
         )?;
         let helper_preview = json!({"program":request.podman_bin,"argv":helper_argv(&exe_word, &plan.driver_dir, owner_home, &root)?,"anchor_manifest":{"state":"bound-on-launch","transport":"rights","purposes":crate::container_entry::helper_purposes(selected_backend)}});
         let mut report = json!({"schema":1,"command":"launch","dry_run":true,"observe":request.observe,"enforcing":!request.observe,"plan":preview_plan,"proxy_service":proxy_service,"box_gate":box_gate,"box_probe":box_probe,"bound_source_matrix":bound_source_matrix,"bound_source_probe_identity":"launcher host identity runs rootless Podman with --userns=host; worker and fixed sibling UIDs are selected inside separate probe containers","dead_preparation":dry_recovery,"checks_performed":checks,"checks_on_launch":checks_on_launch,"driver_sha256":driver_sha256,"driver_contract":driver_contract,"entry_interface":entry_version,"selection":{"backend":selected_backend.name(),"worker_uid":worker_uid,"model":selection.record(),"method":"in-process read-only runs-root snapshot under shared lock"},"children_executed":[build::image_inspect_preview(&request.podman_bin, image, owner_home)?],"hash_checks_executed":hash_checks,"prepare_argv":prepare_preview,"setup_argv":setup_preview,"helper_argv":helper_preview,"invocation":{"program":entry,"argv":launch_argv},"environment":environment,"changed":false,"wall_seconds":started.elapsed().as_secs_f64()});
+        if let Some(request) = &selection.request {
+            report["selection"]["model_request"] = request.clone();
+            report["selection"]["resolution"] =
+                json!("Preview only. Dispatch reads the catalogue again.");
+        }
         if let Some(declaration) = &request.compute_workspace {
             report["workspace_declaration_digest"] =
                 json!(workspace::declaration_digest(declaration)?);
@@ -7096,10 +7168,19 @@ pub fn private_make(
     };
     let selection = LaunchModel::select(
         &bytes,
-        expected_selection["model"].as_str(),
+        expected_selection
+            .get("model_request")
+            .and_then(|r| r["requested"].as_str())
+            .or_else(|| expected_selection["model"].as_str()),
         expected_selection["effort"].as_str(),
     )?;
     let declared_sources = declared_sources(&bytes)?;
+    let mut expected = expected_selection.clone();
+    let provenance = expected
+        .as_object_mut()
+        .and_then(|object| object.remove("model_request"));
+    let expected_selection = &expected;
+    let selection = selection.pinned(expected_selection, provenance.as_ref());
     if selection.record() != *expected_selection {
         return Err(LaneError::input(
             "letter-model",
@@ -7161,6 +7242,9 @@ pub fn private_make(
         &skipped_runs,
         door_scope,
     );
+    if let Some(request) = provenance {
+        next["model_request"] = request;
+    }
     next["mail_birth"] = serde_json::to_value(&birth)
         .map_err(|error| LaneError::input("mail-birth", error.to_string()))?;
     let prior = prior_birth;
@@ -7521,7 +7605,9 @@ pub(crate) fn pinned_plan_from_record_admitted(
         &bytes,
         record["model_selection"]["model"].as_str(),
         record["model_selection"]["effort"].as_str(),
-    )?;
+    )?
+    .pinned(&record["model_selection"], record.get("model_request"));
+    // Enforce the protected run’s recorded model (`inv:superlooplane:recorded-model-selects-later-steps`).
     let selection_matches = if record["active_round"] == "dispatch" {
         selection.record() == record["model_selection"]
     } else {
@@ -8836,6 +8922,61 @@ mod tests {
             9
         );
         assert_eq!(preview["anchor_manifest"]["state"], "bound-on-launch");
+    }
+
+    /// ´test:unit:managed-series-pins-the-catalogue-winner´
+    #[test]
+    fn managed_series_pins_the_catalogue_winner() {
+        use crate::settings::BoxBackend;
+        let fixture = tempfile::tempdir().expect("source");
+        let cache = fixture.path().join("models_cache.json");
+        let select = |letter: &[u8]| {
+            super::LaunchModel::select(letter, Some("series:sol"), Some("high")).expect("selector")
+        };
+        let resolve = |letter: &[u8]| select(letter).resolve(BoxBackend::Codex, fixture.path());
+        assert_eq!(resolve(b"").unwrap_err().kind, "model-catalogue");
+        assert!(resolve(b"Model: literal").unwrap().request.is_none());
+        assert!(
+            select(b"")
+                .resolve(BoxBackend::Claude, fixture.path())
+                .is_err()
+        );
+        let fetched = "2024-01-01T00:00:00.123456789Z";
+        let document = json!({"fetched_at":fetched,"client_version":"1","models":[
+            {"slug":"gpt-6.9-sol","visibility":"list"},
+            {"slug":"gpt-6.10-sol","visibility":"list"},
+            {"slug":"gpt-7-sol","visibility":"hide"}
+        ]});
+        std::fs::write(&cache, document.to_string()).unwrap();
+        let launch = resolve(b"Model: series:sol").expect("letter");
+        assert_eq!(launch.model, "gpt-6.10-sol");
+        assert_eq!(
+            launch.request.as_ref().unwrap()["catalogue"]["fetched_at"],
+            fetched
+        );
+        let saved = launch.record();
+        assert_eq!(saved, select(b"Model: gpt-6.10-sol").record());
+        assert_eq!(resolve(b"").unwrap().model, launch.model);
+        let record = json!({"model_selection":saved,"model_request":launch.request});
+        let settle = || {
+            select(b"Model: series:sol")
+                .dispatch(Some(&record), BoxBackend::Codex, fixture.path())
+                .unwrap()
+        };
+        std::fs::write(&cache, document.to_string().replace("6.10", "9.10")).unwrap();
+        assert_eq!(resolve(b"").unwrap().model, "gpt-9.10-sol");
+        assert_eq!(settle().record(), saved);
+        std::fs::remove_file(&cache).unwrap();
+        assert_eq!(settle().request, launch.request);
+        assert_eq!(settle().record(), saved);
+        std::fs::write(&cache, b"{}").unwrap();
+        assert_eq!(resolve(b"").unwrap_err().kind, "model-catalogue");
+        assert_eq!(
+            select(b"Model: series:sol")
+                .pinned(&saved, launch.request.as_ref())
+                .record(),
+            saved
+        );
     }
 
     /// ´test:unit:letter-model-overrides-flags-and-missing-values-refuse´

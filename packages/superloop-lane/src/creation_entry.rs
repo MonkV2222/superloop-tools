@@ -269,6 +269,44 @@ pub(crate) fn preview(backend: BoxBackend) -> serde_json::Value {
         "purposes":purposes,"optional_purposes":&roles[3..]})
 }
 
+fn model_request<'a>(
+    rest: &'a [String],
+    expected: &mut serde_json::Value,
+) -> Result<&'a [String], LaneError> {
+    Ok(match rest {
+        [option, value, tail @ ..] if option == "--model-request" => {
+            let request: serde_json::Value = serde_json::from_str(value)
+                .map_err(|error| LaneError::input("model-selector-invalid", error.to_string()))?;
+            let catalogue = &request["catalogue"];
+            if request.as_object().map(serde_json::Map::len) != Some(2)
+                || catalogue.as_object().map(serde_json::Map::len) != Some(2)
+                || catalogue["client_version"].as_str().is_none()
+                || catalogue["fetched_at"]
+                    .as_str()
+                    .and_then(lane_lifecycle::parse_utc_instant)
+                    .is_none()
+                || !request["requested"]
+                    .as_str()
+                    .and_then(|s| s.strip_prefix("series:"))
+                    .is_some_and(|family| {
+                        !family.is_empty()
+                            && family
+                                .bytes()
+                                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                    })
+            {
+                return Err(LaneError::input(
+                    "model-selector-invalid",
+                    "invalid private series evidence",
+                ));
+            }
+            expected["model_request"] = request;
+            tail
+        }
+        _ => rest,
+    })
+}
+
 fn invoke(
     args: &[String],
     custody: &crate::runtime_entry::Custody,
@@ -305,6 +343,8 @@ fn invoke(
             "private home form is incomplete",
         ));
     };
+    let mut expected = serde_json::json!({"model":model,"effort":effort,"model_source":model_source,"effort_source":effort_source});
+    let rest = model_request(rest, &mut expected)?;
     let (workspace_declaration, rest) = match rest {
         [option, declaration, digest_option, digest, tail @ ..]
             if option == "--compute-workspace" && digest_option == "--workspace-digest" =>
