@@ -3413,10 +3413,26 @@ fn undeclared_child_status_is_mapped_to_shared_failure() {
     assert_eq!(normalize(&harness, &run_dir, &result.stdout), expected);
 }
 
+fn check_unrelated_failure() {
+    let harness = Harness::new("full-account");
+    let run = harness.run_dir("lane");
+    let mut command = harness.command();
+    command.env("ORACLE_MODE", "full-account");
+    let result = output(
+        &mut command,
+        &[OsStr::new("-t"), OsStr::new("60"), OsStr::new("prompt")],
+    );
+    assert!(String::from_utf8_lossy(&result.stdout).contains("verdict=FAILED"));
+    assert!(!run.join("rate-limit.txt").exists());
+    let reading = fs::read_to_string(run.join("codex-reading.json")).expect("reading");
+    assert!(reading.contains("10080"), "{reading}");
+}
+
 /// A usage stop may follow work even when the client exits successfully.
 /// ´test:integration:codex-usage-stop-preserves-client-text´
 #[test]
 fn codex_usage_stop_preserves_client_text() {
+    check_unrelated_failure();
     let pair = r#"{"type":"error","message":"You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 26th, 2026 9:58 PM."}
 {"type":"turn.failed","error":{"message":"You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 26th, 2026 9:58 PM."}}"#;
     for (suffix, expected) in [

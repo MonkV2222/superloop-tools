@@ -122,6 +122,16 @@ case "$ORACLE_MODE" in
         printf '%s\n' '{"type":"thread.started","thread_id":"session-1"}'
         exit "$ORACLE_EXIT"
         ;;
+    full-account)
+        mkdir -p "$CODEX_HOME/sessions"
+        record="$CODEX_HOME/sessions/rollout-test-session-1.jsonl"
+        stamp=$(date -u +%FT%T.%3NZ)
+        printf '%s\n' '{"type":"session_meta","payload":{"id":"session-1","session_id":"session-1"}}' > "$record"
+        printf '{"timestamp":"%s","type":"event_msg","payload":{"type":"task_started","turn_id":"A"}}\n' "$stamp" >> "$record"
+        printf '{"timestamp":"%s","type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","limit_name":null,"primary":{"window_minutes":10080,"used_percent":100,"resets_at":1798322334}}}}\n' "$stamp" >> "$record"
+        printf '%s\n' '{"type":"thread.started","thread_id":"session-1"}' '{"type":"turn.failed","error":{"message":"ordinary failure"}}'
+        exit 1
+        ;;
     usage-stop)
         printf '%s\n' '{"type":"thread.started","thread_id":"session-1"}' "$ORACLE_STREAM"
         exit "$ORACLE_EXIT"
