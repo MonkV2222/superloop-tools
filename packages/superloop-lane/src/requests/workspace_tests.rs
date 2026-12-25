@@ -114,6 +114,7 @@ fn finished_row(
 
 /// ´test:unit:workspace-reply-observation-survives-later-projection´
 #[test]
+#[allow(clippy::too_many_lines)] // Three route-preservation cases share the decoded-record fixture.
 fn workspace_reply_observation_survives_later_projection() {
     let saved = DoorRecord::decode(finished_row(
         "completed",

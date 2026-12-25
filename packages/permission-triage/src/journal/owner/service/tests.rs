@@ -1,3 +1,5 @@
+#![allow(clippy::indexing_slicing)] // Fixture JSON has fixed fields and missing fields should fail visibly.
+
 use super::*;
 use request_core::State;
 use request_core::serial::{DomainValue, KindSchemas, NestedSchemas};
@@ -151,7 +153,7 @@ fn waiting_door_record() -> execute_command::door_record::DoorRecord {
         "mode":"audit","floor":"audit","class_setting":first.value(),
         "loop_setting":first.value(),"would_do":{"decision":"allow","reason":"fixture"},
         "effect":{"state":"pending","reason":null,"exit_status":null,"ref_check":null,
-            "stdin_bytes":0,"bound":16777216,"output_bytes":0,"stdout_bytes":0,
+            "stdin_bytes":0,"bound":16_777_216,"output_bytes":0,"stdout_bytes":0,
             "stderr_bytes":0,"queue_wall_seconds":null,"mediation_wall_seconds":0.0,
             "compute_wall_seconds":0.0,"ending":execute_command::door_record::unobserved_ending()},
         "state":"waiting","mark_reason":null,"review":null,"label":null,"filed_at":"1",
@@ -176,6 +178,7 @@ fn waiting_door_record() -> execute_command::door_record::DoorRecord {
 
 /// ´test:unit:door-owner-stages-changed-body-as-new-payload´
 #[test]
+#[allow(clippy::too_many_lines)] // Keep the claim, refused withdrawal, effect, reply and retry in one fixture.
 fn door_owner_stages_changed_body_as_new_payload() {
     let directory = FixtureRoot::new();
     let root = File::open(directory.path()).expect("registered fixture descriptor");
@@ -372,6 +375,7 @@ fn door_owner_stages_changed_body_as_new_payload() {
 
 /// ´test:unit:door-owner-projects-decision-with-learned-source´
 #[test]
+#[allow(clippy::too_many_lines)] // Filing, decision and non-label claim share one source witness.
 fn door_owner_projects_decision_with_learned_source() {
     let directory = FixtureRoot::new();
     let root = File::open(directory.path()).expect("registered fixture descriptor");
@@ -502,6 +506,7 @@ fn departure_effect(source: &execute_command::door_record::DoorRecord) -> Value 
 
 /// ´test:unit:door-owner-completes-departure-in-either-order´
 #[test]
+#[allow(clippy::too_many_lines)] // Both orderings use the same setup and replay assertion.
 fn door_owner_completes_departure_in_either_order() {
     for decision_first in [true, false] {
         let directory = FixtureRoot::new();
@@ -709,7 +714,7 @@ fn door_owner_late_source_refusal_rolls_back_payload_and_history() {
     let next_payload = Key::new(
         Table::Payloads,
         vec![
-            Field::String(id.clone()),
+            Field::String(id),
             Field::String("body/1".to_owned()),
         ],
     )

@@ -21,6 +21,7 @@ fn record_error(error: execute_command::door_record::RecordError) -> Error {
     Error::new(error.kind.name(), error.detail)
 }
 
+#[allow(clippy::indexing_slicing)] // The selected body is a checked object; decode checks its record.
 fn checked_record(before: &CheckedRequest) -> Result<DoorRecord, Error> {
     let record = DoorRecord::decode(before.body["record"].clone()).map_err(record_error)?;
     if before.body["source_id"] != record.id() {
@@ -33,6 +34,7 @@ fn checked_record(before: &CheckedRequest) -> Result<DoorRecord, Error> {
 ///
 /// # Errors
 /// Refuses a wrong association, checked record, result or prior state.
+#[allow(clippy::indexing_slicing, clippy::too_many_lines)] // Checked record fields and one closed transition stay together.
 pub(super) fn stage(
     owner: &mut OwnerStage<'_, '_>,
     command: &ValidatedServiceCommand,
@@ -133,10 +135,10 @@ pub(super) fn stage(
     if next == prior {
         return Ok(result);
     }
-    if next.body != prior.body {
-        owner.stage_door_record(before, &next, &record)?;
-    } else {
+    if next.body == prior.body {
         owner.stage_current(Some(before), &next, None)?;
+    } else {
+        owner.stage_door_record(before, &next, &record)?;
     }
     Ok(result)
 }

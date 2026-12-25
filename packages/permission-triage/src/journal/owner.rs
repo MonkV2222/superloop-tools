@@ -430,6 +430,7 @@ fn stage_current_change(
     stage_current_change_inner(write, before, next, operation_id, journal_event, None)
 }
 
+#[allow(clippy::indexing_slicing)] // The decoded record and checked door body have fixed fields.
 fn stage_door_record_change(
     write: &mut Mutation<'_>,
     before: &CheckedRequest,
@@ -449,6 +450,7 @@ fn stage_door_record_change(
     stage_current_change_inner(write, Some(before), next, operation_id, None, Some(record))
 }
 
+#[allow(clippy::too_many_lines)] // Keep the new payload, current, history and memberships in one stage.
 fn stage_current_change_inner(
     write: &mut Mutation<'_>,
     before: Option<&CheckedRequest>,
@@ -1009,6 +1011,7 @@ fn approval_member(
 }
 
 #[allow(dead_code)] // The door decision entry waits for contribution staging in slice 1.4.
+#[allow(clippy::indexing_slicing)] // Decoded door records have the three named source fields.
 fn door_label_source_fields<'a>(record: &'a DoorRecord, treatment: &'a str) -> [&'a str; 4] {
     [
         record.value()["class"].as_str().unwrap_or_default(),
@@ -1019,6 +1022,7 @@ fn door_label_source_fields<'a>(record: &'a DoorRecord, treatment: &'a str) -> [
 }
 
 #[allow(dead_code)] // The door decision entry waits for contribution staging in slice 1.4.
+#[allow(clippy::indexing_slicing)] // Label objects are decoded before source membership moves.
 fn stage_new_door_label_source(
     write: &mut Mutation<'_>,
     id: &str,
@@ -1094,6 +1098,7 @@ fn stage_decided(
 }
 
 #[allow(dead_code)] // The door decision entry waits for contribution staging in slice 1.4.
+#[allow(clippy::indexing_slicing)] // The stored body and projected decision have checked shapes.
 fn stage_door_decided(
     write: &mut Mutation<'_>,
     before: &CheckedRequest,

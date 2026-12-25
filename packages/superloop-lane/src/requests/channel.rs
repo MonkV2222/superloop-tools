@@ -1445,7 +1445,7 @@ impl Store {
         }
         record.record_effect(effect.clone())?;
         let (action, document) = if row.service_claim.is_none() {
-            if !unclaimed_withdrawal_effect(&effect) {
+            if !unclaimed_withdrawal_effect(effect) {
                 return Err(core("unjudged effect is not a waiter refusal"));
             }
             ("withdraw", json!({"schema":1,"id":id}))
