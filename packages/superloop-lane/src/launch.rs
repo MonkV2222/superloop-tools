@@ -76,7 +76,7 @@ pub mod rounds;
 pub(crate) mod seed;
 pub mod settle;
 pub mod steering;
-mod thread_files;
+pub(crate) mod thread_files;
 pub(crate) mod workspace;
 
 #[derive(Clone, Debug, Eq, PartialEq)]

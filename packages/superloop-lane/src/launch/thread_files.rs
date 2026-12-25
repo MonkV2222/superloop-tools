@@ -70,7 +70,7 @@ pub(super) fn inspect(plan: &crate::plan::Plan, thread: Option<&str>) -> Result<
     for root in &roots {
         if let Some(directory) = open(&home, Path::new(root), OFlag::O_RDONLY | OFlag::O_DIRECTORY)?
         {
-            present |= scan(&directory, backend, thread, worker, 0, &mut remaining)?;
+            present |= scan(&directory, backend, thread, worker, 0, &mut remaining, &mut |_, _| Ok(()))?;
         }
     }
     Ok(
@@ -86,6 +86,7 @@ fn scan(
     worker: u64,
     depth: usize,
     remaining: &mut usize,
+    visit: &mut impl FnMut(&std::fs::File, &Path) -> Result<(), LaneError>,
 ) -> Result<bool, LaneError> {
     if depth > 5 {
         return Err(refusal("session directory depth exceeds 5"));
@@ -113,7 +114,7 @@ fn scan(
                 BoxBackend::Codex => {
                     let child = open(&file, Path::new("."), OFlag::O_RDONLY | OFlag::O_DIRECTORY)?
                         .ok_or_else(|| refusal("session directory vanished"))?;
-                    present |= scan(&child, backend, thread, worker, depth + 1, remaining)?;
+                    present |= scan(&child, backend, thread, worker, depth + 1, remaining, visit)?;
                 }
                 BoxBackend::Claude => {}
             }
@@ -127,7 +128,10 @@ fn scan(
             if matches && u64::from(meta.uid()) != worker {
                 return Err(refusal("session file owner differs from worker"));
             }
-            present |= matches;
+            if matches {
+                visit(directory, Path::new(name))?;
+                present = true;
+            }
         } else {
             return Err(refusal(
                 "session entry is neither a regular file nor directory",
@@ -138,7 +142,66 @@ fn scan(
 }
 
 #[cfg(test)]
+/// Pin one rollout without retaining creator metadata.
+pub(crate) fn rollout(home: &Path, thread: &str) -> Option<std::fs::File> {
+    use std::io::{BufRead, BufReader, Read};
+
+    #[derive(serde::Deserialize)]
+    struct Header {
+        r#type: String,
+        payload: Identity,
+    }
+    #[derive(serde::Deserialize)]
+    struct Identity {
+        id: String,
+        session_id: String,
+    }
+    let owner = nix::unistd::Uid::effective().as_raw();
+    let root = std::fs::File::from(crate::home::pin_parent(home, owner).ok()?);
+    let sessions = open(&root, Path::new("sessions"), OFlag::O_RDONLY | OFlag::O_DIRECTORY)
+        .ok()??;
+    let mut found = None;
+    scan(&sessions, BoxBackend::Codex, thread, owner.into(), 0, &mut 4096, &mut |dir, name| {
+        if found.is_some() {
+            return Err(refusal("ambiguous rollout"));
+        }
+        let file = open(dir, name, OFlag::O_RDONLY | OFlag::O_NONBLOCK)?
+            .ok_or_else(|| refusal("missing rollout"))?;
+        let meta = file.metadata().map_err(refusal)?;
+        if !meta.is_file() || meta.uid() != owner || meta.nlink() != 1 {
+            return Err(refusal("unsafe rollout"));
+        }
+        found = Some(file);
+        Ok(())
+    }).ok()?;
+    let file = found?;
+    let mut line = Vec::new();
+    BufReader::new((&file).take(65536)).read_until(b'\n', &mut line).ok()?;
+    if !line.ends_with(b"\n") {
+        return None;
+    }
+    let header: Header = serde_json::from_slice(&line).ok()?;
+    (header.r#type == "session_meta"
+        && header.payload.id == thread
+        && header.payload.session_id == thread)
+        .then_some(file)
+}
+
+#[cfg(test)]
 mod tests {
+    /// ´test:unit:rollout-requires-one-bound-header´
+    #[test]
+    fn rollout_requires_one_bound_header() {
+        let root = tempfile::tempdir().expect("home");
+        let sessions = root.path().join("sessions");
+        std::fs::create_dir(&sessions).expect("sessions");
+        let path = sessions.join("rollout-a-id.jsonl");
+        let header = r#"{"type":"session_meta","payload":{"id":"id","session_id":"id"}}"#;
+        std::fs::write(&path, format!("{header}\n")).expect("write");
+        assert!(super::rollout(root.path(), "id").is_some());
+        std::fs::copy(&path, sessions.join("rollout-b-id.jsonl")).expect("duplicate");
+        assert!(super::rollout(root.path(), "id").is_none());
+    }
     use super::*;
 
     fn fixture_plan(home: &Path, backend: &str) -> crate::plan::Plan {
@@ -218,6 +281,7 @@ mod tests {
             u64::from(nix::unistd::Uid::effective().as_raw()),
             0,
             &mut 0,
+            &mut |_, _| Ok(()),
         )
         .expect_err("bound");
         assert!(error.detail.contains("4096"));
