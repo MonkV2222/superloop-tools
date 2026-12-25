@@ -50,7 +50,10 @@ impl NestedSchemas for FixtureDomains {
     fn valid(&self, domain: DomainValue<'_>, value: &Value) -> bool {
         match domain {
             DomainValue::ModeSettings => value.as_array().is_some_and(Vec::is_empty),
-            DomainValue::Payload { .. } | DomainValue::DecisionAnswer { .. } => value.is_object(),
+            DomainValue::Payload { .. }
+            | DomainValue::DecisionAnswer { .. }
+            | DomainValue::LearnedGroup
+            | DomainValue::LearnedHistory => value.is_object(),
             _ => false,
         }
     }
@@ -176,6 +179,186 @@ fn waiting_door_record() -> execute_command::door_record::DoorRecord {
     execute_command::door_record::DoorRecord::decode(value).expect("door record")
 }
 
+fn file_door_fixture(
+    write: &mut Mutation<'_>,
+    request: &Request,
+    record: &execute_command::door_record::DoorRecord,
+) {
+    let ordinal =
+        stage_current_change(write, None, request, &"1".repeat(32), None).expect("initial request");
+    super::super::contribution::stage(write, &request.id, None, record, ordinal, false)
+        .expect("initial contribution");
+}
+
+#[allow(clippy::too_many_lines)] // Independently recount every stored shape field and group.
+fn assert_door_recount(write: &Mutation<'_>, ids: &[String]) {
+    let mut counts = serde_json::to_value(execute_command::learning::ShapeCounts::default())
+        .expect("zero shape counts");
+    let mut history = Vec::new();
+    let mut citations = Vec::new();
+    let mut allow = 0;
+    let mut refuse = 0;
+    for id in ids {
+        let current = write.request(id).expect("checked row").expect("request");
+        let record =
+            execute_command::door_record::DoorRecord::decode(current.body["record"].clone())
+                .expect("checked door record");
+        let value = record.value();
+        let mut increment = |field: &str| {
+            counts[field] = Value::from(counts[field].as_u64().expect("count") + 1);
+        };
+        increment("requests");
+        increment(
+            match value["would_do"]["decision"].as_str().expect("prediction") {
+                "allow" => "would_allow",
+                "refuse" => "would_refuse",
+                "refer" => "would_refer",
+                _ => "would_undecided",
+            },
+        );
+        increment(match value["effect"]["state"].as_str().expect("effect") {
+            "completed" => "effect_completed",
+            "refused" => "effect_refused",
+            "interrupted" => "effect_interrupted",
+            "not-started" => "effect_not_started",
+            "incomplete" => "effect_incomplete",
+            "unknown" => "effect_unknown",
+            _ => "effect_pending",
+        });
+        if let Some(treatment) = value["label"]["treatment"].as_str() {
+            match treatment {
+                "allow" => {
+                    increment("labels_allow");
+                    allow += 1;
+                }
+                "refuse" => {
+                    increment("labels_refuse");
+                    refuse += 1;
+                }
+                _ => panic!("closed treatment"),
+            }
+            increment(if value["would_do"]["decision"] == treatment {
+                "agreements"
+            } else {
+                "corrections"
+            });
+            citations.insert(0, json!(id));
+        }
+        history.push(json!({"id":id,"filed_at":value["filed_at"],
+            "would_do":value["would_do"],"label":value["label"]}));
+    }
+    history.sort_by(|a, b| {
+        b["filed_at"]
+            .as_str()
+            .cmp(&a["filed_at"].as_str())
+            .then_with(|| b["id"].as_str().cmp(&a["id"].as_str()))
+    });
+    let expected_group = json!({"allow":allow,"refuse":refuse,
+        "history":history,"citations":citations});
+    let shape_key = Key::new(
+        Table::Shapes,
+        vec![
+            Field::String("git".to_owned()),
+            Field::String("git-upload".to_owned()),
+            Field::String("git:upload".to_owned()),
+        ],
+    )
+    .expect("shape key");
+    let shape = write
+        .checked_row(&shape_key)
+        .expect("shape row")
+        .expect("shape");
+    assert_eq!(shape["counts"], counts);
+    assert_eq!(shape["learned"], expected_group);
+    let policy_key = Key::new(
+        Table::Policy,
+        vec![
+            Field::String("learned".to_owned()),
+            Field::String(String::new()),
+            Field::String(String::new()),
+        ],
+    )
+    .expect("learned policy key");
+    let policy = write
+        .checked_row(&policy_key)
+        .expect("policy row")
+        .expect("policy");
+    let group_key = serde_json::to_string(&["git", "git-upload", "git:upload"]).expect("group key");
+    let encoded_key = serde_json::to_string(&group_key).expect("encoded group key");
+    let group_bytes = serde_json::to_vec(&expected_group).expect("encoded group");
+    assert_eq!(policy["group_count"], 1);
+    assert_eq!(
+        policy["index_bytes"],
+        json!(24 + encoded_key.len() + 1 + group_bytes.len())
+    );
+    let class_key = Key::new(
+        Table::Policy,
+        vec![
+            Field::String("class".to_owned()),
+            Field::String("git".to_owned()),
+            Field::String(String::new()),
+        ],
+    )
+    .expect("class key");
+    let class = write
+        .checked_row(&class_key)
+        .expect("class row")
+        .expect("class");
+    assert_eq!(class["live"], ids.len());
+    assert_eq!(class["corrections"], 0);
+    assert_eq!(class["unpublished"], 0);
+    let run_key = Key::new(Table::Runs, vec![Field::String("R".to_owned())]).expect("run key");
+    let run = write.checked_row(&run_key).expect("run row").expect("run");
+    assert_eq!(run["corrections"], 0);
+    assert_eq!(run["unpublished"], 0);
+    for id in ids {
+        let key = Key::new(
+            Table::ShapeMembers,
+            vec![
+                Field::String("git".to_owned()),
+                Field::String("git-upload".to_owned()),
+                Field::String("git:upload".to_owned()),
+                Field::String(id.clone()),
+            ],
+        )
+        .expect("membership key");
+        assert_eq!(write.checked_row(&key), Ok(Some(Value::Null)));
+    }
+}
+
+fn assert_committed_door_recount(
+    store: &request_core::serial::Opened,
+    domains: &KindSchemas<'_, '_>,
+    ids: &[String],
+) {
+    let write = store
+        .begin_mutation_until(
+            domains,
+            Instant::now() + Duration::from_secs(30),
+            Duration::from_millis(10),
+        )
+        .expect("recount mutation");
+    assert_door_recount(&write, ids);
+}
+
+fn unrelated_door_fixture() -> (String, Request, execute_command::door_record::DoorRecord) {
+    let id = "b".repeat(64);
+    let mut value = waiting_door_record().value().clone();
+    value["id"] = json!("R:1b");
+    value["filed_at"] = json!("2");
+    let record =
+        execute_command::door_record::DoorRecord::decode(value).expect("unrelated door record");
+    let request = Request::filed(
+        id.clone(),
+        "door-before-effect".to_owned(),
+        json!({"source_id":record.id(),"record":record.value()}),
+        "worker".to_owned(),
+        "R".to_owned(),
+        2,
+    );
+    (id, request, record)
+}
+
 /// ´test:unit:door-owner-stages-changed-body-as-new-payload´
 #[test]
 #[allow(clippy::too_many_lines)] // Keep the claim, refused withdrawal, effect, reply and retry in one fixture.
@@ -190,6 +373,7 @@ fn door_owner_stages_changed_body_as_new_payload() {
     let domains = KindSchemas::new(&registry, &FixtureDomains);
     let id = "a".repeat(64);
     let source = waiting_door_record();
+    let (other_id, other, other_source) = unrelated_door_fixture();
     let body = json!({"source_id":source.id(),"record":source.value()});
     let mut request = Request::filed(
         id.clone(),
@@ -215,9 +399,11 @@ fn door_owner_stages_changed_body_as_new_payload() {
             Duration::from_millis(10),
         )
         .expect("filing mutation");
-    stage_current_change(&mut write, None, &request, &"1".repeat(32), None)
-        .expect("initial request");
+    file_door_fixture(&mut write, &request, &source);
+    file_door_fixture(&mut write, &other, &other_source);
     write.commit().expect("filed request");
+    let ids = [id.clone(), other_id];
+    assert_committed_door_recount(&store, &domains, &ids);
 
     let claim = ValidatedServiceCommand::parse(
         ServiceAction::DoorClaim,
@@ -239,6 +425,7 @@ fn door_owner_stages_changed_body_as_new_payload() {
         .expect("claim stage");
     drop(stage);
     write.commit().expect("claim commit");
+    assert_committed_door_recount(&store, &domains, &ids);
 
     let withdrawal = ValidatedServiceCommand::parse(
         ServiceAction::DoorWithdraw,
@@ -288,6 +475,7 @@ fn door_owner_stages_changed_body_as_new_payload() {
         .expect("effect stage");
     drop(stage);
     write.commit().expect("effect commit");
+    assert_committed_door_recount(&store, &domains, &ids);
     let write = store
         .begin_mutation_until(
             &domains,
@@ -330,6 +518,7 @@ fn door_owner_stages_changed_body_as_new_payload() {
         .expect("reply stage");
     drop(stage);
     write.commit().expect("reply commit");
+    assert_committed_door_recount(&store, &domains, &ids);
     let conflicting_reply = ValidatedServiceCommand::parse(
         ServiceAction::DoorReply,
         &json!({"schema":1,"id":id,"final_write":"succeeded-locally"}),
@@ -371,6 +560,36 @@ fn door_owner_stages_changed_body_as_new_payload() {
         .expect("effect retry after reply");
     drop(stage);
     write.commit().expect("effect retry commit");
+    assert_committed_door_recount(&store, &domains, &ids);
+
+    let mut write = store
+        .begin_mutation_until(
+            &domains,
+            Instant::now() + Duration::from_secs(30),
+            Duration::from_millis(10),
+        )
+        .expect("unrelated decision mutation");
+    let before = write
+        .request(&ids[1])
+        .expect("checked row")
+        .expect("request");
+    let mut next = checked_request(&before).expect("domain request");
+    next.triage_decision(
+        request_core::Decision {
+            answer: json!({"outcome":"allow"}),
+            reason: "accepted".to_owned(),
+        },
+        &registry,
+    )
+    .expect("unrelated decision");
+    let operation = "8".repeat(32);
+    let mut stage = OwnerStage::new(&mut write, &operation);
+    stage
+        .stage_door_decided(&before, &next)
+        .expect("unrelated decision stage");
+    drop(stage);
+    write.commit().expect("unrelated decision commit");
+    assert_committed_door_recount(&store, &domains, &ids);
 }
 
 /// ´test:unit:door-owner-projects-decision-with-learned-source´
@@ -387,6 +606,7 @@ fn door_owner_projects_decision_with_learned_source() {
     let domains = KindSchemas::new(&registry, &FixtureDomains);
     let id = "a".repeat(64);
     let source = waiting_door_record();
+    let (other_id, other, other_source) = unrelated_door_fixture();
     let body = json!({"source_id":source.id(),"record":source.value()});
     let request = Request::filed(
         id.clone(),
@@ -403,9 +623,11 @@ fn door_owner_projects_decision_with_learned_source() {
             Duration::from_millis(10),
         )
         .expect("filing mutation");
-    stage_current_change(&mut write, None, &request, &"1".repeat(32), None)
-        .expect("initial request");
+    file_door_fixture(&mut write, &request, &source);
+    file_door_fixture(&mut write, &other, &other_source);
     write.commit().expect("filed request");
+    let ids = [id.clone(), other_id];
+    assert_committed_door_recount(&store, &domains, &ids);
 
     let mut write = store
         .begin_mutation_until(
@@ -431,6 +653,7 @@ fn door_owner_projects_decision_with_learned_source() {
         .expect("projected decision");
     drop(stage);
     write.commit().expect("decision commit");
+    assert_committed_door_recount(&store, &domains, &ids);
 
     let write = store
         .begin_mutation_until(
@@ -480,6 +703,7 @@ fn door_owner_projects_decision_with_learned_source() {
         .expect("claim stage");
     drop(stage);
     write.commit().expect("claim commit");
+    assert_committed_door_recount(&store, &domains, &ids);
     let write = store
         .begin_mutation_until(
             &domains,
@@ -492,6 +716,126 @@ fn door_owner_projects_decision_with_learned_source() {
         Ok(Some(json!({"source":{
             "request_id":id,"ordinal":1
         }})))
+    );
+}
+
+/// ´test:unit:door-owner-learned-capacity-keeps-canonical-evidence´
+#[test]
+#[allow(clippy::too_many_lines)] // Filing, capacity exhaustion and retained evidence share one store.
+fn door_owner_learned_capacity_keeps_canonical_evidence() {
+    let directory = FixtureRoot::new();
+    let root = File::open(directory.path()).expect("registered fixture descriptor");
+    let registry = kinds();
+    let names: Vec<_> = registry.iter().map(|kind| kind.name).collect();
+    request_core::serial::initialize_empty(&root, &names, &FixtureDomains)
+        .expect("checked empty store");
+    let store = request_core::serial::open(&root).expect("checked store");
+    let domains = KindSchemas::new(&registry, &FixtureDomains);
+    let id = "a".repeat(64);
+    let source = waiting_door_record();
+    let request = Request::filed(
+        id.clone(),
+        "door-before-effect".to_owned(),
+        json!({"source_id":source.id(),"record":source.value()}),
+        "worker".to_owned(),
+        "R".to_owned(),
+        1,
+    );
+    let mut write = store
+        .begin_mutation_until(
+            &domains,
+            Instant::now() + Duration::from_secs(30),
+            Duration::from_millis(10),
+        )
+        .expect("filing mutation");
+    file_door_fixture(&mut write, &request, &source);
+    write.commit().expect("filed request");
+    let policy_key = Key::new(
+        Table::Policy,
+        vec![
+            Field::String("learned".to_owned()),
+            Field::String(String::new()),
+            Field::String(String::new()),
+        ],
+    )
+    .expect("learned policy key");
+    let shape_key = Key::new(
+        Table::Shapes,
+        vec![
+            Field::String("git".to_owned()),
+            Field::String("git-upload".to_owned()),
+            Field::String("git:upload".to_owned()),
+        ],
+    )
+    .expect("shape key");
+    let mut write = store
+        .begin_mutation_until(
+            &domains,
+            Instant::now() + Duration::from_secs(30),
+            Duration::from_millis(10),
+        )
+        .expect("capacity fixture mutation");
+    let before_policy = write
+        .checked_row(&policy_key)
+        .expect("policy row")
+        .expect("policy");
+    let prior_group = write
+        .checked_row(&shape_key)
+        .expect("shape row")
+        .expect("shape")["learned"]
+        .clone();
+    let mut at_limit = before_policy.clone();
+    at_limit["index_bytes"] = json!(4_194_304);
+    write
+        .set_learned_policy(&before_policy, &at_limit)
+        .expect("capacity fixture");
+    write.commit().expect("capacity fixture commit");
+    let mut write = store
+        .begin_mutation_until(
+            &domains,
+            Instant::now() + Duration::from_secs(30),
+            Duration::from_millis(10),
+        )
+        .expect("decision mutation");
+    let before = write.request(&id).expect("checked row").expect("request");
+    let mut next = checked_request(&before).expect("domain request");
+    next.triage_decision(
+        request_core::Decision {
+            answer: json!({"outcome":"allow"}),
+            reason: "accepted".to_owned(),
+        },
+        &registry,
+    )
+    .expect("decision");
+    let operation = "2".repeat(32);
+    let mut stage = OwnerStage::new(&mut write, &operation);
+    stage
+        .stage_door_decided(&before, &next)
+        .expect("decision with unavailable learning");
+    drop(stage);
+    write.commit().expect("decision commit");
+    let write = store
+        .begin_mutation_until(
+            &domains,
+            Instant::now() + Duration::from_secs(30),
+            Duration::from_millis(10),
+        )
+        .expect("read mutation");
+    let current = write.request(&id).expect("checked row").expect("request");
+    assert_eq!(current.body["record"]["label"]["treatment"], "allow");
+    assert_eq!(
+        write
+            .checked_row(&shape_key)
+            .expect("shape row")
+            .expect("shape")["learned"],
+        prior_group
+    );
+    assert_eq!(
+        write
+            .checked_row(&policy_key)
+            .expect("policy row")
+            .expect("policy"),
+        json!({"available":false,"reason":"index byte capacity","group_count":null,"index_bytes":null})
     );
 }
 
@@ -534,8 +878,7 @@ fn door_owner_completes_departure_in_either_order() {
                 Duration::from_millis(10),
             )
             .expect("filing mutation");
-        stage_current_change(&mut write, None, &request, &"1".repeat(32), None)
-            .expect("initial request");
+        file_door_fixture(&mut write, &request, &source);
         write.commit().expect("filed request");
         let withdrawal = ValidatedServiceCommand::parse(
             ServiceAction::DoorWithdraw,

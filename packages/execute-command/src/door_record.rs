@@ -1942,10 +1942,36 @@ pub fn door_contribution(
     checked: crate::learning::CheckedContributionRows,
     learned: crate::learning::CheckedLearnedRows<'_>,
 ) -> Result<crate::learning::DoorContribution, crate::learning::DoorContributionError> {
+    door_contribution_for_request(after.id(), before, after, checked, learned)
+}
+
+/// Calculate the contribution keyed by the owner's checked request identity.
+/// A stored door record has its own source identity, which can differ from that row key.
+///
+/// # Errors
+/// Refuses inconsistent checked evidence, invalid stored groups and arithmetic faults.
+///
+/// # Panics
+/// Panics only if a decoded record has an unknown effect state, which the closed decoder
+/// cannot arrange.
+pub fn door_contribution_for_request(
+    request_id: &str,
+    before: Option<&DoorRecord>,
+    after: &DoorRecord,
+    checked: crate::learning::CheckedContributionRows,
+    learned: crate::learning::CheckedLearnedRows<'_>,
+) -> Result<crate::learning::DoorContribution, crate::learning::DoorContributionError> {
+    let before_view = before.map(|record| {
+        let mut view = door_request_view(record);
+        view.id = request_id;
+        view
+    });
+    let mut after_view = door_request_view(after);
+    after_view.id = request_id;
     crate::learning::calculate_door_contributions(
         crate::learning::DoorContributionView {
-            before: before.map(door_request_view),
-            after: door_request_view(after),
+            before: before_view,
+            after: after_view,
         },
         checked,
         learned,

@@ -22,6 +22,7 @@ use sha2::{Digest as _, Sha256};
 use super::{CallerRole, Journal, Scope};
 use crate::requests::{AddressedQuery, SNAPSHOT_SCHEMA, failure, kinds};
 
+mod contribution;
 mod service;
 mod stage;
 pub use stage::OwnerStage;
@@ -1146,11 +1147,16 @@ fn stage_door_decided(
         changed.claim_service(&departed)?;
     }
     let ordinal = stage_door_record_change(write, before, &changed, operation_id, &projected)?;
-    if next.decision.is_some()
-        && (old.decision != next.decision || old.decision_state != next.decision_state)
-    {
-        stage_new_door_label_source(write, &next.id, &old_record, &projected, ordinal)?;
-    }
+    let new_label = next.decision.is_some()
+        && (old.decision != next.decision || old.decision_state != next.decision_state);
+    contribution::stage(
+        write,
+        &next.id,
+        Some(&old_record),
+        &projected,
+        ordinal,
+        new_label,
+    )?;
     Ok(ordinal)
 }
 

@@ -567,6 +567,17 @@ impl Mutation<'_> {
         })
     }
 
+    /// Replace the checked learned-projection capacity row.
+    ///
+    /// # Errors
+    /// Refuses a stale prior row, invalid state or an engine failure.
+    pub fn set_learned_policy(&mut self, before: &Value, next: &Value) -> Result<(), Error> {
+        self.guarded(|this| {
+            let key = Key::new(Table::Policy, vec![name("learned"), name(""), name("")])?;
+            this.replace(&key, Some(before), Some(next))
+        })
+    }
+
     /// Change loop or class mode settings without a separate row revision.
     ///
     /// # Errors

@@ -139,7 +139,7 @@ pub struct DoorSummaryTargets {
 }
 
 /// Exact one-request counters in the serial shape summary.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize)]
 pub struct ShapeCounts {
     pub requests: u64,
     pub would_allow: u64,
