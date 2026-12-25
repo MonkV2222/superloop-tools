@@ -7137,12 +7137,8 @@ mod tests {
         let fixture = FreshRunFixture::new("private-pool-refusal");
         let run_dir = fixture.0.join("dispatch");
         let now = super::epoch_seconds().expect("clock");
-        let state = RateLimitState::new(
-            "rejected".into(),
-            Some("five_hour".into()),
-            Some(1.0),
-            Some(now + 3600),
-        );
+        let window = Some("five_hour".into());
+        let state = RateLimitState::new("rejected".into(), window, Some(1.0), Some(now + 3600));
         let reading = super::merge_pool_observation(
             None,
             "a",
