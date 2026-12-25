@@ -11,7 +11,10 @@ use request_core::serial::{
     PermissionFollowup, PermissionFollowupKind, ReadOpened, Table,
 };
 use request_core::{Collection, Error, Request, transaction::Transaction};
-use serde::{Deserialize, Deserializer, Serialize, de::{MapAccess, SeqAccess, Visitor, Error as _}};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{Error as _, MapAccess, SeqAccess, Visitor},
+};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
@@ -736,12 +739,14 @@ impl ValidatedServiceEnvelope {
         };
         let command = ValidatedServiceCommand::parse_raw(action, wire.document.get())?;
         let preimages: UniqueValue = serde_json::from_str(wire.preimages.get()).map_err(failure)?;
-        let preimages = preimages.0.as_object().ok_or_else(|| failure("service preimages object"))?;
+        let preimages = preimages
+            .0
+            .as_object()
+            .ok_or_else(|| failure("service preimages object"))?;
         if preimages.len() != 1 {
             return Err(failure("service preimage count"));
         }
-        let expected = wire
-            .preimages
+        let expected = preimages
             .get(command.id())
             .filter(|value| !value.is_null())
             .cloned()
@@ -1085,10 +1090,16 @@ fn checked_service_authority(
         .ok_or_else(|| Error::new("requests-unknown-id", command.id()))?;
     let row = checked_request(&before)?;
     if !command.action().accepts_kind(&row.kind) {
-        return Err(Error::new("requests-kind", "service command does not accept row kind"));
+        return Err(Error::new(
+            "requests-kind",
+            "service command does not accept row kind",
+        ));
     }
     if !command.claim_matches_kind(&row.kind) {
-        return Err(Error::new("requests-kind", "service claim does not match row kind"));
+        return Err(Error::new(
+            "requests-kind",
+            "service claim does not match row kind",
+        ));
     }
     if row.kind == "gateway-proposal"
         && row.body.get("loop_name").and_then(Value::as_str) != Some(loop_entry.name())
@@ -2812,7 +2823,9 @@ mod addressed_tests {
         ] {
             let raw = format!(
                 "{{\"schema\":1,\"command\":\"claim\",\"operation_id\":\"{}\",\"preimages\":{},\"document\":{{\"schema\":1,\"id\":\"{}\",\"claim\":\"one\"}}}}",
-                "1".repeat(32), preimages, id
+                "1".repeat(32),
+                preimages,
+                id
             );
             assert!(ValidatedServiceEnvelope::parse(raw.as_bytes()).is_err());
         }

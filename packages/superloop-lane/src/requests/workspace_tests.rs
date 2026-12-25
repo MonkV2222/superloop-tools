@@ -181,9 +181,13 @@ fn workspace_reply_observation_survives_later_projection() {
     assert_eq!(local.value(), &observed);
     let mut changed_timing = route.clone();
     changed_timing["node_start_ms"] = json!(11);
-    assert!(local
-        .update_ending(&json!({"final_write":"succeeded-locally","workspace_route":changed_timing}))
-        .is_err());
+    assert!(
+        local
+            .update_ending(
+                &json!({"final_write":"succeeded-locally","workspace_route":changed_timing})
+            )
+            .is_err()
+    );
     assert_eq!(local.value(), &observed);
     let mut late_route = DoorRecord::decode(saved.value().clone()).expect("before reply");
     late_route
@@ -192,7 +196,10 @@ fn workspace_reply_observation_survives_later_projection() {
     late_route
         .update_ending(&json!({"final_write":"succeeded-locally","workspace_route":route}))
         .expect("route added after write");
-    assert_eq!(late_route.value()["effect"]["ending"]["workspace_route"], route);
+    assert_eq!(
+        late_route.value()["effect"]["ending"]["workspace_route"],
+        route
+    );
     let mut changed_route = route.clone();
     changed_route["final_frame_ms"] = json!(31);
     assert!(
