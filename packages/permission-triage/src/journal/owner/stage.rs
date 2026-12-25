@@ -97,10 +97,7 @@ impl<'stage, 'store> OwnerStage<'stage, 'store> {
         next: &Request,
         caller: &CallerRole,
     ) -> Result<u64, Error> {
-        if matches!(
-            next.kind.as_str(),
-            "door-before-effect" | "door-after-effect"
-        ) {
+        if super::is_door_kind(&next.kind) {
             self.failed = true;
             return Err(Error::new(
                 "requests-kind",

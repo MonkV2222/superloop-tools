@@ -14,6 +14,7 @@ pkg_request_core_rust = files(
   'src/serial/open.rs',
   'src/serial/read.rs',
   'src/serial/schema.rs',
+  'src/serial/test_trace.rs',
   'src/transaction.rs',
   'tests/transaction.rs',
   'tests/gateway.rs',

@@ -1079,10 +1079,7 @@ fn stage_door_decided(
     operation_id: &str,
 ) -> Result<u64, Error> {
     let old = checked_request(before)?;
-    if !matches!(
-        next.kind.as_str(),
-        "door-before-effect" | "door-after-effect"
-    ) {
+    if !is_door_kind(&next.kind) {
         return Err(failure("door decision row kind"));
     }
     let old_record = DoorRecord::decode(before.body["record"].clone())
@@ -1393,6 +1390,11 @@ fn run_addressed_mutation(
 }
 
 #[allow(clippy::too_many_lines)] // Keep the four existing domain commands at one stage.
+fn is_door_kind(kind: &str) -> bool {
+    matches!(kind, "door-before-effect" | "door-after-effect")
+}
+
+#[allow(clippy::too_many_lines)] // Keep the four checked decision forms beside their shared stage routing.
 fn stage_addressed_change(
     stage: &mut OwnerStage<'_, '_>,
     journal: &Journal,
@@ -1430,10 +1432,7 @@ fn stage_addressed_change(
                 return Err(failure("permission filing source binding"));
             }
             let journal_event = (record.kind == "permission-case").then_some(&record.body);
-            if matches!(
-                record.kind.as_str(),
-                "door-before-effect" | "door-after-effect"
-            ) {
+            if is_door_kind(&record.kind) {
                 stage.stage_door_filed(record)?;
             } else {
                 stage.stage_current(None, record, journal_event)?;
@@ -1463,10 +1462,7 @@ fn stage_addressed_change(
             for (before, next) in befores.iter().zip(&selected.requests) {
                 let old = checked_request(before)?;
                 checked_change_authority(journal, caller, command.name(), Some(&old), next)?;
-                if matches!(
-                    next.kind.as_str(),
-                    "door-before-effect" | "door-after-effect"
-                ) {
+                if is_door_kind(&next.kind) {
                     stage.stage_door_decided(before, next)?;
                 } else {
                     stage.stage_decided(before, next, caller)?;
@@ -1485,10 +1481,7 @@ fn stage_addressed_change(
             next.review_at_with_index(now_ns, |review_id| stage.review_id_occupied(id, review_id))?;
             let old = checked_request(&before)?;
             checked_change_authority(journal, caller, command.name(), Some(&old), &next)?;
-            let ordinal = if matches!(
-                next.kind.as_str(),
-                "door-before-effect" | "door-after-effect"
-            ) {
+            let ordinal = if is_door_kind(&next.kind) {
                 stage.stage_door_decided(&before, &next)?
             } else {
                 stage.stage_current(Some(&before), &next, None)?
@@ -1510,10 +1503,7 @@ fn stage_addressed_change(
             let next = selected.adjudicate(document, &registry)?;
             let old = checked_request(&before)?;
             checked_change_authority(journal, caller, command.name(), Some(&old), &next)?;
-            let ordinal = if matches!(
-                next.kind.as_str(),
-                "door-before-effect" | "door-after-effect"
-            ) {
+            let ordinal = if is_door_kind(&next.kind) {
                 stage.stage_door_decided(&before, &next)?
             } else {
                 stage.stage_decided(&before, &next, caller)?

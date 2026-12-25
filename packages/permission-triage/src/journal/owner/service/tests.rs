@@ -51,10 +51,10 @@ impl NestedSchemas for FixtureDomains {
         match domain {
             DomainValue::ModeSettings => value.as_array().is_some_and(Vec::is_empty),
             DomainValue::OperationDocument {
-                command: "claim" | "effect" | "withdraw" | "reply" | "triage",
+                command: "file" | "claim" | "effect" | "withdraw" | "reply" | "triage",
             }
             | DomainValue::OperationResult {
-                command: "claim" | "effect" | "withdraw" | "reply" | "triage",
+                command: "file" | "claim" | "effect" | "withdraw" | "reply" | "triage",
             }
             | DomainValue::Payload { .. }
             | DomainValue::DecisionAnswer { .. }
@@ -189,6 +189,62 @@ pub fn waiting_door_record() -> execute_command::door_record::DoorRecord {
 #[test]
 #[allow(clippy::too_many_lines)] // One operation proves admission rollback and saved replay.
 fn addressed_door_entry_admission_and_replay() {
+    let short = addressed_door_cost_case(0);
+    let long = addressed_door_cost_case(80);
+    assert_eq!(
+        short.keys().collect::<Vec<_>>(),
+        long.keys().collect::<Vec<_>>()
+    );
+    for (transition, short_counts) in &short {
+        let long_counts = long.get(transition).expect("matching transition");
+        assert_eq!(
+            short_counts.get(&("range".to_owned(), "history".to_owned())),
+            None,
+            "{transition}: history range in short store"
+        );
+        assert_eq!(
+            long_counts.get(&("range".to_owned(), "history".to_owned())),
+            None,
+            "{transition}: history range in long store"
+        );
+        for key in short_counts.keys().chain(long_counts.keys()) {
+            let before = short_counts.get(key).copied().unwrap_or(0);
+            let after = long_counts.get(key).copied().unwrap_or(0);
+            assert_eq!(
+                before, after,
+                "{transition}: {} {} short={before} long={after}",
+                key.0, key.1
+            );
+        }
+    }
+}
+
+type AccessCounts = std::collections::BTreeMap<(String, String), usize>;
+
+fn door_accesses(
+    into: &mut std::collections::BTreeMap<&'static str, AccessCounts>,
+    name: &'static str,
+) {
+    use request_core::serial::{Access, take_test_trace};
+    let mut counts = AccessCounts::new();
+    for access in take_test_trace() {
+        let (kind, table) = match access {
+            Access::Read(table) => ("read", table),
+            Access::Write(table) => ("write", table),
+            Access::Range(table) => ("range", table),
+        };
+        *counts
+            .entry((kind.to_owned(), table.name().to_owned()))
+            .or_default() += 1;
+    }
+    into.insert(name, counts);
+}
+
+#[allow(clippy::too_many_lines)] // Reuse the routed entry sequence for both history sizes.
+fn addressed_door_cost_case(
+    extra: usize,
+) -> std::collections::BTreeMap<&'static str, AccessCounts> {
+    let mut accesses = std::collections::BTreeMap::new();
     let directory = FixtureRoot::new();
     let journal = Journal::from_registered_root(directory.path(), Scope::Loop)
         .expect("registered fixture root");
@@ -202,6 +258,33 @@ fn addressed_door_entry_admission_and_replay() {
     let root = File::open(directory.path()).expect("registered fixture descriptor");
     let store = request_core::serial::open(&root).expect("checked store");
     let domains = KindSchemas::new(&registry, &FixtureDomains);
+    if extra > 0 {
+        let mut write = store
+            .begin_mutation_until(
+                &domains,
+                Instant::now() + Duration::from_secs(30),
+                Duration::from_millis(10),
+            )
+            .expect("unrelated history mutation");
+        for index in 1..=extra {
+            let mut value = waiting_compute_record().value().clone();
+            value["id"] = json!(format!("S:{index:x}f"));
+            value["run"] = json!("S");
+            let record = execute_command::door_record::DoorRecord::decode(value)
+                .expect("unrelated door record");
+            let request = Request::filed(
+                format!("{index:064x}"),
+                "door-before-effect".to_owned(),
+                json!({"source_id":record.id(),"record":record.value()}),
+                "worker".to_owned(),
+                "S".to_owned(),
+                index as u64,
+            );
+            file_door_fixture(&mut write, &request, &record);
+        }
+        write.commit().expect("unrelated retained history");
+    }
+    drop(request_core::serial::take_test_trace());
     let id = "a".repeat(64);
     let source = waiting_door_record();
     let mut request = Request::filed(
@@ -230,6 +313,7 @@ fn addressed_door_entry_admission_and_replay() {
         .expect("filing mutation");
     file_door_fixture(&mut write, &request, &source);
     write.commit().expect("filed request");
+    drop(request_core::serial::take_test_trace());
     let entry = format!(
         "LOOP_NAME=alpha\nLOOP_CWD=/workspace/project\nLOOP_SID=main\nLOOP_STATE_ROOT={}\n",
         directory.path().display()
@@ -245,6 +329,31 @@ fn addressed_door_entry_admission_and_replay() {
         false,
     );
     let loop_entry = caller.entry().expect("registered caller");
+    let mut filed_value = source.value().clone();
+    filed_value["id"] = json!("R:1c");
+    let filed_record =
+        execute_command::door_record::DoorRecord::decode(filed_value).expect("entry filing record");
+    let filed = Request::filed(
+        "c".repeat(64),
+        "door-before-effect".to_owned(),
+        json!({"source_id":filed_record.id(),"record":filed_record.value()}),
+        "worker".to_owned(),
+        "R".to_owned(),
+        3,
+    );
+    drop(request_core::serial::take_test_trace());
+    review
+        .addressed_change(
+            &caller,
+            &FixtureDomains,
+            AddressedChange::File(&filed),
+            &std::collections::BTreeMap::new(),
+            &"7".repeat(32),
+            Instant::now() + Duration::from_secs(30),
+            |_| Ok(()),
+        )
+        .expect("entry filing");
+    door_accesses(&mut accesses, "filing");
     let write = store
         .begin_mutation_until(
             &domains,
@@ -297,11 +406,13 @@ fn addressed_door_entry_admission_and_replay() {
             .is_none()
     );
     drop(write);
+    drop(request_core::serial::take_test_trace());
     let first = review
         .addressed_door_service(&caller, loop_entry, &FixtureDomains, &input, due(), |_| {
             Ok(())
         })
         .expect("claim commit");
+    door_accesses(&mut accesses, "claim");
     assert_eq!(first["replayed"], false);
     assert_eq!(first["fresh_claim"], true);
     let replay = review
@@ -309,6 +420,7 @@ fn addressed_door_entry_admission_and_replay() {
             panic!("replay has no admission")
         })
         .expect("saved replay");
+    door_accesses(&mut accesses, "repeated request");
     assert_eq!(replay["replayed"], true);
     assert_eq!(replay["fresh_claim"], false);
     let mut effect = source.value()["effect"].clone();
@@ -334,6 +446,7 @@ fn addressed_door_entry_admission_and_replay() {
         let envelope = json!({"schema":1,"command":command,
             "operation_id":format!("{number:032x}"),
             "preimages":{id.clone():current.current},"document":document});
+        drop(request_core::serial::take_test_trace());
         let result = review
             .addressed_door_service(
                 &caller,
@@ -344,6 +457,7 @@ fn addressed_door_entry_admission_and_replay() {
                 |_| Ok(()),
             )
             .expect("door command commit");
+        door_accesses(&mut accesses, command);
         assert_eq!(result["replayed"], false);
     }
     let other_id = "b".repeat(64);
@@ -375,6 +489,7 @@ fn addressed_door_entry_admission_and_replay() {
     let envelope = json!({"schema":1,"command":"withdraw","operation_id":"5".repeat(32),
         "preimages":{other_id.clone():before.current},
         "document":{"schema":1,"id":other_id,"effect":departure_effect(&other_source)}});
+    drop(request_core::serial::take_test_trace());
     let result = review
         .addressed_door_service(
             &caller,
@@ -385,6 +500,7 @@ fn addressed_door_entry_admission_and_replay() {
             |_| Ok(()),
         )
         .expect("withdrawal commit");
+    door_accesses(&mut accesses, "withdrawal");
     assert_eq!(result["result"]["waiter_gone"], true);
     let write = store
         .begin_mutation_until(&domains, due(), Duration::from_millis(10))
@@ -398,6 +514,7 @@ fn addressed_door_entry_admission_and_replay() {
         "answer":{"outcome":"allow"},"reason":"fixture"}}]});
     let expected = std::collections::BTreeMap::from([(other_id, prior.current)]);
     let operation = "6".repeat(32);
+    drop(request_core::serial::take_test_trace());
     let first = review
         .addressed_change(
             &caller,
@@ -409,6 +526,7 @@ fn addressed_door_entry_admission_and_replay() {
             |_| Ok(()),
         )
         .expect("door decision commit");
+    door_accesses(&mut accesses, "decision");
     let replay = review
         .addressed_change(
             &caller,
@@ -421,6 +539,7 @@ fn addressed_door_entry_admission_and_replay() {
         )
         .expect("door decision replay");
     assert_eq!(replay, first);
+    accesses
 }
 
 fn waiting_compute_record() -> execute_command::door_record::DoorRecord {

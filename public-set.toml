@@ -991,6 +991,9 @@ pattern = "packages/request-core/src/serial/read.rs"
 pattern = "packages/request-core/src/serial/schema.rs"
 
 [[include.rows]]
+pattern = "packages/request-core/src/serial/test_trace.rs"
+
+[[include.rows]]
 pattern = "packages/request-core/src/transaction.rs"
 
 [[include.rows]]
