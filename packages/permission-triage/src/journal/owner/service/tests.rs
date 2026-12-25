@@ -313,7 +313,8 @@ fn door_owner_projects_decision_with_learned_source() {
     next.triage_decision(request_core::Decision {
         answer: json!({"outcome":"allow"}), reason: "accepted".to_owned(),
     }, &registry).expect("decision");
-    let mut stage = OwnerStage::new(&mut write, &"2".repeat(32));
+    let operation = "2".repeat(32);
+    let mut stage = OwnerStage::new(&mut write, &operation);
     stage.stage_door_decided(&before, &next).expect("projected decision");
     drop(stage);
     write.commit().expect("decision commit");

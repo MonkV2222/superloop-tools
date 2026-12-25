@@ -1008,6 +1008,15 @@ fn approval_member(
     write.change_approval(&key, None, Some(&value))
 }
 
+fn door_label_source_fields<'a>(record: &'a DoorRecord, treatment: &'a str) -> [&'a str; 4] {
+    [
+        record.value()["class"].as_str().unwrap_or_default(),
+        record.value()["operation"].as_str().unwrap_or_default(),
+        record.value()["shape_key"].as_str().unwrap_or_default(),
+        treatment,
+    ]
+}
+
 fn stage_new_door_label_source(
     write: &mut Mutation<'_>,
     id: &str,
@@ -1015,20 +1024,12 @@ fn stage_new_door_label_source(
     after: &DoorRecord,
     ordinal: u64,
 ) -> Result<(), Error> {
-    let fields = |record: &DoorRecord, treatment: &str| {
-        [
-            record.value()["class"].as_str().unwrap_or_default(),
-            record.value()["operation"].as_str().unwrap_or_default(),
-            record.value()["shape_key"].as_str().unwrap_or_default(),
-            treatment,
-        ]
-    };
     let prior_treatment = before.value()["label"]["treatment"].as_str();
     let next_treatment = after.value()["label"]["treatment"]
         .as_str()
         .ok_or_else(|| failure("new door label absent"))?;
     if let Some(prior_treatment) = prior_treatment {
-        let prior = fields(before, prior_treatment);
+        let prior = door_label_source_fields(before, prior_treatment);
         let key = Key::new(Table::LearnedEvidence,
             prior.iter().map(|field| Field::String((*field).to_owned()))
                 .chain(std::iter::once(Field::String(id.to_owned()))).collect())?;
@@ -1036,7 +1037,7 @@ fn stage_new_door_label_source(
             .ok_or_else(|| Error::new("request-store-integrity", "prior door label source absent"))?;
         let prior_ordinal = source["source"]["ordinal"].as_u64()
             .ok_or_else(|| Error::new("request-store-integrity", "prior door label ordinal absent"))?;
-        if prior == fields(after, next_treatment) {
+        if prior == door_label_source_fields(after, next_treatment) {
             write.replace_learned_evidence(prior[0], prior[1], prior[2], prior[3], id,
                 (prior_ordinal, ordinal))?;
             return Ok(());
@@ -1044,7 +1045,7 @@ fn stage_new_door_label_source(
         write.remove_learned_evidence(prior[0], prior[1], prior[2], prior[3], id,
             prior_ordinal)?;
     }
-    let next = fields(after, next_treatment);
+    let next = door_label_source_fields(after, next_treatment);
     write.add_learned_evidence(next[0], next[1], next[2], next[3], id, ordinal)
 }
 
