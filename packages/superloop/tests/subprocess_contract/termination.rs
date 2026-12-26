@@ -280,6 +280,12 @@ fn driver_budget_kills_entered_client_through_both_relays() {
     let directory = TestDir::new_safe("entered-budget");
     let ready = directory.path().join("client-ready");
     assert_unsafe_runtime_refused(&directory);
+    let old = directory.path().join(".run");
+    fs::create_dir(&old).expect("recorded runtime");
+    for name in ["containers", "libpod"] {
+        let target = directory.path().join("runtime").join(name);
+        std::os::unix::fs::symlink(&target, old.join(name)).expect("recorded child");
+    }
     let survived = directory.path().join("client-survived");
     let script = format!(
         "exec python3 -c 'import os, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); open(\"{}\", \"w\").write(str(os.getpid())); time.sleep(4); open(\"{}\", \"w\").write(\"survived\")'",
@@ -294,6 +300,8 @@ fn driver_budget_kills_entered_client_through_both_relays() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(ready.exists(), "entered client did not start");
+    assert!(old.join("containers").is_dir());
+    assert!(old.join("libpod").is_dir());
     let client_pid: i32 = fs::read_to_string(&ready)
         .expect("client pid")
         .parse()
@@ -352,12 +360,14 @@ fn fixture_wrapped_command(
     // mounts and credentials remain simulated; this is not a real podman run.
     support::write_executable(
         &podman,
-        br"#!/usr/bin/python3
+        br#"#!/usr/bin/python3
 import os, signal, sys
 args = sys.argv[4:]
 script = args[0].replace(os.environ['ENTRY_REAL'], os.environ['ENTRY_STUB'])
 assert '/dev/shm/superloop-41001' in script
 script = script.replace('/dev/shm/superloop-41001', os.environ['TMPDIR'] + '/runtime')
+assert 'HOME="$h"' in script
+script = script.replace('HOME="$h"', 'HOME=' + os.environ['TMPDIR'])
 if os.environ.get('FAKE_RUNTIME_FOREIGN'):
     script = script.replace('$(/usr/bin/id -u):700:directory', '4294967294:700:directory')
 release, start = os.pipe()
@@ -381,7 +391,7 @@ os.close(start)
 _, status = os.waitpid(child, 0)
 code = os.waitstatus_to_exitcode(status)
 sys.exit(code if code >= 0 else 128 - code)
-",
+"#,
         0o755,
     )
     .expect("podman proxy fixture");

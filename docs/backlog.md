@@ -74,7 +74,7 @@ We can stop a worker, upgrade and clear old records once we’ve shown that no s
 
 **Reconnect after a reboot**
 
-**Problem (After a reboot, podman inside my loop tells me to delete its state)** · `prob:homes:podman-in-an-entry-survives-a-reboot` **OPEN.** On 26 December 2026 a loop kept the stored runtime root after XDG_RUNTIME_DIR changed. New stores use boot-local storage. Existing databases can retain disk paths and refuse with `current system boot ID differs from cached boot ID`. The loop-home guide gives a migration retaining the recorded names. Done when a migrated store survives a reboot, `podman ps -a` succeeds and the operator can verify both runtime paths without deleting any state.
+**Problem (After a reboot, podman inside my loop tells me to delete its state)** · `prob:homes:podman-in-an-entry-survives-a-reboot` **OPEN.** On 26 December 2026 a loop kept the stored runtime root after XDG_RUNTIME_DIR changed. New stores use boot-local storage. Existing databases can retain disk paths and refuse with `current system boot ID differs from cached boot ID`. A stale boot ID blocked a fixture even with the new environment. Linking only the two runtime children restored `podman ps -a` with a fresh runtime root. The entry guide preserves both database names. Done when a migrated store survives a reboot, `podman ps -a` succeeds and the operator can verify both runtime paths without deleting any state.
 
 **Recover a broken home repair**
 

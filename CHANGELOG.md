@@ -12,7 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - The private Claude entry also excludes the registered signing and forge directories from shell and file-tool reads.
 
-- Loop entries put XDG_RUNTIME_DIR on boot-cleared storage. Existing Podman databases can keep their previous runRoot. At a quiet boundary check `podman info --format '{{.Store.RunRoot}}'` and the debug log’s temporary directory. If they use `$HOME/.run`, stop the loop’s containers, run `podman system migrate` to stop the pause process, then follow the existing-store procedure in the loop-home guide. If `runtime-directory-refused` appears, the operator should check the named path, UID and mode before retrying. Keep all storage.
+- Loop entries put XDG_RUNTIME_DIR on boot-cleared storage. Existing Podman databases can keep their previous runRoot. At a quiet boundary check `podman info --format '{{.Store.RunRoot}}'` and the debug log’s temporary directory. If they use `$HOME/.run`, stop the loop’s containers, run `podman system migrate` to stop the pause process, then follow the existing-store procedure in the loop-home guide. Keep `$HOME/.run` as a directory. Only its two Podman children move. If `runtime-directory-refused` appears, the operator should check the named path, UID and mode before retrying. Keep all storage.
 
 - A signer inside the entry can still use the default GnuPG home. Entries before custody now set `GNUPGHOME` to the registered loop path even when it is absent. Prepare that directory before signing. (``prob:homes:pre-custody-entry-always-selects-registered-gpg-home``)
 
