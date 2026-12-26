@@ -1467,6 +1467,8 @@ dependency_ledger += ['''
 
 dependency_ledger += ['''
 {"kind":"installation","route":"native","source":"source:docs/backlog.md","destination":"@datadir@/superloop-tools/docs/backlog.md","owner":"TOOLS"}
+{"kind":"installation","route":"native","source":"source:docs/plan.md","destination":"@datadir@/superloop-tools/docs/plan.md","owner":"TOOLS"}
+{"kind":"installation","route":"native","source":"source:CHANGELOG.md","destination":"@datadir@/superloop-tools/docs/CHANGELOG.md","owner":"TOOLS"}
 {"kind":"installation","route":"native","source":"source:docs/design/scope-floor-location-and-expansion.md","destination":"@datadir@/superloop-tools/docs/design/scope-floor-location-and-expansion.md","owner":"TOOLS"}
 {"kind":"installation","route":"native","source":"source:docs/design/node-mail.md","destination":"@datadir@/superloop-tools/docs/design/node-mail.md","owner":"TOOLS"}
 {"kind":"installation","route":"native","source":"source:docs/design/host-worker-launch.md","destination":"@datadir@/superloop-tools/docs/design/host-worker-launch.md","owner":"TOOLS"}

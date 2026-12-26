@@ -91,6 +91,9 @@ pattern = "docs/design/shared-library-publication.md"
 pattern = "docs/meson.build"
 
 [[include.rows]]
+pattern = "docs/plan.md"
+
+[[include.rows]]
 pattern = "docs/public-pack-provenance.toml"
 reserved = true
 

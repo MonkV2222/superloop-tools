@@ -10,6 +10,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - A door effect with output or input bytes, or with a child's exit status other than the door's refusal status 125, is no longer treated as an unperformed withdrawal when the lane imports it or publishes its effect.
 
+### Added
+
+- Read the plan and backlog beside the installed changelog to see what comes next and find reported problems by the words on screen.
+
 ## [0.33.0] - 2026-12-25
 
 **Upgrading from 0.31.0.** Stop here if a loop already uses private Claude: it needs a migration route first. The import requires host-held sources and an empty private source. Without migration, private dispatch refuses `claude-pool-member-absent`.
