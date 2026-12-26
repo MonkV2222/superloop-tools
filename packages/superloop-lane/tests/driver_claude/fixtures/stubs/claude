@@ -21,6 +21,11 @@ fi
 
 # A case that must know which process the driver is supervising names a path
 # here; only the child itself can state that identity before it is killed.
+if [ -n "${ORACLE_BRIDGE:-}" ]; then
+    trap '' TERM INT
+    sleep 60 </dev/null >/dev/null 2>&1 &
+    printf '%s\n' "$!" >"$ORACLE_BRIDGE"
+fi
 if [ -n "${ORACLE_PID:-}" ]; then
     printf '%s\n' "$$" >"$ORACLE_PID"
 fi

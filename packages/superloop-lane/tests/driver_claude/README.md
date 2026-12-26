@@ -44,7 +44,7 @@
 |(`test:integration:synthetic-clocks-publish-stall-and-runaway-without-killing`)|Subprocess|Synthetic clocks publish stall and runaway without killing.|
 |(`test:integration:gateway-credit-affects-the-published-growth-state`)|Subprocess|Gateway credit affects the published growth state.|
 |(`test:integration:a-finished-turn-can-idle-past-budget-and-exit-naturally`)|Subprocess|A finished turn can idle past budget and exit naturally.|
-|(`test:integration:a-driver-asked-to-stop-takes-its-child-with-it`)|Subprocess|A driver asked to stop takes its child with it.|
+|(`test:integration:a-driver-asked-to-stop-takes-its-child-with-it`)|Subprocess|A driver asked to stop waits for the signal-resistant child and its helper to disappear.|
 |(`test:integration:a-lock-whose-child-is-alive-refuses-recovery`)|Subprocess|A lock whose child is alive refuses recovery.|
 |(`test:integration:stdin-prompt-bytes-are-exact`)|Subprocess|The stdin prompt bytes are exact.|
 |(`test:integration:permission-mode-mappings-are-exact`)|Subprocess|The permission mode mappings are exact.|

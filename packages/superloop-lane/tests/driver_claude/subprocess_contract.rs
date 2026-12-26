@@ -1273,7 +1273,10 @@ fn a_silent_resume_step_publishes_no_message_of_its_own() {
         .expect("seed a prior step that ended in a result with text");
 
     let mut command = harness.command();
-    command.env("ORACLE_MODE", "silent");
+    let bridge = harness.home().join("bridge-pid");
+    command
+        .env("ORACLE_MODE", "silent")
+        .env("ORACLE_BRIDGE", &bridge);
     let result = output(
         &mut command,
         &[
@@ -1285,6 +1288,8 @@ fn a_silent_resume_step_publishes_no_message_of_its_own() {
             OsStr::new("PROCEED"),
         ],
     );
+    let helper = await_pid(&bridge);
+    assert!(!Path::new("/proc").join(helper.to_string()).exists());
 
     assert_eq!(result.status.code(), Some(0));
     assert_report(&result, "work", 60, "ok");
@@ -2701,10 +2706,12 @@ fn a_driver_asked_to_stop_takes_its_child_with_it() {
     let harness = Harness::new("forwarded-signal");
     let run_dir = harness.run_dir("signal");
     let child_record = run_dir.parent().expect("runs directory").join("child-pid");
+    let bridge = harness.home().join("bridge-pid");
     let mut command = harness.command();
     command
         .env("ORACLE_MODE", "hung")
         .env("ORACLE_PID", &child_record)
+        .env("ORACLE_BRIDGE", &bridge)
         .env("CODEX_LANE_TEST_CLOCK", "0")
         .args([
             OsStr::new("-t"),
@@ -2719,6 +2726,7 @@ fn a_driver_asked_to_stop_takes_its_child_with_it() {
         .spawn_serialized()
         .expect("claude-lane subprocess runs");
     let child = await_pid(&child_record);
+    let helper = await_pid(&bridge);
     signal_process(driver.id(), "TERM");
     let result = driver
         .wait_with_output()
@@ -2726,6 +2734,7 @@ fn a_driver_asked_to_stop_takes_its_child_with_it() {
 
     assert_eq!(result.status.code(), Some(1));
     assert_report(&result, "signal", 10, "FAILED");
+    assert!(!Path::new("/proc").join(helper.to_string()).exists());
     assert!(
         !Path::new("/proc").join(child.to_string()).exists(),
         "child pid {child} outlived the driver it was spawned by"

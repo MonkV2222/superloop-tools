@@ -212,6 +212,11 @@ pub trait Backend {
     fn isolate_process_group(&self) -> bool {
         false
     }
+    /// Adopt orphaned helpers so cleanup can wait for the whole step group.
+    fn reap_process_group(&self) -> bool {
+        false
+    }
+
     /// End a private-authority step at its admitted lifetime budget.
     fn hard_budget(&self) -> bool {
         false
@@ -4908,6 +4913,10 @@ fn run_child(
             String::from_utf8_lossy(&diagnostic)
         ));
     }
+    if backend.reap_process_group() {
+        nix::sys::prctl::set_child_subreaper(true)
+            .map_err(|error| format!("step subreaper: {error}"))?;
+    }
     if backend.isolate_process_group() {
         use std::os::unix::process::CommandExt as _;
         command.process_group(0);
@@ -4940,7 +4949,11 @@ fn run_child(
         .stderr(Stdio::from(diagnostics))
         .spawn()
         .map_err(|error| format!("spawn {program}: {error}"))?;
-    let _group = ChildGroupGuard::new(child.id(), backend.isolate_process_group());
+    let mut group = ChildGroupGuard {
+        pid: child.id(),
+        enabled: backend.isolate_process_group(),
+        reap: backend.reap_process_group(),
+    };
     // The lock has named only this driver until now, and a recovery that finds
     // it dead cannot tell a driver that died before its child from one whose
     // child is still producing. Recording the child makes that difference
@@ -5020,6 +5033,9 @@ fn run_child(
         if atomic_write(&monitor_file, &sidecar).is_ok() {
             lock.monitor.replace(Some(monitor_file.clone()));
         }
+        if child_status.is_some() && group.reap {
+            group.finish()?;
+        }
         if backend.hard_budget() && readings.wall >= readings.budget {
             if child_status.is_none() {
                 if backend.isolate_process_group() {
@@ -5031,6 +5047,7 @@ fn run_child(
                 }
                 stop_child(&mut child, backend.isolate_process_group())
                     .map_err(|()| format!("stop {program}: child wait failed"))?;
+                group.finish()?;
             }
             finish_context(
                 backend,
@@ -5058,7 +5075,15 @@ fn run_child(
         // An explicit request stops the child. Its own terminal event, if
         // already durable, still determines the result and last message.
         if forwarded_signal().is_some() {
+            if group.reap {
+                let _ignored = nix::sys::signal::killpg(
+                    nix::unistd::Pid::from_raw(child.id().cast_signed()),
+                    Signal::SIGTERM,
+                );
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
             let raced = stop_child(&mut child, backend.isolate_process_group());
+            group.finish()?;
             let context_end = finish_context(
                 backend,
                 run_dir,
@@ -5153,29 +5178,47 @@ fn finish_context(
     Ok(())
 }
 
-/// Stop and reap a child after an explicit driver stop or mailbox failure.
-///
-/// The step is classified by its terminal result when its own region ends in one;
-/// otherwise the waited status supplies the disposition.
+/// Keep cleanup armed across early returns, including failures during polling.
 struct ChildGroupGuard {
     pid: u32,
     enabled: bool,
+    reap: bool,
 }
 
 impl ChildGroupGuard {
-    const fn new(pid: u32, enabled: bool) -> Self {
-        Self { pid, enabled }
+    fn finish(&mut self) -> Result<(), String> {
+        use nix::errno::Errno;
+        use nix::sys::signal::killpg;
+        use nix::sys::wait::waitpid;
+        use nix::unistd::Pid;
+
+        if !self.enabled {
+            return Ok(());
+        }
+        let group = self.pid.cast_signed();
+        match killpg(Pid::from_raw(group), Signal::SIGKILL) {
+            Ok(()) | Err(Errno::ESRCH) => {}
+            Err(error) => return Err(format!("stop step group: {error}")),
+        }
+        // The leader may already have exited naturally. Its orphaned helpers
+        // now belong to this driver. A negative selector excludes other steps.
+        if self.reap {
+            loop {
+                match waitpid(Pid::from_raw(-group), None) {
+                    Ok(_) | Err(Errno::EINTR) => {}
+                    Err(Errno::ECHILD) => break,
+                    Err(error) => return Err(format!("wait for step group: {error}")),
+                }
+            }
+        }
+        self.enabled = false;
+        Ok(())
     }
 }
 
 impl Drop for ChildGroupGuard {
     fn drop(&mut self) {
-        if self.enabled {
-            let _ignored = nix::sys::signal::killpg(
-                nix::unistd::Pid::from_raw(self.pid.cast_signed()),
-                nix::sys::signal::Signal::SIGKILL,
-            );
-        }
+        let _ignored = self.finish();
     }
 }
 

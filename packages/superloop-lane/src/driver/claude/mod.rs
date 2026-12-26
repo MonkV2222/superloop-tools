@@ -217,7 +217,11 @@ impl Backend for ClaudeBackend {
     }
 
     fn isolate_process_group(&self) -> bool {
-        self.private_custody
+        true
+    }
+
+    fn reap_process_group(&self) -> bool {
+        true
     }
 
     fn hard_budget(&self) -> bool {
