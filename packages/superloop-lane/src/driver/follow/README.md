@@ -6,6 +6,8 @@ Backlog entry 47 replaces the Python feeder's byte frames. The Rust package is t
 
 ## Command line · `sec:workermonitor:command-line`
 
+An absent run directory yields `run_missing` and exit 1. A regular file or a missing argument gives exit 2. Inspection errors such as a denied search stay runtime failures.
+
 ```text
 superloop-lane driver follow RUN-DIR [--save-offset] [--cap BYTES] [--bounce SECONDS] [--wait SECONDS]
 ```

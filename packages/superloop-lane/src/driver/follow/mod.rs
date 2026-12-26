@@ -78,6 +78,8 @@ pub enum PollResult {
 pub enum FeedError {
     /// The event source could not be inspected.
     EventSource,
+    /// A valid invocation named a run that has disappeared.
+    RunMissing,
     /// The sampled event source regressed behind the stored follower offset.
     EvidenceContinuity,
     /// The selected event range could not be read completely.
@@ -100,6 +102,7 @@ impl FeedError {
     #[must_use]
     pub const fn kind(self) -> &'static str {
         match self {
+            Self::RunMissing => "run_missing",
             Self::EventSource => "event_source_failure",
             Self::EvidenceContinuity => "evidence_continuity_failure",
             Self::EventRead => "event_read_failure",
@@ -115,6 +118,7 @@ impl FeedError {
     #[must_use]
     pub const fn diagnostic(self) -> &'static str {
         match self {
+            Self::RunMissing => "superloop-lane: run_missing: run directory is absent\n",
             Self::EventSource => {
                 "superloop-lane: event_source_failure: event source inspection failed\n"
             }
@@ -206,7 +210,7 @@ where
     // Access failures belong to runtime evidence checks, not argv usage.
     match std::fs::metadata(&run_dir) {
         Ok(meta) if meta.is_dir() => {}
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {}
+        Err(_) if !run_dir.as_os_str().is_empty() => {}
         _ => return Err(usage_exit()),
     }
     Ok(Config {
@@ -338,6 +342,13 @@ fn poll_once_measured<W: Write>(
     cost: &Cost,
     accepted: &mut Option<u64>,
 ) -> Result<PollResult, FeedError> {
+    if let Err(error) = fs::metadata(&config.run_dir) {
+        return Err(if error.kind() == io::ErrorKind::NotFound {
+            FeedError::RunMissing
+        } else {
+            FeedError::EventSource
+        });
+    }
     let delivered = read_budget_cursor(&config.run_dir)?;
     let (notices, budget_cursor) = budget_records(&config.run_dir, delivered.as_ref());
     let offset = read_offset(&config.run_dir);

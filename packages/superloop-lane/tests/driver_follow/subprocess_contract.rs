@@ -536,7 +536,9 @@ fn invalid_run_directory_is_redacted_by_omission() {
 
     let output = run([secret_path]);
 
-    assert_failure(&output, 2, "usage_error", USAGE_DIAGNOSTIC, "usage_error");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("run_missing"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("run_missing"));
     assert!(!String::from_utf8_lossy(&output.stdout).contains("SHOULD_NOT_APPEAR"));
     assert!(!String::from_utf8_lossy(&output.stderr).contains("SHOULD_NOT_APPEAR"));
 }

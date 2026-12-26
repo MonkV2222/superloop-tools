@@ -614,10 +614,10 @@ fn shell_invalid_directory_usage_is_replaced_without_echoing_path() {
         fixture("usage-invalid-directory", "stderr"),
         USAGE_DIAGNOSTIC
     );
-    assert_eq!(output.status.code(), Some(2));
-    assert_eq!(output.stdout, [] as [u8; 0]);
-    assert_eq!(output.stderr, USAGE_DIAGNOSTIC);
-    assert!(!String::from_utf8_lossy(&output.stderr).contains("SHOULD_NOT_APPEAR"));
+    assert_runtime_failure(
+        &output,
+        b"superloop-lane: run_missing: run directory is absent\n",
+    );
 }
 
 /// ´test:integration:negative-threshold-is-governed-usage-failure´

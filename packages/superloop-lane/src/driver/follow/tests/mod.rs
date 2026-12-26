@@ -260,7 +260,7 @@ fn arguments_reject_missing_or_nondirectory_run_path() {
     directory.write("ordinary-file", b"not a directory");
 
     assert!(parse_args(Vec::<OsString>::new()).is_err());
-    assert!(parse_args([directory.path().join("missing").into_os_string()]).is_err());
+    assert!(parse_args([directory.path().join("missing").into_os_string()]).is_ok());
     assert!(parse_args([directory.path().join("ordinary-file").into_os_string()]).is_err());
 }
 

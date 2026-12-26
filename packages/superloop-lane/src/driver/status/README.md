@@ -6,6 +6,8 @@ The package is the Rust port of the shell `superloop-lane driver status`; the ra
 
 ## Command line · `sec:lanewatch:command-line`
 
+An absent run directory yields `run_missing` and exit 1. A regular file or a missing argument gives exit 2. Inspection errors such as a denied search stay runtime failures.
+
 ```text
 superloop-lane driver status RUN-DIR [STALL-SECONDS]
 ```

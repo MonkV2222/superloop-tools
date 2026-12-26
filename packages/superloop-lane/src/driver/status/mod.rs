@@ -104,6 +104,8 @@ pub enum WatchError {
     ReportContract,
     /// The event-source identity or metadata could not be inspected.
     EventSource,
+    /// A valid invocation named a run that has disappeared.
+    RunMissing,
     /// The event source could not be read completely.
     EventRead,
     /// Agent-text evidence or the terminal report could not be published.
@@ -121,6 +123,7 @@ impl WatchError {
             Self::ReportContract => {
                 b"superloop-lane: report_contract_failure: completion report is invalid\n"
             }
+            Self::RunMissing => b"superloop-lane: run_missing: run directory is absent\n",
             Self::EventSource => {
                 b"superloop-lane: event_source_failure: event source inspection failed\n"
             }
@@ -143,7 +146,7 @@ impl std::error::Error for WatchError {}
 
 /// Parse watcher arguments, excluding the program name.
 ///
-/// The run directory must already be a directory, and an explicit threshold must be one nonnegative decimal integer.
+/// Run-directory access is checked during observation, and an explicit threshold must be one nonnegative decimal integer.
 #[must_use]
 pub fn parse_args<I, A>(args: I) -> Option<Config>
 where
@@ -156,7 +159,11 @@ where
         Some(value) => parse_stall_seconds(&value)?,
         None => DEFAULT_STALL_SECONDS,
     };
-    if arguments.next().is_some() || !run_dir.is_dir() {
+    if arguments.next().is_some()
+        || run_dir.as_os_str().is_empty()
+        || run_dir.as_os_str().as_encoded_bytes().starts_with(b"-")
+        || fs::metadata(&run_dir).is_ok_and(|metadata| !metadata.is_dir())
+    {
         return None;
     }
     Some(Config {
@@ -173,6 +180,13 @@ where
 ///
 /// Returns a stable [`WatchError`] when producer evidence cannot be inspected, read, or classified; no run-directory state is written on any path.
 pub fn observe(config: &Config, now: SystemTime) -> Result<Observation, WatchError> {
+    if let Err(error) = fs::metadata(&config.run_dir) {
+        return Err(if error.kind() == io::ErrorKind::NotFound {
+            WatchError::RunMissing
+        } else {
+            WatchError::EventSource
+        });
+    }
     if let Some(report) = read_report(&config.run_dir)? {
         let verdict = classify_report(&report)?;
         return Ok(Observation {

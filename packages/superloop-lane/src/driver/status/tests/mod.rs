@@ -94,7 +94,7 @@ fn arguments_reject_missing_and_nondirectory_paths() {
     let directory = TestDir::new("args-path");
     directory.write("ordinary-file", b"not a directory");
 
-    assert!(parse_args([directory.path().join("missing").into_os_string()]).is_none());
+    assert!(parse_args([directory.path().join("missing").into_os_string()]).is_some());
     assert!(parse_args([directory.path().join("ordinary-file").into_os_string()]).is_none());
 }
 
