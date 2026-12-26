@@ -343,24 +343,10 @@ fn fixture_command(directory: &TestDir, json: bool, script: &str) -> Command {
     fixture_wrapped_command(directory, json, script, None)
 }
 
-#[allow(unsafe_code)]
-fn fixture_wrapped_command(
-    directory: &TestDir,
-    json: bool,
-    script: &str,
-    controller: Option<&str>,
-) -> Command {
-    let (_, podman) = directory.prepare();
-    let root = directory.path();
-    let executable = fs::canonicalize(env!("CARGO_BIN_EXE_superloop")).expect("entry binary");
-    let entry_stub = root.join("entry-stub");
-    // Model podman's rootless parent: catch every catchable signal except
-    // SIGTSTP and forward it to the namespace child, in the same process group.
-    // SIGSTOP therefore stops the proxy too; TTIN/TTOU alone do not. Namespace,
-    // mounts and credentials remain simulated; this is not a real podman run.
-    support::write_executable(
-        &podman,
-        br#"#!/usr/bin/python3
+// Model podman's rootless parent: catch every catchable signal except
+// SIGTSTP and forward it to the namespace child in the same process group.
+// SIGSTOP therefore stops the proxy too. Mounts and credentials are simulated.
+const PODMAN_PROXY: &[u8] = br#"#!/usr/bin/python3
 import os, signal, sys
 args = sys.argv[4:]
 script = args[0].replace(os.environ['ENTRY_REAL'], os.environ['ENTRY_STUB'])
@@ -391,10 +377,20 @@ os.close(start)
 _, status = os.waitpid(child, 0)
 code = os.waitstatus_to_exitcode(status)
 sys.exit(code if code >= 0 else 128 - code)
-"#,
-        0o755,
-    )
-    .expect("podman proxy fixture");
+"#;
+
+#[allow(unsafe_code)]
+fn fixture_wrapped_command(
+    directory: &TestDir,
+    json: bool,
+    script: &str,
+    controller: Option<&str>,
+) -> Command {
+    let (_, podman) = directory.prepare();
+    let root = directory.path();
+    let executable = fs::canonicalize(env!("CARGO_BIN_EXE_superloop")).expect("entry binary");
+    let entry_stub = root.join("entry-stub");
+    support::write_executable(&podman, PODMAN_PROXY, 0o755).expect("podman proxy fixture");
     support::write_executable(
         &entry_stub,
         br#"#!/bin/sh
