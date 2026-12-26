@@ -43,9 +43,16 @@ pub(crate) const PRIVATE_SETTINGS: &str = "{\"syncClaudeAiPlugins\":false,\"disa
 pub(crate) fn private_settings(destination: &Path) -> Result<String, String> {
     let mut settings: Value = serde_json::from_str(PRIVATE_SETTINGS)
         .map_err(|error| format!("invalid private settings template: {error}"))?;
+    let hidden = settings["sandbox"]["filesystem"]["denyRead"]
+        .as_array_mut()
+        .ok_or("private settings sandbox exclusions absent")?;
+    hidden.extend(crate::routes::SIGN_IN_ROOTS.map(Value::from));
     let denies = settings["permissions"]["deny"]
         .as_array_mut()
         .ok_or("private settings deny list absent")?;
+    for path in crate::routes::SIGN_IN_ROOTS {
+        denies.push(Value::String(format!("Read({path}/**)")));
+    }
     for path in [
         destination.join("session-settings.json"),
         destination.join(".claude/settings.json"),
@@ -723,6 +730,23 @@ mod tests {
             serde_json::from_str(super::PRIVATE_SETTINGS).expect("private settings JSON");
         assert!(value["sandbox"].get("excludedCommands").is_none());
         assert!(value["permissions"]["allow"].is_null());
+        let generated =
+            super::private_settings(std::path::Path::new("/fixture")).expect("settings");
+        let settings: serde_json::Value = serde_json::from_str(&generated).expect("JSON");
+        for path in crate::routes::SIGN_IN_ROOTS {
+            assert!(
+                settings["sandbox"]["filesystem"]["denyRead"]
+                    .as_array()
+                    .expect("paths")
+                    .contains(&serde_json::json!(path))
+            );
+            assert!(
+                settings["permissions"]["deny"]
+                    .as_array()
+                    .expect("rules")
+                    .contains(&serde_json::json!(format!("Read({path}/**)")))
+            );
+        }
     }
     use super::{Backend as _, ClaudeBackend};
 

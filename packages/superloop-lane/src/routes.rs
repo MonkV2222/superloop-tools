@@ -339,6 +339,13 @@ fn shell_word(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\"'\"'"))
 }
 
+pub(crate) const SIGN_IN_ROOTS: [&str; 4] = [
+    "~/.config/gh-loops",
+    "~/.config/gpg-loops",
+    "~/.gnupg",
+    "~/.claude-pure",
+];
+
 pub(super) fn render(rows: &[Row], owner: &Path, name: &str) -> BTreeMap<String, String> {
     let mut files = BTreeMap::new();
     let known = known_hosts(rows);
@@ -424,12 +431,7 @@ pub(super) fn render(rows: &[Row], owner: &Path, name: &str) -> BTreeMap<String,
         .map(|command| format!("Bash({command})"))
         .collect();
     let claude_home = format!("~/.config/loops/{name}/claude");
-    let hidden = [
-        "~/.config/gh-loops",
-        "~/.config/gpg-loops",
-        "~/.gnupg",
-        "~/.claude-pure",
-    ];
+    let hidden = SIGN_IN_ROOTS;
     let mut deny_read = vec!["~/.config/loops"];
     deny_read.extend(hidden);
     let deny = hidden.map(|path| format!("Read({path}/**)"));

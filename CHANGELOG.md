@@ -10,6 +10,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- The private Claude entry also excludes the registered signing and forge directories from shell and file-tool reads.
+
 - Loop entries use a private runtime directory on boot-cleared storage. After a reboot, Podman can rebuild transient state without deleting its persistent storage.
 
 - Entries before custody now set `GNUPGHOME` to the registered loop path even when it is absent. Prepare that directory before signing.
