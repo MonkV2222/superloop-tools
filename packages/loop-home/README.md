@@ -193,7 +193,7 @@ When a private Claude home has prepared both pin targets and the host has instal
 |`TERM`|The caller's value, or `xterm` when absent.|
 |`LANG`|The caller's value, or `C.UTF-8` when absent.|
 |`TMPDIR`|`CALLER/.cache/loops/NAME/tmp/files`, the loop-owned closed temporary-files child.|
-|`XDG_RUNTIME_DIR`|`HOME/.run`.|
+|`XDG_RUNTIME_DIR`|`/dev/shm/superloop-UID` on boot-cleared storage. The entered UID creates it at mode 0700 or checks the existing directory before executing the command. A link, different owner or wrong mode refuses entry.|
 |`XDG_CONFIG_HOME`|`HOME/.config`.|
 |`XDG_CACHE_HOME`|`CALLER/.cache/loops/NAME/cache`, the loop-owned closed cache child.|
 |`XDG_DATA_HOME`|`HOME/.local/share`.|
