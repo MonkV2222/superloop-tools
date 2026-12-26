@@ -320,6 +320,7 @@ fn fixture_wrapped_command(
 import os, signal, sys
 args = sys.argv[4:]
 script = args[0].replace(os.environ['ENTRY_REAL'], os.environ['ENTRY_STUB'])
+script = script.replace('/dev/shm/superloop-41001', os.environ['TMPDIR'] + '/runtime')
 release, start = os.pipe()
 child = os.fork()
 if child == 0:
@@ -792,7 +793,11 @@ if 'mounts_left=' in script:
     sys.exit(0)
 assert 'ENTER_LOOP_WATCHED_SIGNALS' not in os.environ
 script = script.replace({harness:?}, {real:?})
-for name in ('unshare', 'mount', 'setpriv', 'id'):
+script = script.replace('/dev/shm/superloop-41001', root + '/runtime')
+# Simulate the account in the probe. The runtime owner check uses the real process uid.
+setup, boundary, probe = script.partition('runtime-entry ')
+script = setup + boundary + probe.replace('/usr/bin/id', root + '/id')
+for name in ('unshare', 'mount', 'setpriv'):
     script = script.replace('/usr/bin/' + name, root + '/' + name)
 os.execv('/bin/sh', ['sh', '-c', script] + args[4:])
 ",
