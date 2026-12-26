@@ -420,12 +420,12 @@ struct FollowupAt {
 /// Private fields allow later correlation evidence without changing the visitor signature.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ApprovalVisit {
-    key: Key,
-    value: Value,
-    source: Value,
-    disposition: Value,
-    current: Value,
-    correlation: PermissionEscalation,
+    pub(super) key: Key,
+    pub(super) value: Value,
+    pub(super) source: Value,
+    pub(super) disposition: Value,
+    pub(super) current: Value,
+    pub(super) correlation: PermissionEscalation,
 }
 
 impl ApprovalVisit {
