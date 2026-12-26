@@ -3054,9 +3054,11 @@ mod addressed_tests {
     use super::super::{approval_consumed_value, requests::disposition};
     use super::*;
     use std::fs::File;
+    use std::io::Read as _;
     use std::io::Write as _;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
     use std::sync::atomic::{AtomicU64, Ordering};
 
     fn routed_door(command: &str, document: &Value) -> Result<ValidatedServiceEnvelope, Error> {
@@ -3928,15 +3930,70 @@ mod addressed_tests {
         (directory, review, caller, id)
     }
 
-    /// ´test:unit:addressed-approval-probe-fixture´
-    #[test]
-    #[ignore = "manual helper startup measurement"]
-    fn addressed_approval_probe_fixture() {
-        let (directory, review, caller, _id) = approved_owner();
-        let foreign = std::env::var("ADDRESSED_HOOK_FOREIGN_EVENTS")
-            .expect("explicit fixture size")
-            .parse::<u32>()
-            .expect("numeric fixture size");
+    fn approved_owner_for_real_hook(foreign: u32) -> (FixtureRoot, PathBuf) {
+        let (directory, review) = empty_owner();
+        let extras = directory.path().with_extension("hook-extras");
+        std::fs::create_dir(&extras).expect("separate hook fixtures");
+        let checkout = extras.join("checkout");
+        std::fs::create_dir(&checkout).expect("hook checkout");
+        let cwd = checkout.to_str().expect("fixture cwd");
+        let caller = addressed_caller_at(directory.path(), cwd);
+        let mut source = permission_source();
+        source["cwd"] = json!(cwd);
+        source["request_digest"] = json!(super::super::request_digest("Bash", cwd, "printf one"));
+        source["general_rubric_digest"] = json!(crate::rubric::GENERAL_RUBRIC_DIGEST);
+        let id = request_core::request_id(b"event-one");
+        let filed = Request::filed(
+            id.clone(),
+            "permission-case".to_owned(),
+            source.clone(),
+            "orchestrator".to_owned(),
+            "event-one".to_owned(),
+            request_core::parse_utc_time("2026-09-03T00:00:00.000000000Z").expect("source time"),
+        );
+        let due = || Instant::now() + Duration::from_secs(30);
+        review
+            .addressed_change(
+                &caller,
+                &ChangeDomains,
+                AddressedChange::File(&filed),
+                &BTreeMap::new(),
+                &"d".repeat(32),
+                due(),
+                |_| Ok(()),
+            )
+            .expect("real-hook source filing");
+        let root = File::open(directory.path()).expect("registered descriptor");
+        let current = request_core::serial::open_read_only(&root)
+            .expect("checked reader")
+            .request(&id, &kinds(), &ChangeDomains, due())
+            .expect("checked source")
+            .expect("source row")
+            .current;
+        let triage = json!({"schema":1,"items":[{"id":id,"decision":{
+            "answer":{"outcome":"adjudicated-approved",
+                "request_digest":source["request_digest"]},"reason":"approved"}}]});
+        review
+            .addressed_change(
+                &caller,
+                &ChangeDomains,
+                AddressedChange::Triage(&triage),
+                &BTreeMap::from([(id, current)]),
+                &"e".repeat(32),
+                due(),
+                |_| Ok(()),
+            )
+            .expect("real-hook approval member");
+        add_foreign_history(&directory, &review, &caller, foreign);
+        (directory, checkout)
+    }
+
+    fn add_foreign_history(
+        directory: &FixtureRoot,
+        review: &super::super::ReviewJournal,
+        caller: &CallerRole,
+        foreign: u32,
+    ) {
         if foreign != 0 {
             let event_id = "foreign-root";
             let mut source = permission_source();
@@ -3959,7 +4016,7 @@ mod addressed_tests {
             );
             review
                 .addressed_change(
-                    &caller,
+                    caller,
                     &ChangeDomains,
                     AddressedChange::File(&filed),
                     &BTreeMap::new(),
@@ -4009,6 +4066,18 @@ mod addressed_tests {
             write.commit().expect("foreign events committed");
             write_foreign_legacy_evidence(directory.path(), foreign);
         }
+    }
+
+    /// ´test:unit:addressed-approval-probe-fixture´
+    #[test]
+    #[ignore = "manual helper startup measurement"]
+    fn addressed_approval_probe_fixture() {
+        let (directory, review, caller, _id) = approved_owner();
+        let foreign = std::env::var("ADDRESSED_HOOK_FOREIGN_EVENTS")
+            .expect("explicit fixture size")
+            .parse::<u32>()
+            .expect("numeric fixture size");
+        add_foreign_history(&directory, &review, &caller, foreign);
         let output = std::env::var("ADDRESSED_HOOK_ROOT_OUTPUT").expect("fixture root output path");
         std::fs::write(output, directory.path().display().to_string())
             .expect("publish fixture root to measurement driver");
@@ -4115,16 +4184,580 @@ mod addressed_tests {
             )
             .expect("same operation replays");
         assert_eq!(replay, first);
-        assert!(review
-            .addressed_file_escalation(
+        assert!(
+            review
+                .addressed_file_escalation(
+                    &caller,
+                    &ChangeDomains,
+                    &record,
+                    &"a".repeat(32),
+                    due(),
+                    |_| Ok(()),
+                )
+                .is_err()
+        );
+    }
+
+    /// ´test:unit:addressed-helper-document-files-once´
+    #[test]
+    fn addressed_helper_document_files_once() {
+        let (_directory, _review, caller, _id) = approved_owner();
+        let record = crate::hook::addressed_escalation_fixture();
+        let source = super::super::escalation_value(&record).expect("hook-produced source");
+        let document = json!({"schema":1,"command":"file","operation_id":"9".repeat(32),
+            "record":source});
+        let bytes = serde_json::to_vec(&document).expect("closed helper document");
+        let due = || Instant::now() + Duration::from_secs(30);
+        let helper = caller.entry().expect("registered helper root");
+        for _ in 0..2 {
+            let answer = super::super::dispatch_addressed_hook(
+                helper,
                 &caller,
                 &ChangeDomains,
-                &record,
-                &"a".repeat(32),
+                &bytes,
                 due(),
                 |_| Ok(()),
+            );
+            assert!(matches!(
+                answer,
+                super::super::AddressedHookReply::Applied { .. }
+            ));
+        }
+        let mut extra = document;
+        extra["unexpected"] = json!(true);
+        let extra = serde_json::to_vec(&extra).expect("extra field bytes");
+        assert!(matches!(
+            super::super::dispatch_addressed_hook(
+                helper,
+                &caller,
+                &ChangeDomains,
+                &extra,
+                due(),
+                |_| Ok(()),
+            ),
+            super::super::AddressedHookReply::Refused { .. }
+        ));
+    }
+
+    /// ´test:unit:addressed-helper-use-replays-without-second-consumption´
+    #[test]
+    fn addressed_helper_use_replays_without_second_consumption() {
+        let (_directory, _review, caller, _id) = approved_owner();
+        let helper = caller.entry().expect("registered helper root");
+        let verdict = crate::hook::addressed_approval_verdict_fixture();
+        let approval = crate::hook::addressed_approval_request_fixture(&caller, &verdict);
+        let record = super::super::escalation_value(&verdict).expect("hook verdict");
+        let document = json!({"schema":1,"command":"use","operation_id":"f".repeat(32),
+            "approval":crate::hook::HookWireApproval::from_request(&approval),
+            "verdict":record});
+        let bytes = serde_json::to_vec(&document).expect("closed use document");
+        let due = || Instant::now() + Duration::from_secs(30);
+        for _ in 0..2 {
+            let answer = super::super::dispatch_addressed_hook(
+                helper,
+                &caller,
+                &ChangeDomains,
+                &bytes,
+                due(),
+                |_| Ok(()),
+            );
+            assert!(matches!(answer,
+                super::super::AddressedHookReply::Applied { value: Value::String(ref id), .. }
+                    if id == "event-one"));
+        }
+        let mut next = document;
+        next["operation_id"] = json!("c".repeat(32));
+        let answer = super::super::dispatch_addressed_hook(
+            helper,
+            &caller,
+            &ChangeDomains,
+            &serde_json::to_vec(&next).expect("second operation"),
+            due(),
+            |_| Ok(()),
+        );
+        assert!(
+            matches!(
+                answer,
+                super::super::AddressedHookReply::Applied {
+                    value: Value::Null,
+                    ..
+                }
+            ),
+            "{answer:?}"
+        );
+    }
+
+    /// ´test:unit:addressed-hook-helper-child´
+    #[test]
+    #[ignore = "invoked only as a real helper process"]
+    fn addressed_hook_helper_child() {
+        let root = std::env::var("ADDRESSED_HOOK_HELPER_ROOT").expect("helper fixture root");
+        let output =
+            std::env::var("ADDRESSED_HOOK_HELPER_REPLY").expect("helper fixture reply path");
+        let cwd = std::env::var("ADDRESSED_HOOK_HELPER_CWD")
+            .unwrap_or_else(|_| "/workspace/project".to_owned());
+        let caller = addressed_caller_at(Path::new(&root), &cwd);
+        let mut input = Vec::new();
+        std::io::stdin()
+            .read_to_end(&mut input)
+            .expect("helper request bytes");
+        let answer = super::super::dispatch_addressed_hook(
+            caller.entry().expect("helper registry entry"),
+            &caller,
+            &ChangeDomains,
+            &input,
+            Instant::now() + Duration::from_secs(30),
+            |_| Ok(()),
+        );
+        std::fs::write(output, serde_json::to_vec(&answer).expect("closed reply"))
+            .expect("publish helper reply");
+    }
+
+    fn real_helper_round(root: &Path, input: &[u8]) -> super::super::AddressedHookReply {
+        let reply_path = root.join("addressed-helper-reply.json");
+        let _cleanup = std::fs::remove_file(&reply_path);
+        let mut child = Command::new(std::env::current_exe().expect("test helper executable"))
+            .args([
+                "--ignored",
+                "--exact",
+                "journal::owner::addressed_tests::addressed_hook_helper_child",
+            ])
+            .env("ADDRESSED_HOOK_HELPER_ROOT", root)
+            .env(
+                "ADDRESSED_HOOK_HELPER_CWD",
+                std::env::var("ADDRESSED_HOOK_HELPER_CWD")
+                    .unwrap_or_else(|_| "/workspace/project".to_owned()),
             )
-            .is_err());
+            .env("ADDRESSED_HOOK_HELPER_REPLY", &reply_path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("real helper process");
+        child
+            .stdin
+            .take()
+            .expect("helper input pipe")
+            .write_all(input)
+            .expect("complete helper request");
+        let result = child.wait_with_output().expect("helper completion");
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        serde_json::from_slice(&std::fs::read(reply_path).expect("helper answer bytes"))
+            .expect("typed helper answer")
+    }
+
+    /// ´test:unit:addressed-helper-process-checks-its-own-custody´
+    #[test]
+    fn addressed_helper_process_checks_its_own_custody() {
+        let (directory, _review, caller, _id) = approved_owner();
+        let verdict = crate::hook::addressed_approval_verdict_fixture();
+        let approval = crate::hook::addressed_approval_request_fixture(&caller, &verdict);
+        let record = super::super::escalation_value(&verdict).expect("hook verdict");
+        let input = serde_json::to_vec(&json!({"schema":1,"command":"use",
+            "operation_id":"f".repeat(32),
+            "approval":crate::hook::HookWireApproval::from_request(&approval),
+            "verdict":record}))
+        .expect("helper request");
+        assert!(matches!(real_helper_round(directory.path(), &input),
+            super::super::AddressedHookReply::Applied { value: Value::String(ref id), .. }
+                if id == "event-one"));
+        assert!(matches!(real_helper_round(directory.path(), &input),
+            super::super::AddressedHookReply::Applied { value: Value::String(ref id), .. }
+                if id == "event-one"));
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o777))
+            .expect("damage helper custody");
+        let refused = real_helper_round(directory.path(), &input);
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("restore private fixture custody");
+        assert!(matches!(
+            refused,
+            super::super::AddressedHookReply::Refused { .. }
+        ));
+    }
+
+    /// ´test:unit:addressed-sink-uses-real-helper-once´
+    #[test]
+    fn addressed_sink_uses_real_helper_once() {
+        use crate::hook::EscalationSink as _;
+
+        let (directory, _review, caller, _id) = approved_owner();
+        let verdict = crate::hook::addressed_approval_verdict_fixture();
+        let request = crate::hook::addressed_approval_request_fixture(&caller, &verdict);
+        let mut sink = super::super::AddressedHookSink::new(
+            super::super::RoutedJournal::from_environment(),
+            |bytes: &[u8]| {
+                serde_json::to_vec(&real_helper_round(directory.path(), bytes))
+                    .map_err(|_| super::super::HookTransportError::PartialAnswer)
+            },
+        );
+        sink.set_lock_budget(Duration::from_secs(30));
+        assert_eq!(
+            sink.consume_approval(&request)
+                .expect("first helper answer"),
+            Some("event-one".to_owned())
+        );
+        sink.set_lock_budget(Duration::from_secs(30));
+        assert_eq!(
+            sink.consume_approval(&request)
+                .expect("saved helper answer"),
+            Some("event-one".to_owned())
+        );
+    }
+
+    /// ´test:unit:addressed-real-hook-child´
+    #[test]
+    #[ignore = "invoked only as a real hook process"]
+    fn addressed_real_hook_child() {
+        let root =
+            PathBuf::from(std::env::var("ADDRESSED_HOOK_HELPER_ROOT").expect("hook fixture root"));
+        let cwd = std::env::var("ADDRESSED_HOOK_HELPER_CWD").expect("hook fixture cwd");
+        let tool_use_id =
+            std::env::var("ADDRESSED_HOOK_TOOL_USE_ID").unwrap_or_else(|_| "use-two".to_owned());
+        let input = serde_json::to_vec(&json!({
+            "session_id":"main","cwd":cwd,"permission_mode":"manual",
+            "hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":tool_use_id,
+            "tool_input":{"command":"printf one"}
+        }))
+        .expect("real hook request");
+        let output = crate::hook_entry::execute_addressed_invocation(
+            crate::hook::Mode::Enforce,
+            &[std::ffi::OsString::from("hook")],
+            Ok(&input),
+            None,
+            &Instant::now(),
+            super::super::RoutedJournal::from_environment(),
+            |bytes: &[u8]| {
+                use super::super::HookTransportError as Transport;
+                let scenario = std::env::var("ADDRESSED_HOOK_REPLY_MODE").unwrap_or_default();
+                if scenario == "early-exit" {
+                    let _exited = Command::new("/bin/false")
+                        .status()
+                        .map_err(|_| Transport::ExitedEarly)?;
+                    return Err(Transport::ExitedEarly);
+                }
+                if scenario == "wrong-helper" {
+                    let _other = Command::new("/bin/true")
+                        .status()
+                        .map_err(|_| Transport::WrongHelper)?;
+                    return Err(Transport::WrongHelper);
+                }
+                let reply = real_helper_round(&root, bytes);
+                if scenario == "no-answer" {
+                    return Err(Transport::NoAnswer);
+                }
+                if scenario == "deadline" {
+                    return Err(Transport::Deadline);
+                }
+                if scenario == "wrong-answer" {
+                    return serde_json::to_vec(&super::super::AddressedHookReply::Applied {
+                        command: "use".to_owned(),
+                        operation_id: "0".repeat(32),
+                        value: json!("event-one"),
+                    })
+                    .map_err(|_| Transport::PartialAnswer);
+                }
+                let mut answer =
+                    serde_json::to_vec(&reply).map_err(|_| Transport::PartialAnswer)?;
+                if scenario == "half-answer" {
+                    answer.truncate(answer.len() / 2);
+                }
+                Ok(answer)
+            },
+        );
+        std::fs::write(
+            root.join(format!("hook-answer-{tool_use_id}.json")),
+            output.stdout(),
+        )
+        .expect("publish real hook response");
+        std::fs::write(
+            root.join(format!("hook-error-{tool_use_id}.txt")),
+            output.stderr(),
+        )
+        .expect("publish hook diagnostic");
+    }
+
+    fn prepared_real_hook(foreign: u32) -> (FixtureRoot, PathBuf, PathBuf, PathBuf) {
+        let (directory, checkout) = approved_owner_for_real_hook(foreign);
+        let root = directory.path();
+        let extras = checkout.parent().expect("hook fixture parent");
+        let registry = extras.join("registry");
+        std::fs::create_dir(&registry).expect("hook registry");
+        std::fs::set_permissions(&registry, std::fs::Permissions::from_mode(0o700))
+            .expect("private registry");
+        let entry = registry.join("loop-one.env");
+        std::fs::write(
+            &entry,
+            format!(
+                "LOOP_NAME=loop-one\nLOOP_SID=main\nLOOP_CWD={}\nLOOP_STATE_ROOT={}\n",
+                checkout.display(),
+                root.display()
+            ),
+        )
+        .expect("registered hook identity");
+        std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o600))
+            .expect("private entry");
+        let cli = extras.join("fake-cli.sh");
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-cli.sh");
+        std::fs::copy(source, &cli).expect("fake classifier");
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700))
+            .expect("private classifier");
+        (directory, checkout, registry, cli)
+    }
+
+    fn real_hook_command(
+        root: &Path,
+        checkout: &Path,
+        registry: &Path,
+        cli: &Path,
+        scenario: &str,
+        tool_use_id: &str,
+    ) -> Command {
+        let extras = checkout.parent().expect("hook fixture parent");
+        let mut command = Command::new(std::env::current_exe().expect("hook test executable"));
+        command
+            .args([
+                "--ignored",
+                "--exact",
+                "journal::owner::addressed_tests::addressed_real_hook_child",
+            ])
+            .env("ADDRESSED_HOOK_HELPER_ROOT", root)
+            .env("ADDRESSED_HOOK_HELPER_CWD", checkout)
+            .env("ADDRESSED_HOOK_TOOL_USE_ID", tool_use_id)
+            .env("ADDRESSED_HOOK_REPLY_MODE", scenario)
+            .env("PERMISSION_TRIAGE_LOOP_REGISTRY", registry)
+            .env("PERMISSION_TRIAGE_STATE_ROOT", root)
+            .env("PERMISSION_TRIAGE_CLI", cli)
+            .env("PERMISSION_TRIAGE_FAKE_CAPTURE", extras.join("classifier"))
+            .env("PERMISSION_TRIAGE_FAKE_RESPONSE", "suspicious")
+            .env("PERMISSION_TRIAGE_FAKE_SCOPE", "loop")
+            .env("PERMISSION_TRIAGE_MODEL_DEADLINE_MS", "2000");
+        command
+    }
+
+    fn real_hook_case(scenario: &str) -> (Value, String) {
+        let (directory, checkout, registry, cli) = prepared_real_hook(0);
+        let root = directory.path();
+        let extras = checkout.parent().expect("hook fixture parent");
+        let result = real_hook_command(root, &checkout, &registry, &cli, scenario, "use-two")
+            .output()
+            .expect("real hook process");
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let answer: Value = serde_json::from_slice(
+            &std::fs::read(root.join("hook-answer-use-two.json")).expect("hook response"),
+        )
+        .expect("hook response JSON");
+        let diagnostic =
+            std::fs::read_to_string(root.join("hook-error-use-two.txt")).unwrap_or_default();
+        std::fs::remove_dir_all(extras).expect("remove hook fixtures");
+        (answer, diagnostic)
+    }
+
+    /// ´test:unit:addressed-real-hook-uses-approval-through-helper´
+    #[test]
+    fn addressed_real_hook_uses_approval_through_helper() {
+        let (answer, diagnostic) = real_hook_case("");
+        assert_eq!(
+            answer.pointer("/hookSpecificOutput/permissionDecision"),
+            Some(&json!("allow")),
+            "{answer}; {diagnostic}"
+        );
+    }
+
+    /// ´test:unit:addressed-real-hook-files-unapproved-escalation-through-helper´
+    #[test]
+    fn addressed_real_hook_files_unapproved_escalation_through_helper() {
+        let (directory, checkout, registry, cli) = prepared_real_hook(0);
+        let root = directory.path();
+        let extras = checkout.parent().expect("hook fixture parent");
+        for tool_use_id in ["use-two", "use-three"] {
+            let result = real_hook_command(root, &checkout, &registry, &cli, "", tool_use_id)
+                .output()
+                .expect("real hook process");
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+        let answer: Value = serde_json::from_slice(
+            &std::fs::read(root.join("hook-answer-use-three.json")).expect("hook response"),
+        )
+        .expect("hook JSON");
+        assert_eq!(
+            answer.pointer("/hookSpecificOutput/permissionDecision"),
+            Some(&json!("deny")),
+            "{answer}"
+        );
+        assert!(
+            answer
+                .pointer("/hookSpecificOutput/permissionDecisionReason")
+                .and_then(Value::as_str)
+                .is_some_and(|reason| reason.starts_with("escalation:")),
+            "addressed filing completed: {answer}"
+        );
+        std::fs::remove_dir_all(extras).expect("remove hook fixtures");
+    }
+
+    /// ´test:unit:addressed-real-hook-refuses-uncertain-helper-answers´
+    #[test]
+    fn addressed_real_hook_refuses_uncertain_helper_answers() {
+        for scenario in [
+            "no-answer",
+            "half-answer",
+            "wrong-answer",
+            "early-exit",
+            "wrong-helper",
+            "deadline",
+        ] {
+            let (answer, diagnostic) = real_hook_case(scenario);
+            assert_eq!(
+                answer.pointer("/hookSpecificOutput/permissionDecision"),
+                Some(&json!("deny")),
+                "{scenario}: {answer}; {diagnostic}"
+            );
+            let reason = answer
+                .pointer("/hookSpecificOutput/permissionDecisionReason")
+                .and_then(Value::as_str)
+                .expect("refusal reason");
+            assert!(
+                reason.contains("approval may have been used"),
+                "{scenario}: {reason}"
+            );
+            assert!(reason.contains("ask again"), "{scenario}: {reason}");
+        }
+    }
+
+    /// ´test:unit:two-real-hooks-consume-only-one-approval´
+    #[test]
+    fn two_real_hooks_consume_only_one_approval() {
+        let (directory, checkout, registry, cli) = prepared_real_hook(0);
+        let root = directory.path();
+        let extras = checkout.parent().expect("hook fixture parent");
+        let first = real_hook_command(root, &checkout, &registry, &cli, "", "use-two")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("first hook process");
+        let second = real_hook_command(root, &checkout, &registry, &cli, "", "use-three")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("competing hook process");
+        let first_exit = first.wait_with_output().expect("first hook exit");
+        let second_exit = second.wait_with_output().expect("second hook exit");
+        assert!(
+            first_exit.status.success(),
+            "{}",
+            String::from_utf8_lossy(&first_exit.stderr)
+        );
+        assert!(
+            second_exit.status.success(),
+            "{}",
+            String::from_utf8_lossy(&second_exit.stderr)
+        );
+        let decisions = ["use-two", "use-three"].map(|id| {
+            let bytes =
+                std::fs::read(root.join(format!("hook-answer-{id}.json"))).expect("hook answer");
+            let answer: Value = serde_json::from_slice(&bytes).expect("hook JSON");
+            answer
+                .pointer("/hookSpecificOutput/permissionDecision")
+                .and_then(Value::as_str)
+                .expect("hook decision")
+                .to_owned()
+        });
+        assert_eq!(
+            decisions
+                .iter()
+                .filter(|decision| decision.as_str() == "allow")
+                .count(),
+            1,
+            "one approval for two hook processes: {decisions:?}"
+        );
+        std::fs::remove_dir_all(extras).expect("remove hook fixtures");
+    }
+
+    /// ´test:unit:uncertain-real-hook-repeat-never-credits-another-operation´
+    #[test]
+    fn uncertain_real_hook_repeat_never_credits_another_operation() {
+        let (directory, checkout, registry, cli) = prepared_real_hook(0);
+        let root = directory.path();
+        let extras = checkout.parent().expect("hook fixture parent");
+        for (scenario, tool_use_id, expected) in [
+            ("no-answer", "use-two", "deny"),
+            ("", "use-two", "deny"),
+            ("", "use-three", "deny"),
+        ] {
+            let result = real_hook_command(root, &checkout, &registry, &cli, scenario, tool_use_id)
+                .output()
+                .expect("real hook process");
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            let answer: Value = serde_json::from_slice(
+                &std::fs::read(root.join(format!("hook-answer-{tool_use_id}.json")))
+                    .expect("hook response"),
+            )
+            .expect("hook JSON");
+            assert_eq!(
+                answer.pointer("/hookSpecificOutput/permissionDecision"),
+                Some(&json!(expected)),
+                "{scenario}: {answer}"
+            );
+            if scenario.is_empty() && tool_use_id == "use-two" {
+                assert!(
+                    answer
+                        .to_string()
+                        .contains("operation identity reused with different input"),
+                    "a later hook builds a new verdict; only the identical document may replay: {answer}"
+                );
+            }
+        }
+        std::fs::remove_dir_all(extras).expect("remove hook fixtures");
+    }
+
+    /// ´test:unit:addressed-full-hook-measurement´
+    #[test]
+    #[ignore = "manual hook and helper latency measurement"]
+    fn addressed_full_hook_measurement() {
+        let foreign = std::env::var("ADDRESSED_HOOK_FOREIGN_EVENTS")
+            .expect("explicit history size")
+            .parse::<u32>()
+            .expect("numeric history size");
+        let (directory, checkout, registry, cli) = prepared_real_hook(foreign);
+        let root = directory.path();
+        let started = Instant::now();
+        let result = real_hook_command(root, &checkout, &registry, &cli, "", "use-two")
+            .output()
+            .expect("whole hook round");
+        let elapsed_us = started.elapsed().as_micros();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let answer: Value = serde_json::from_slice(
+            &std::fs::read(root.join("hook-answer-use-two.json")).expect("hook answer"),
+        )
+        .expect("hook JSON");
+        assert_eq!(
+            answer.pointer("/hookSpecificOutput/permissionDecision"),
+            Some(&json!("allow")),
+            "{answer}"
+        );
+        let output = std::env::var("ADDRESSED_HOOK_TIME_OUTPUT").expect("timing output path");
+        std::fs::write(output, elapsed_us.to_string()).expect("whole-path microseconds");
+        std::fs::remove_dir_all(checkout.parent().expect("hook fixture parent"))
+            .expect("remove hook fixtures");
     }
 
     /// ´test:unit:addressed-audit-selects-without-consuming´
@@ -4276,6 +4909,90 @@ mod addressed_tests {
                 ..
             }
         )));
+    }
+
+    #[cfg(debug_assertions)]
+    fn access_counts(
+        trace: &[request_core::serial::Access],
+    ) -> BTreeMap<(&'static str, &'static str), usize> {
+        use request_core::serial::Access;
+        let mut counts = BTreeMap::new();
+        for access in trace {
+            let (table, kind) = match access {
+                Access::Read { table, .. } | Access::RangeEntry { table, .. } => {
+                    (table.name(), "read")
+                }
+                Access::CacheHit { table, .. } => (table.name(), "cache"),
+                Access::Write { table, .. } => (table.name(), "write"),
+                Access::Range { table, .. } => (table.name(), "range"),
+            };
+            *counts.entry((table, kind)).or_insert(0) += 1;
+        }
+        counts
+    }
+
+    #[cfg(debug_assertions)]
+    fn traced_hook_changes(foreign: u32) -> [BTreeMap<(&'static str, &'static str), usize>; 2] {
+        use request_core::serial::{start_test_trace, take_test_trace};
+        let (directory, review, caller, _id) = approved_owner();
+        add_foreign_history(&directory, &review, &caller, foreign);
+        let due = || Instant::now() + Duration::from_secs(30);
+        let record = crate::hook::addressed_escalation_fixture();
+        start_test_trace();
+        review
+            .addressed_file_escalation(
+                &caller,
+                &ChangeDomains,
+                &record,
+                &"9".repeat(32),
+                due(),
+                |_| Ok(()),
+            )
+            .expect("traced hook filing");
+        let filing = access_counts(&take_test_trace());
+        let verdict = crate::hook::addressed_approval_verdict_fixture();
+        let request = crate::hook::addressed_approval_request_fixture(&caller, &verdict);
+        start_test_trace();
+        review
+            .addressed_consume_approval(
+                &request,
+                &ChangeDomains,
+                &"f".repeat(32),
+                due(),
+                |_| Ok(()),
+            )
+            .expect("traced approval use");
+        let use_count = access_counts(&take_test_trace());
+        [filing, use_count]
+    }
+
+    /// ´test:unit:addressed-hook-filing-and-use-ignore-foreign-events´
+    #[test]
+    #[cfg(debug_assertions)]
+    fn addressed_hook_filing_and_use_ignore_foreign_events() {
+        let short = traced_hook_changes(0);
+        let long = traced_hook_changes(12);
+        for (transition, short, long) in ["filing", "approval use"]
+            .into_iter()
+            .zip(short)
+            .zip(long)
+            .map(|((name, short), long)| (name, short, long))
+        {
+            for key in short.keys().chain(long.keys()) {
+                let before = short.get(key).copied().unwrap_or(0);
+                let after = long.get(key).copied().unwrap_or(0);
+                assert_eq!(
+                    before, after,
+                    "{transition}: table={} access={} short={before} long={after}",
+                    key.0, key.1
+                );
+            }
+            assert_eq!(
+                long.get(&(Table::History.name(), "range")),
+                None,
+                "{transition}: no history range"
+            );
+        }
     }
 
     /// ´test:unit:addressed-permission-decision-binds-the-approval-member´
@@ -4972,20 +5689,17 @@ mod addressed_tests {
     }
 
     fn addressed_caller(root: &Path) -> CallerRole {
+        addressed_caller_at(root, "/workspace/project")
+    }
+
+    fn addressed_caller_at(root: &Path, cwd: &str) -> CallerRole {
         let entry = format!(
-            "LOOP_NAME=loop-one\nLOOP_CWD=/workspace/project\nLOOP_SID=main\nLOOP_STATE_ROOT={}\n",
+            "LOOP_NAME=loop-one\nLOOP_CWD={cwd}\nLOOP_SID=main\nLOOP_STATE_ROOT={}\n",
             root.display()
         );
         let entries = BTreeMap::from([("loop-one.env".to_owned(), entry.into_bytes())]);
         let registry = crate::parse_registry(b"loop-one.env\n", &entries);
-        let role = crate::resolve_role(
-            Some(&registry),
-            4_000_000_000,
-            "main",
-            "/workspace/project",
-            None,
-            false,
-        );
+        let role = crate::resolve_role(Some(&registry), 4_000_000_000, "main", cwd, None, false);
         assert!(role.is_orchestrator());
         role
     }

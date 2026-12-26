@@ -1,4 +1,5 @@
 use std::env;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Read as _, Write as _};
 use std::time::Instant;
 
@@ -6,6 +7,33 @@ use crate::{
     HookInputError, InvocationOutput, MAX_HOOK_INPUT_BYTES, Mode, execute_invocation,
     execute_non_hook_invocation, last_resort_deny,
 };
+
+/// Execute the prepared addressed hook route through the existing sink
+/// boundary. Only explicit library callers can reach it; installed `execute`
+/// still constructs `RoutedJournal` directly.
+#[must_use]
+pub fn execute_addressed_invocation<F>(
+    mode: Mode,
+    arguments: &[OsString],
+    hook_input: Result<&[u8], HookInputError>,
+    nesting_token: Option<&OsStr>,
+    started: &Instant,
+    routed: crate::journal::RoutedJournal,
+    transport: F,
+) -> InvocationOutput
+where
+    F: FnMut(&[u8]) -> Result<Vec<u8>, crate::journal::HookTransportError>,
+{
+    let mut sink = crate::journal::AddressedHookSink::new(routed, transport);
+    execute_invocation(
+        mode,
+        arguments,
+        hook_input,
+        nesting_token,
+        started,
+        &mut sink,
+    )
+}
 
 /// Run the bounded permission hook command with the current process streams.
 #[must_use]

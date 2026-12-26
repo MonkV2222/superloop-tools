@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use execute_command::checks::{ScopeProjectionError, scope_projection};
 use execute_command::record::{HookRecordFailure, hook_record_failure};
 use loop_home::allocations::{Allocations, allocations_path};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::command_checks::{FastLane, MAX_MONITOR_TIMEOUT_MS, READ_ONLY_TABLE, classify_scoped};
@@ -228,6 +229,91 @@ pub struct EscalationRecord {
     model_wall_ms: Option<u128>,
 }
 
+/// Closed wire form of a hook-produced schema-2 verdict. Deserializing this
+/// struct catches duplicate members before a JSON value can erase them.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HookWireRecord {
+    schema: u64,
+    event: String,
+    event_id: String,
+    recorded_at: String,
+    tool_use_id: Option<String>,
+    request_digest: Option<String>,
+    tool: Option<String>,
+    cwd: Option<String>,
+    command: Option<String>,
+    classification: Option<String>,
+    reason: String,
+    scope: String,
+    mode: String,
+    would_be_decision: String,
+    emitted_decision: Option<String>,
+    role: String,
+    loop_name: Option<String>,
+    stale_session: bool,
+    general_rubric_digest: String,
+    owner_rubric_digest: Option<String>,
+    domain_rubric_digest: Option<String>,
+    model_status: String,
+    wall_ms: u64,
+    model_wall_ms: Option<u64>,
+}
+
+impl HookWireRecord {
+    pub(crate) fn checked(self) -> Result<EscalationRecord, &'static str> {
+        let value = serde_json::to_value(&self).map_err(|_| "hook record serialization")?;
+        let object = value.as_object().ok_or("hook record object")?;
+        crate::journal::validate_record(object).map_err(|_| "hook record shape")?;
+        let scope = match self.scope.as_str() {
+            "loop" => Scope::Loop,
+            "estate" => Scope::Estate,
+            _ => return Err("hook record scope"),
+        };
+        let mode = match self.mode.as_str() {
+            "audit" => Mode::Audit,
+            "enforce" => Mode::Enforce,
+            _ => return Err("hook record mode"),
+        };
+        let decision = |word: &str| match word {
+            "allow" => Ok(PermissionDecision::Allow),
+            "deny" => Ok(PermissionDecision::Deny),
+            _ => Err("hook record decision"),
+        };
+        let would_be_decision = decision(&self.would_be_decision)?;
+        let emitted_decision = self.emitted_decision.as_deref().map(decision).transpose()?;
+        let recorded_at_valid = request_core::parse_utc_time(&self.recorded_at).is_some();
+        if !recorded_at_valid {
+            return Err("hook record timestamp");
+        }
+        Ok(EscalationRecord {
+            event_id: self.event_id,
+            recorded_at: self.recorded_at,
+            recorded_at_valid,
+            tool_use_id: self.tool_use_id,
+            request_digest: self.request_digest,
+            tool: self.tool,
+            cwd: self.cwd,
+            command: self.command,
+            reason: self.reason,
+            classification: self.classification,
+            scope,
+            mode,
+            would_be_decision,
+            emitted_decision,
+            general_rubric_digest: self.general_rubric_digest,
+            owner_rubric_digest: self.owner_rubric_digest,
+            role: self.role,
+            loop_name: self.loop_name,
+            stale_session: self.stale_session,
+            domain_rubric_digest: self.domain_rubric_digest,
+            model_status: self.model_status,
+            wall_ms: u128::from(self.wall_ms),
+            model_wall_ms: self.model_wall_ms.map(u128::from),
+        })
+    }
+}
+
 impl EscalationRecord {
     /// Identity shared by the published verdict and its escalation response.
     #[must_use]
@@ -389,6 +475,63 @@ pub struct ApprovalRequest<'a> {
     domain_rubric_digest: Option<&'a str>,
     mode: Mode,
     verdict: &'a EscalationRecord,
+}
+
+/// Closed caller facts for a helper lookup. The helper supplies the checked
+/// role separately; the wire cannot name its own authority.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HookWireApproval {
+    tool_use_id: String,
+    request_digest: String,
+    tool: String,
+    cwd: String,
+    command: String,
+    general_rubric_digest: String,
+    owner_rubric_digest: Option<String>,
+    domain_rubric_digest: Option<String>,
+    mode: String,
+}
+
+impl HookWireApproval {
+    pub(crate) fn from_request(request: &ApprovalRequest<'_>) -> Self {
+        Self {
+            tool_use_id: request.tool_use_id.to_owned(),
+            request_digest: request.request_digest.to_owned(),
+            tool: request.tool.to_owned(),
+            cwd: request.cwd.to_owned(),
+            command: request.command.to_owned(),
+            general_rubric_digest: request.general_rubric_digest.to_owned(),
+            owner_rubric_digest: request.owner_rubric_digest.map(str::to_owned),
+            domain_rubric_digest: request.domain_rubric_digest.map(str::to_owned),
+            mode: request.mode.as_str().to_owned(),
+        }
+    }
+
+    pub(crate) fn checked<'a>(
+        &'a self,
+        role: &'a CallerRole,
+        verdict: &'a EscalationRecord,
+    ) -> Result<ApprovalRequest<'a>, &'static str> {
+        let mode = match self.mode.as_str() {
+            "audit" => Mode::Audit,
+            "enforce" => Mode::Enforce,
+            _ => return Err("approval mode"),
+        };
+        Ok(ApprovalRequest {
+            tool_use_id: &self.tool_use_id,
+            request_digest: &self.request_digest,
+            tool: &self.tool,
+            cwd: &self.cwd,
+            command: &self.command,
+            role,
+            general_rubric_digest: &self.general_rubric_digest,
+            owner_rubric_digest: self.owner_rubric_digest.as_deref(),
+            domain_rubric_digest: self.domain_rubric_digest.as_deref(),
+            mode,
+            verdict,
+        })
+    }
 }
 
 impl ApprovalRequest<'_> {
@@ -628,6 +771,11 @@ pub trait EscalationSink {
 
     /// Budget exhausted by the most recent approval lookup or verdict-record lock wait.
     fn exhausted_lock_wait(&self) -> Option<Duration> {
+        None
+    }
+
+    /// Specific refusal when a helper reply cannot establish approval use.
+    fn approval_failure_detail(&self) -> Option<&str> {
         None
     }
 
@@ -1369,7 +1517,9 @@ fn consume_adjudicated_approval<S: EscalationSink + ?Sized>(
                 || {
                     infrastructure_reason(
                         "adjudication journal",
-                        "approval lookup or consumption could not be completed safely",
+                        sink.approval_failure_detail().unwrap_or(
+                            "approval lookup or consumption could not be completed safely",
+                        ),
                     )
                 },
                 |budget| {

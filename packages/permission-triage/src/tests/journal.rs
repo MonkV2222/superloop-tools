@@ -252,6 +252,55 @@ fn real_hook_request_reaches_addressed_audit_sink() {
     assert!(!root.join("estate-escalations.jsonl").exists());
 }
 
+/// ´test:crate:addressed-hook-entry-child´
+#[test]
+#[ignore = "invoked only as a hook process fixture"]
+fn addressed_hook_entry_child() {
+    let input = serde_json::to_vec(&json!({
+        "session_id":"fixture","cwd":"/unregistered","permission_mode":"manual",
+        "hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"audit-use",
+        "tool_input":{"command":"printf audit"}
+    }))
+    .expect("real hook input");
+    let output = crate::hook_entry::execute_addressed_invocation(
+        crate::hook::Mode::Audit,
+        &[std::ffi::OsString::from("hook")],
+        Ok(&input),
+        None,
+        &std::time::Instant::now(),
+        crate::journal::RoutedJournal::from_environment(),
+        |_: &[u8]| Err(crate::journal::HookTransportError::WrongHelper),
+    );
+    assert_eq!(output.status(), 0);
+}
+
+/// ´test:crate:addressed-hook-entry-keeps-installed-selector-closed´
+#[test]
+fn addressed_hook_entry_keeps_installed_selector_closed() {
+    let directory = FixtureDirectory::new("addressed-hook-entry");
+    let root = directory.state_root();
+    fs::create_dir(&root).expect("private estate root");
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).expect("private estate mode");
+    let result = std::process::Command::new(std::env::current_exe().expect("hook test executable"))
+        .args([
+            "--ignored",
+            "--exact",
+            "tests::journal::addressed_hook_entry_child",
+        ])
+        .env("PERMISSION_TRIAGE_STATE_ROOT", &root)
+        .env_remove("PERMISSION_TRIAGE_LOOP_REGISTRY")
+        .env_remove("PERMISSION_TRIAGE_OWNER_RUBRIC")
+        .output()
+        .expect("real hook process");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(root.join("estate-verdicts.jsonl").exists());
+    assert!(!root.join("estate-escalations.jsonl").exists());
+}
+
 fn lines(path: &Path) -> Vec<Value> {
     let bytes = fs::read(path.join("escalations.jsonl")).expect("journal is readable");
     bytes

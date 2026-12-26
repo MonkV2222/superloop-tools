@@ -4,6 +4,7 @@ pkg_permission_triage_rust = files(
   'src/journal/requests.rs',
   'src/journal/request_lock.rs',
   'src/journal/owner.rs',
+  'src/journal/addressed_hook.rs',
   'src/journal/owner/stage.rs',
   'src/journal/owner/contribution.rs',
   'src/journal/owner/service.rs',

@@ -811,6 +811,9 @@ pattern = "packages/permission-triage/src/hook_entry.rs"
 pattern = "packages/permission-triage/src/journal.rs"
 
 [[include.rows]]
+pattern = "packages/permission-triage/src/journal/addressed_hook.rs"
+
+[[include.rows]]
 pattern = "packages/permission-triage/src/journal/owner.rs"
 
 [[include.rows]]

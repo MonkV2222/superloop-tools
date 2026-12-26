@@ -50,7 +50,12 @@ pub(crate) const LOCK_POLL: Duration = Duration::from_millis(2);
 const LOCK_RELEASE_BUDGET_DIVISOR: u32 = 4;
 const LOCK_STALE_AFTER: Duration = Duration::from_secs(60);
 pub(crate) const LOCK_BUDGET_FLOOR: Duration = Duration::from_millis(10);
+mod addressed_hook;
 mod owner;
+pub use addressed_hook::{
+    AddressedHookFailure, AddressedHookReply, AddressedHookSink, HookTransportError,
+    dispatch_addressed_hook,
+};
 pub use owner::AddressedChange;
 mod request_lock;
 mod requests;
