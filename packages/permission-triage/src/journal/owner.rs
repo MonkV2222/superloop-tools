@@ -602,7 +602,7 @@ impl StagedServiceAnswer {
         }
     }
 
-    fn unchanged_retry(mut self) -> Self {
+    const fn unchanged_retry(mut self) -> Self {
         self.unchanged_retry = true;
         self
     }
@@ -1379,7 +1379,10 @@ fn run_addressed_mutation(
     };
     if staged.unchanged_retry {
         if !named.is_empty() || !outcomes.is_empty() {
-            return Err(Error::new("request-store-integrity", "unchanged retry staged rows"));
+            return Err(Error::new(
+                "request-store-integrity",
+                "unchanged retry staged rows",
+            ));
         }
         return Ok(Some(AddressedMutationAnswer {
             result: staged.result,

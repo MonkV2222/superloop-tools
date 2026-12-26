@@ -2104,8 +2104,7 @@ impl Mutation<'_> {
                 }
             }
         }
-        if !self.touched_operations.is_empty()
-            && !self.touched_requests.is_subset(&named_requests)
+        if !self.touched_operations.is_empty() && !self.touched_requests.is_subset(&named_requests)
         {
             return Err(conflict("changed request has no operation outcome"));
         }

@@ -1816,8 +1816,8 @@ fn door_owner_stages_changed_body_as_new_payload() {
         .expect("identical reply is a retry");
     assert!(unchanged.unchanged_retry);
     assert!(!stage.has_staged(&id));
-    let (named, outcomes) = stage.finish().expect("unchanged retry stage");
-    assert!(named.is_empty() && outcomes.is_empty());
+    let (staged_ids, outcomes) = stage.finish().expect("unchanged retry stage");
+    assert!(staged_ids.is_empty() && outcomes.is_empty());
     drop(write);
     let conflicting_reply = ValidatedServiceCommand::parse(
         ServiceAction::DoorReply,

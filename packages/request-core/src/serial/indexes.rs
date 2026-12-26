@@ -2442,9 +2442,13 @@ mod tests {
         let next = current(&id, "filed", 1);
         let mut write = opened.begin_mutation(&FixtureDomains).expect("write lock");
         assert_eq!(write.checked_row(&key), Ok(Some(prior.clone())));
-        write.replace(&key, Some(&prior), Some(&next)).expect("write");
+        write
+            .replace(&key, Some(&prior), Some(&next))
+            .expect("write");
         assert_eq!(write.checked_row(&key), Ok(Some(next.clone())));
-        write.replace(&key, Some(&next), Some(&next)).expect("unchanged");
+        write
+            .replace(&key, Some(&next), Some(&next))
+            .expect("unchanged");
         assert_eq!(write.checked_row(&key), Ok(Some(next.clone())));
         write.replace(&key, Some(&next), None).expect("remove");
         assert_eq!(write.checked_row(&key), Ok(None));

@@ -552,14 +552,28 @@ fn unclaimed_withdrawal_has_no_performance_evidence() {
             "door-handler-panicked",
         ] {
             effect["reason"] = json!(reason);
-            assert!(super::unclaimed_withdrawal_effect(&effect), "{state} {reason}");
-            for field in ["output_bytes", "stdout_bytes", "stderr_bytes", "stdin_bytes"] {
+            assert!(
+                super::unclaimed_withdrawal_effect(&effect),
+                "{state} {reason}"
+            );
+            for field in [
+                "output_bytes",
+                "stdout_bytes",
+                "stderr_bytes",
+                "stdin_bytes",
+            ] {
                 effect[field] = json!(1);
-                assert!(!super::unclaimed_withdrawal_effect(&effect), "{state} {reason} {field}");
+                assert!(
+                    !super::unclaimed_withdrawal_effect(&effect),
+                    "{state} {reason} {field}"
+                );
                 effect[field] = Value::Null;
             }
             effect["exit_status"] = json!(0);
-            assert!(!super::unclaimed_withdrawal_effect(&effect), "{state} {reason} exit");
+            assert!(
+                !super::unclaimed_withdrawal_effect(&effect),
+                "{state} {reason} exit"
+            );
             effect["exit_status"] = Value::Null;
         }
     }
