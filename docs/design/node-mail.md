@@ -317,6 +317,8 @@ A held-open letter waits without an account-facing error. A writer's close, a mo
 
 ## Service and access prerequisites · `sec:publictools:node-mail-service`
 
+Before building the service, resolve these gaps. Recovery's own resend and the startup retry drop pending-giving descriptors. A failed obstruction move's start-table result is unstated. A service caller must log protected events, check ancestors, serialize attempts on one source and give each spool one owner. The administrator lock needs its opener, wait bound and refusal text.
+
 One systemd service runs under its dedicated account. Notifications identify changed folders. Startup and lost-mail-notification recovery follow the sending section. Ordinary registration changes inspect root and folder custody and known affected work, not folder contents; ordinary sending follows addressed changed and waiting letters and does not invoke full recovery (`prin:publictools:time-independent-of-what-grows-through-use`).
 
 **Rule (Watch failure)** · `rule:publictools:node-mail-mailbox-watch-failure`

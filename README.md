@@ -30,6 +30,8 @@ Accidental-corruption detection does not by itself authenticate content against 
 
 Slice workers start with the contributing guide (`guide:contributing:superloop-tools`) and read the plan (`reg:toolsbacklog:priorities`) with the backlog (`plan:toolsbacklog:superloop-tools-backlog`). Contributors changing the linter or its adopted Markdown writer follow the linter path ownership decision (`dec:contributing:linter-path-ownership`).
 
+The design of an operation that can outlive a few seconds says how its caller watches it, stops it, bounds it and recovers after an interruption.
+
 ## Build · `sec:publictools:build`
 
 Build the Rust workspace with its selected nightly toolchain:

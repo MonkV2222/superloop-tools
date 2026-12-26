@@ -611,6 +611,8 @@ Independently compare logical rows, histories, claims/results, operation outcome
 
 ## Work dependencies and evidence · `sec:requeststore:serial-work-and-evidence`
 
+Use twenty host/box pairs per workload in ten ABBA blocks on the same node account with matched revision, inputs, toolchain and comparable cache and load. Run warm known commands, own-ref receives, small registered fetches and concurrent same-box calls at representative and tenfold unrelated history with addressed work fixed. Require a complete panel of submission-to-final wall E including admission, independent node duration C and D = E − C. Report the door split, residual and later evidence separately, medians, nearest-rank p95, maxima, failures and gaps. At tenfold history p95 D may grow by at most max(0.1 s, 10 percent of baseline p95 D). Known-request p95 D must be at most 1 s. Paired median producing-round slowdown may not exceed 5 percent. Idle door CPU over equal quiescent windows must stay within 1 percent of one CPU and grow by at most max(0.2 percentage points, 10 percent of baseline use). Retain CPU deltas and elapsed wall. Missing or failed evidence keeps production on hosts. The ten-second disposition objective remains a proposal.
+
 **Table (Operation work and the two allowances)** · `tab:requeststore:serial-work`
 
 |Operation|Work after conversion|Allowance or limit|

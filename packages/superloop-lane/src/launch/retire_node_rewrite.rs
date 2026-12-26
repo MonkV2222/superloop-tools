@@ -223,6 +223,7 @@ fn batch_journal(
         "batch_digest":node::digest(plan)})
 }
 
+// The resume recomputes this partition and requires the journal on disk to match it byte for byte. A change to batches() or MAX_RESERVATION_BYTES must carry a resume path for journals written under the old rule.
 pub(super) fn batches(plan: &Value, digest: &str) -> Result<Vec<Value>, LaneError> {
     let manifest = manifest(plan);
     let empty = plan_for(plan["loop"].as_str().unwrap_or_default(), Vec::new());

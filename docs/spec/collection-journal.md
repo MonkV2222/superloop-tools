@@ -151,7 +151,7 @@ The questions the hold actually asks, and what answers them in the target:
 
 ## Stage 2: the helper answers questions · `sec:collectionjournal:stage-2`
 
-Implementation status and remaining work: (`prob:door:collection-helper-answers-questions-within-a-declared-scope`).
+Implementation status and remaining work: (`prob:door:a-request-commands-work-follows-its-change-and-not-the-collections-size`).
 
 The stored format is unchanged; the protocol is replaced. The helper protocol carries answers, not the collection:
 
@@ -200,7 +200,7 @@ Run retirement archives that run's rows through its per-run membership (the work
 
 ## Stage 5: the door's record projections · `sec:collectionjournal:stage-5`
 
-Implementation status and remaining work: (`prob:door:door-keeps-a-store-of-its-own-records`).
+Implementation status and remaining work: (`prob:door:a-request-commands-work-follows-its-change-and-not-the-collections-size`).
 
 - One canonical record owns each request; local run records become projections instead of a separately authoritative store. This replaces ``door-requests.json`` rewritten whole per commit (``store.rs:1874``, cap ``MAX_RUN_BYTES`` at ``:49``); the chosen direction is (`dec:requeststore:addressed-state-with-serial-commits`).
 - Shapes and the learned index are maintained by applying the changed record, not derived from every run on every commit (``:1838-1846``, ``repair_shapes`` at ``:1783``).

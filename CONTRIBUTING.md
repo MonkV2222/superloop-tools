@@ -4,13 +4,17 @@ This is the first reading for contributors, workers and reviewers in the tools r
 
 ## Select and work a slice · `sec:contributing:slice-work`
 
-Clone the supplied workspace bare into your own checkout, branch from the brief's base, and push only the lane branch to the workspace bare and the compute mirror explicitly named by the working letter. Read the plan and backlog together. Check the dependencies, required reading, verification bars and partial holdings in (`sec:toolsplan:allocation`). Select unheld work; do not take another lane's implementation to satisfy a dependency.
+Clone the supplied workspace bare into your own checkout, branch from the brief's base, and push only the lane branch to the workspace bare and the compute mirror explicitly named by the working letter. Read the plan and backlog together. Check the priorities, the group prerequisites, verification bars and ACTIVE lines before allocation. Select unheld work; do not take another lane's implementation to satisfy a dependency.
+
+Use a separate clone for each check. Sibling worktrees share Git metadata, so a fetch or branch preparation in one can break integrity checks in another.
 
 Group related work around a coherent outcome. Under the general slice protocol the selection report proposes twenty to thirty rows, or the whole backlog when it holds fewer. That count governs the proposal until the generic protocol changes. Group the proposed rows by outcome and let the working letter choose one coherent outcome to implement. For each row name its label and repository, order and reason, intended commit or coherent pair, files, tests, wall estimate and contradictions with the code or documents. Stop at that report; the loop's working letter supplies the next scope and bar. This is the slice form named by ``proto:dispatch:slice-dispatch`` in the generic specification.
 
 Make each commit of an authorized step a named Conventional Commit with a body explaining why and pass the working letter's bar before shipping. Once pushed, a slice branch is never rebased, squashed, amended or force-pushed: merge a moved base into it and append review corrections as fixup commits. The charter's single-bite squash-and-fold convention does not apply to a slice worker; the generic rule is ``rule:dispatch:lane-branch-merge-in``. The loop owns the review branch and remakes reviewed work on the base under ``proto:dispatch:review-branch-landing``; never edit that branch, sign a worker commit or touch a signing key.
 
 ## Text, code and declarations · `sec:contributing:text-and-declarations`
+
+Before a refusal's next step is written or accepted, trace it for each reader through the refusing program. Can that reader take the step while the cause persists, and has it the standing to?
 
 State contracts timelessly and keep dated measurements in records and release history. Keep each prose paragraph on one physical line. Public fixtures and examples carry fictional values, never credentials or an estate's private identifiers. Compatibility readers, aliases and shims are defects under the repository's pre-1.0 policy (`sec:publictools:versioning`).
 
@@ -39,6 +43,10 @@ The adopted contract sources below carry the repository's Invariant-kind stateme
 The lane package is a separate label owner. Its row gives the document and its local mint and section labels as literal locators; search within that document. It does not invent a TOOLS-to-SUPERLOOPLANE citation edge. The package's Commands and Settings sections contain the remaining invariant heads.
 
 ## Verify on the named compute node · `sec:contributing:verification`
+
+For each security classification, check who establishes its premise, such as which machine runs a command.
+
+When calibrating a trial deadline, take the baseline outside the trial it judges. A timed-out trial gives only a lower bound.
 
 **Definition (Executable fixture)** · `def:contributing:executable-fixture`
 
@@ -83,6 +91,8 @@ The `release` suite verifies the tools installation route, including source arch
 An acceptance-debt classification requires the same failing test on the base and tip, with passed and failed counts for both. Do not fix an unrelated base failure as part of a documentation row. Read a red at a wall guard under load as a defect of the test, to be repaired in the test whether or not it passes alone; isolated reruns do not classify it (`prob:gates:elapsed-time-assertions-are-censused-and-rewritten`), and a timing failure in an untouched package supplies no causal claim about the candidate without further evidence (`[ORCHESTRATION-rule:conformance:ordering-and-timing-evidence]`). Retain command output, exit status and wall seconds, and distinguish skipped checks from passed ones.
 
 ## Release · `sec:contributing:release`
+
+For a proxy-only change at the recorded path, preview and apply the refresh under ``alg:superlooplane:proxy-digest-refresh``. A changed proxy path requires idle pilot installation without `--refresh-proxy`. Include each affected owner’s upgrade steps.
 
 A release serves the maintainer who cuts it, operations who install it, and people who build from the public tag. The maintainer needs one order with refusals before an unsafe next step; operations need one signed public source and an account of each installation obligation; public consumers need the same source that operations installs. The version and changelog describe the source before release. Publication precedes installation under (`rule:deployment:tag-before-install`); build inputs are (`sec:publictools:build`) and the public version policy is (`sec:publictools:versioning`).
 
