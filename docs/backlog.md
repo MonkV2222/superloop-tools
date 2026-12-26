@@ -450,6 +450,8 @@ We stop when familiar requests still meet the time limits with ten times the his
 
 **Problem (A caller's mistake is reported as a damaged store)** · `prob:requeststore:stored-faults-keep-provenance` **OPEN.** `append_history` reports integrity both for a missing committed tip and for a supplied row that skips an ordinal; `check_current_references` reports integrity for a batch row naming a payload the batch never added, a caller conflict; and `review_binding` reports conflict for committed history that is missing, a stored fault. Done when each path reports where the fault arose and a test covers the review-binding case.
 
+**Problem (A crashed verdict-lock recovery leaves a claim file)** · `prob:permissiontriage:reap-verdict-lock-claims` **OPEN.** The orphan reaper recognizes only `escalations.lock.steal.*`; a crash during `verdicts.lock` recovery can leave claim files. Done when the existing reaper recognizes and safely cleans the verdict-lock claim names under the same custody rules.
+
 **Problem (The request-store census points to the wrong function)** · `prob:docs:request-store-census-locators-follow-source` **OPEN.** Two edits required locator repairs. Done when the design locates the actual caller by a stable symbol or detects stale references as the source moves.
 
 **Problem (A storage operation silently inherits a collection size limit)** · `prob:build:shared-cli-boundary-discrepancies` **OPEN.** The shared transaction reader uses COLLECTION_STORAGE_CAP (64 MiB). The publication reader also calls it. The working-directory and panic findings were repaired in December. Done when the storage contract or each caller makes the limit explicit and a reader can tell which policy refused a large record.

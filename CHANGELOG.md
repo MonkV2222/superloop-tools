@@ -66,7 +66,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Read the plan and backlog beside the installed changelog to see what comes next and find reported problems by the words on screen. Search the installed backlog decisions by an old label to see what happened to it.
 
-- Since 0.31.0, 67 work items entered the backlog and 290 left it. The ten chapters now group 306 remaining items by what can be settled together.
+- Since 0.31.0, 68 work items entered the backlog and 290 left it. The ten chapters now group 307 remaining items by what can be settled together.
 
 ## [0.33.0] - 2026-12-25
 
