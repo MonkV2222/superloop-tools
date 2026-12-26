@@ -1343,7 +1343,7 @@ fn prepare_refresh_repair(home: &Path, installed: &InstallRequest) {
     fs::write(&settings_path, format!("driver_argv = ['{}']\nresources = {{ memory_bytes = 2147483648, pids_max = 128, cpu_shares = 512 }}\n{source}", home.join("lane-fixture").display())).expect("repair plan inputs");
     executable(
         &home.join("codex"),
-        "#!/bin/sh\ncase \"$1 $2\" in 'exec --help') printf '%s\\n' '  -m, --model' '  -c, --config' '  --json' '  --sandbox' '  --add-dir' '  --skip-git-repo-check' '  -C, --cd' '  -o, --output-last-message';; *) printf 'codex-cli 0.1.0\\n';; esac\n",
+        "#!/bin/sh\ncase \"$1 $2\" in 'exec --help') printf '%s\\n' '  -m, --model' '  -c, --config' '  --effort' '  --json' '  --sandbox' '  --add-dir' '  --skip-git-repo-check' '  -C, --cd' '  -o, --output-last-message';; *) printf 'codex-cli 0.1.0\\n';; esac\n",
     );
     executable(
         &home.join("codex-host"),

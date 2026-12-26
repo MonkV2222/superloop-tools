@@ -173,7 +173,7 @@ fn records(home: &Path, custody: &Path, template: &Path, sockets: &Path, runtime
  "codex_host_bin":template.join("bin/codex-code-mode-host")},
  "codex_exec_probe":{"argv":["exec",
  "--help"],
- "stdout":"  -m, --model\n  -c, --config\n  --json\n  --sandbox\n  --add-dir\n  --skip-git-repo-check\n  -C, --cd\n  -o, --output-last-message\n",
+ "stdout":"  -m, --model\n  -c, --config' '  --effort\n  --json\n  --sandbox\n  --add-dir\n  --skip-git-repo-check\n  -C, --cd\n  -o, --output-last-message\n",
  "required_options":["--json",
  "--sandbox",
  "--add-dir",

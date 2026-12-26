@@ -196,7 +196,7 @@ fn installed_seed_requires_recorded_image_program_and_repeats() {
     let codex = home.join("codex");
     executable(
         &codex,
-        "case \"$1 $2\" in 'exec --help') printf '%s\\n' '  -m, --model' '  -c, --config' '  --json' '  --sandbox' '  --add-dir' '  --skip-git-repo-check' '  -C, --cd' '  -o, --output-last-message';; *) printf 'codex-cli 0.1.0\\n';; esac",
+        "case \"$1 $2\" in 'exec --help') printf '%s\\n' '  -m, --model' '  -c, --config' '  --effort' '  --json' '  --sandbox' '  --add-dir' '  --skip-git-repo-check' '  -C, --cd' '  -o, --output-last-message';; *) printf 'codex-cli 0.1.0\\n';; esac",
     );
     let codex_host = home.join("codex-code-mode-host");
     executable(&codex_host, "printf 'Code mode host fixture\\n'");
