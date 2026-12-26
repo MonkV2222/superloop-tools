@@ -8335,6 +8335,35 @@ mod tests {
         }
     }
 
+    /// ´test:unit:door-real-waiter-refusal-records-unperformed-effect´
+    #[test]
+    fn door_real_waiter_refusal_records_unperformed_effect() {
+        let fixture = Fixture::new();
+        let store = fixture.store();
+        store
+            .file(waiting("R", "1a", 3000, Mode::Audit))
+            .expect("request");
+        let registration = Registration::from_row(
+            &json!({"name":"alpha","uid":41001}),
+            "alpha",
+            "R",
+            3000,
+            Scope::Work,
+        )
+        .expect("registration");
+        let reply = super::transport::refusal(
+            &registration,
+            3000,
+            "door-disconnect-refusal",
+            Instant::now(),
+        );
+        let effect = super::effect_from_final(&reply);
+        assert_eq!(effect["exit_status"], 125);
+        assert!(execute_command::door_record::unclaimed_withdrawal_effect(&effect));
+        let record = store.record_effect("R:1a", effect).expect("waiter refusal");
+        assert_eq!(record.value()["effect"]["exit_status"], 125);
+    }
+
     /// ´test:unit:door-fixture-compute-observation-refuses-absent-or-poisoned-state´
     #[test]
     fn door_fixture_compute_observation_refuses_absent_or_poisoned_state() {

@@ -2227,9 +2227,12 @@ fn door_owner_completes_departure_in_either_order() {
         file_door_fixture(&mut write, &request, &source);
         write.commit().expect("filed request");
         assert_committed_door_recount(&store, &domains, std::slice::from_ref(&id));
+        let mut refused_effect = departure_effect(&source);
+        refused_effect["reason"] = json!("door-disconnect-refusal");
+        refused_effect["exit_status"] = json!(125);
         let withdrawal = ValidatedServiceCommand::parse(
             ServiceAction::DoorWithdraw,
-            &json!({"schema":1,"id":id,"effect":departure_effect(&source)}),
+            &json!({"schema":1,"id":id,"effect":refused_effect}),
         )
         .expect("closed withdrawal");
         let mut performed = departure_effect(&source);

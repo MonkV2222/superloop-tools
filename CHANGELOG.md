@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
-- A door request with output, input bytes or an exit status is no longer treated as an unperformed withdrawal when the lane imports it or publishes its effect; its recorded execution evidence is retained.
+- A door effect with output or input bytes, or with a child's exit status other than the door's refusal status 125, is no longer treated as an unperformed withdrawal when the lane imports it or publishes its effect.
 
 ## [0.33.0] - 2026-12-25
 

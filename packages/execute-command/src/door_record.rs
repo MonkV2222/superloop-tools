@@ -454,7 +454,7 @@ pub fn unclaimed_withdrawal_effect(effect: &Value) -> bool {
         ]
         .iter()
         .all(|field| effect[*field].is_null() || effect[*field] == 0)
-        && effect["exit_status"].is_null()
+        && (effect["exit_status"].is_null() || effect["exit_status"] == 125)
 }
 
 /// Compare execution effects without the observations overlaid by a reply.

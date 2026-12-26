@@ -2104,6 +2104,7 @@ impl Mutation<'_> {
                 }
             }
         }
+        // A recovery touching several requests must name each one in an outcome.
         if !self.touched_operations.is_empty() && !self.touched_requests.is_subset(&named_requests)
         {
             return Err(conflict("changed request has no operation outcome"));

@@ -575,6 +575,9 @@ fn unclaimed_withdrawal_has_no_performance_evidence() {
                 "{state} {reason} exit"
             );
             effect["exit_status"] = Value::Null;
+            effect["exit_status"] = json!(125);
+            assert!(super::unclaimed_withdrawal_effect(&effect));
+            effect["exit_status"] = Value::Null;
         }
     }
 }
