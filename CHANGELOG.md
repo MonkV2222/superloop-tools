@@ -14,15 +14,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Loop entries put XDG_RUNTIME_DIR on boot-cleared storage. Existing Podman databases can keep their previous runRoot. At a quiet boundary check `podman info --format '{{.Store.RunRoot}}'` and the debug log’s temporary directory. If they use `$HOME/.run`, stop the loop’s containers, run `podman system migrate` to stop the pause process, then follow the existing-store procedure in the loop-home guide. If `runtime-directory-refused` appears, the operator should check the named path, UID and mode before retrying. Keep all storage.
 
-- Entries before custody now set `GNUPGHOME` to the registered loop path even when it is absent. Prepare that directory before signing.
+- A signer inside the entry can still use the default GnuPG home. Entries before custody now set `GNUPGHOME` to the registered loop path even when it is absent. Prepare that directory before signing. (``prob:homes:pre-custody-entry-always-selects-registered-gpg-home``)
 
-- Census now reports unrecorded lane homes, apparent bytes and projected sign-in markers even for small directories. It follows no links and leaves the homes in place.
+- A forgotten lane home keeps a worker sign-in unseen. Census now reports unrecorded lane homes, apparent bytes and projected sign-in markers even for small directories. It follows no links and leaves the homes in place. (``prob:lanes:census-lists-lane-homes-without-reservations``)
 
-- Retirement measures worker sign-in entries by metadata through the container namespace when the owner cannot see them. Preview and application identify any retained projection.
+- A retired home can keep a worker's sign-in unseen. A hidden projection used to read as `not-visible-to-caller`. Retirement measures worker sign-in entries by metadata through the container namespace when the owner cannot see them. Preview and application identify any retained projection. (``prob:lanes:retirement-sees-a-sign-in-projection-a-killed-helper-left``)
 
-- A watcher whose run directory has vanished now reports `run_missing` with exit 1. Invalid arguments and ordinary files still give usage errors.
+- A finished round reads as a mistyped command. An unchanged watcher call gave `usage_error` and `invalid command-line arguments`. A watcher whose run directory has vanished now reports `run_missing` with exit 1. Invalid arguments and ordinary files still give usage errors. (``prob:watchers:worker-monitor-usage-error-after-a-finished-round``)
 
-- Driver status, follow, resume and retirement check recorded process start ticks to distinguish a reused PID from a running step. Older locks retain PID-only evidence. Install matching lock readers before upgrading the drivers that write stamped locks.
+- A dead driver can read as alive. Driver status, follow, resume and retirement check recorded process start ticks to distinguish a reused PID from a running step. Older locks retain PID-only evidence. Older readers can report a malformed lock. Install matching lock readers before upgrading the drivers that write stamped locks. (``prob:watchers:driver-follow-review-residuals``)
 
 - The installer contract now exercises a separate shape root on both passes of a staged map installation.
 
@@ -30,11 +30,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Before the next ordinary host Claude step, preview `prepare-signin-home --backend claude LOOP --reconcile --dry-run` and repeat with `--expect-digest HEX`. Missing forge or signing home exclusions now refuse dispatch. The file tool still has no explicit denial for sibling loop homes. Keep the existing policy that withholds access to those paths.
 
-- `superloop-install` refuses `--destdir /` and equivalent `DESTDIR` values with `live_destdir` before writing. Use a separate staging directory for a rehearsal.
+- `superloop-install --destdir /` replaces live files without asking for a release. `superloop-install` refuses `--destdir /` and equivalent `DESTDIR` values with `live_destdir` before writing. Use a separate staging directory for a rehearsal. (``prob:build:install-primitive-follow-ups``)
 
 - For host Claude, the driver ends programs a step leaves in its process group, even after ordinary exit. It reports `cleanup-incomplete` if reaping exceeds three seconds. Private entries have two seconds to forward termination. Helpers in the private client’s group can survive ordinary exit. Detached helpers and programs started in another container can survive.
 
-- Worker SSH connections now detect a silent server after about two minutes. Reconcile existing Codex and Claude homes to update their host entries. Run `prepare-signin-home --backend codex LOOP --reconcile --dry-run` and repeat with the reviewed digest for both SSH files. Confirm the effective interval and count with `ssh -G -F HOME/ssh_config NODE-worker` in each home. If reconciliation refuses a managed `Key=value` option, use `Key value`. An earlier `Host *` can override both values.
+- My laptop slept, and a worker's ssh wait never came back. Worker SSH connections now detect a silent server after about two minutes. Reconcile existing Codex and Claude homes to update their host entries. Run `prepare-signin-home --backend codex LOOP --reconcile --dry-run` and repeat with the reviewed digest for both SSH files. Confirm the effective interval and count with `ssh -G -F HOME/ssh_config NODE-worker` in each home. If reconciliation refuses a managed `Key=value` option, use `Key value`. An earlier `Host *` can override both values. (``prob:homes:provisioned-node-stanza-carries-a-keepalive``)
 
 - A door effect with output or input bytes, or with a child's exit status other than the door's refusal status 125, is no longer treated as an unperformed withdrawal when the lane imports it or publishes its effect.
 
