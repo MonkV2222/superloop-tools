@@ -1075,7 +1075,7 @@ The service, the boxed `door-ssh` stub, its box template and the node runner ins
 
 **Problem (A refused resumed launch leaves a round row that settlement admits)** · `prob:lanes:a-refused-resumed-launch-leaves-a-round-row-no-route-admits`
 
-**CLOSED (2026-11-15).** A resumed launch refused before its driver starts restores the run exactly as it was when its processes are proven gone, or retains it with a reason. The launch series of sixteen commits and its nine follow-ups were installed by deploy #121 on 2026-11-15 under a hold for every loop with boxed lanes, with the installed program verified as the only copy on the host. What the series still owes, and what may follow its deploy, stands in (``prob:lanes:launch-work-follow-ups-after-its-deploy`` in the tools backlog).
+**CLOSED (2026-11-15).** A resumed launch refused before its driver starts restores the run exactly as it was when its processes are proven gone, or retains it with a reason. The launch series of sixteen commits and its nine follow-ups were installed by deploy #121 on 2026-11-15 under a hold for every loop with boxed lanes, with the installed program verified as the only copy on the host.
 
 **Problem (A failed round keeps its thread, and the next launch asks the loop to choose a fresh thread or a resume)** · `prob:lanes:a-failed-round-keeps-its-thread-and-the-next-launch-chooses`
 
