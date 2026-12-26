@@ -22,6 +22,8 @@ A landing closes the item it names for completion. Remove that line and repeat i
 
 The orchestrating session decides intake, order, allocation and release through the backlog manager under ``def:dispatch:backlog-manager``. Mark the item ACTIVE on acceptance and return unfinished work to OPEN or PARKED when the assignment ends. Split partial assignments first. Keep holder names in process records. Give waiting work a place on the checklist of the event that releases it. For general slices the allocation table in the plan records the full or partial holding under ``def:dispatch:priorities-register``. Follow ``proto:dispatch:slice-dispatch`` and the selection and reporting instructions in (`sec:contributing:slice-work`).
 
+Put new lines above “Earlier entries”.
+
 **Register (Areas)** · `reg:toolsbacklog:areas`
 
 Group items by the subject a reader would search. Moving an item preserves its label.
@@ -70,9 +72,15 @@ Until the second landing, check the plan’s held column and its assignments in 
 
 ### Account homes · `sec:toolsbacklog:homes`
 
-**Problem (I have to hand back work when an account reaches its limit)** · `prob:homes:codex-shared-source-pilot` **ACTIVE.** Operations recorded seven hand-backs by 2026-12-26 (versions unknown). Done when the host pilot proves enrolment, renewal, delivery, start, resume and return, and unchanged earlier access still works without fallback after missed delivery both immediately and about five days later.
+**Problem (I have to hand back work when an account reaches its limit)** · `prob:homes:codex-shared-source-pilot` **ACTIVE.** Operations recorded seven hand-backs by 2026-12-26 (versions unknown). Done when one loop enrols, starts and resumes, returns to local sign-in and re-enrols; renewal with missed delivery preserves earlier access without fallback in the running host step and an ordinary step about five days later before expiry. Repair delivery and restore the timer, also after early failure; on uncertain renewal restore the timer for normal recovery. Admit further host loops only after clear success.
+
+**Problem (Can a box or the door use the shared Codex sign-in?)** · `prob:box:codex-shared-source-in-boxes` **PARKED.** Only the host route is being proved as of 2026-12-26 (nothing released). Revisit after the server's new layout. Done when one supervised boxed round and one door call work with expiring access, survive a missed delivery, and the return is rehearsed on both routes.
 
 **Problem (Is my private Claude source empty before I upgrade?)** · `prob:superlooplane:preview-private-claude-source` **OPEN.** The upgrade instructions reviewed on 2026-12-26 for the prepared 0.33.0 require an empty private source. A missed migration can leave dispatch refusing `claude-pool-member-absent`. Done when a read-only preview distinguishes empty, populated and unverifiable sources for each loop without revealing credentials and tells the installer when to stop.
+
+### Request store · `sec:toolsbacklog:request-store`
+
+**Problem (A review answer reads every event of its request)** · `prob:requeststore:review-answer-reads-only-review-events` **OPEN.** Reading of the owner entry at 4c4572b1 on 2026-12-26 (unreleased): ten non-review events add ten history reads to review and adjudication although the answer includes only reviews. `review_ids` gives each review's ordinal but mutation has no checked bounded enumeration of that request's bindings. Done when the engine can enumerate that prefix and the owner reads only review events, with one more review adding one read and ten other events adding none.
 
 ### Earlier entries · `sec:toolsbacklog:earlier-entries`
 
