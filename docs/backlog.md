@@ -1,6 +1,6 @@
 # Backlog of the tools repository · `plan:toolsbacklog:superloop-tools-backlog`
 
-Start with the plan in ``docs/plan.md`` (`reg:toolsbacklog:priorities`) for priorities, decisions and allocations. The old text is in this file at commit 78ce6c4fa3460ab4526f356e0827c5506761c513. Search here by symptom or diagnostic and in ``CHANGELOG.md`` for completed changes.
+Start with the plan in ``docs/plan.md`` (`reg:toolsbacklog:priorities`) for priorities, decisions and allocations. Find earlier labels in the installed decision record (`rec:backloghistory:dispositions`). The old text is in this file at commit 78ce6c4fa3460ab4526f356e0827c5506761c513. Search here by symptom or diagnostic and in ``CHANGELOG.md`` for completed changes.
 
 ## Charter · `sec:toolsbacklog:charter`
 

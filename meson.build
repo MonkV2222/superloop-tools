@@ -1466,6 +1466,7 @@ dependency_ledger += ['''
 ''']
 
 dependency_ledger += ['''
+{"kind":"installation","route":"native","source":"source:docs/backlog-dispositions.md","destination":"@datadir@/superloop-tools/docs/backlog-dispositions.md","owner":"TOOLS"}
 {"kind":"installation","route":"native","source":"source:docs/backlog.md","destination":"@datadir@/superloop-tools/docs/backlog.md","owner":"TOOLS"}
 {"kind":"installation","route":"native","source":"source:docs/plan.md","destination":"@datadir@/superloop-tools/docs/plan.md","owner":"TOOLS"}
 {"kind":"installation","route":"native","source":"source:CHANGELOG.md","destination":"@datadir@/superloop-tools/docs/CHANGELOG.md","owner":"TOOLS"}
