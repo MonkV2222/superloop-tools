@@ -296,6 +296,7 @@ impl ReadScope<'_> {
     ///
     /// # Errors
     /// Refuses a wrong prefix, damaged reached evidence, callback refusal or I/O.
+    #[allow(clippy::too_many_lines)] // Reached evidence and first-match walk share one snapshot.
     pub fn select_approval(
         &self,
         prefix: &KeyPrefix,

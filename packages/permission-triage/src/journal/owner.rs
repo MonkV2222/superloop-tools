@@ -4595,24 +4595,7 @@ mod addressed_tests {
         tool_use_id: &str,
     ) -> Command {
         let extras = checkout.parent().expect("hook fixture parent");
-        let executable = std::env::current_exe().expect("hook test executable");
-        let mut command = if let Ok(prefix) = std::env::var("ADDRESSED_HOOK_STRACE_PREFIX") {
-            let mut traced = Command::new("/usr/bin/strace");
-            traced.args([
-                "-ff",
-                "-ttt",
-                "-T",
-                "-y",
-                "-e",
-                "trace=openat,close,read,write,pread64,pwrite64,fsync,fdatasync,msync,mmap,munmap",
-                "-o",
-                &prefix,
-            ]);
-            traced.arg(executable);
-            traced
-        } else {
-            Command::new(executable)
-        };
+        let mut command = Command::new(std::env::current_exe().expect("hook test executable"));
         command
             .args([
                 "--ignored",

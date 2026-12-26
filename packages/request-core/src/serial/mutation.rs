@@ -704,16 +704,16 @@ impl Mutation<'_> {
                 .is_some_and(|prior| prior.as_ref() != Some(&current));
             return Err(escalation_agreement_fault(
                 "approval escalation binding differs",
-                if *key_event_id != identity.event_id {
-                    approval_key
-                } else {
+                if *key_event_id == identity.event_id {
                     &current_key
+                } else {
+                    approval_key
                 },
                 id,
-                if *key_event_id != identity.event_id {
-                    proposed || source_proposed
-                } else {
+                if *key_event_id == identity.event_id {
                     current_proposed || source_proposed
+                } else {
+                    proposed || source_proposed
                 },
             ));
         }
