@@ -6,13 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+**Private Claude accounts.** Do not import yet. First verify that renewal cannot block import completion or a repeated return. This hold takes precedence over earlier import instructions.
+
 ### Fixed
 
 - A door effect with output or input bytes, or with a child's exit status other than the door's refusal status 125, is no longer treated as an unperformed withdrawal when the lane imports it or publishes its effect.
 
 ### Added
 
-- Read the plan and backlog beside the installed changelog to see what comes next and find reported problems by the words on screen.
+- Read the plan and backlog beside the installed changelog to see what comes next and find reported problems by the words on screen. Search the installed backlog decisions by an old label to see what happened to it.
+- Since 0.31.0, 58 work items entered the backlog and 282 left it. The ten chapters now group 305 remaining items by what can be settled together.
 
 ## [0.33.0] - 2026-12-25
 
@@ -22,7 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 2. Build and install matching lane and entry binaries before any launch or pool command.
 3. Roll out the door at an idle boundary as described under Fixed.
 4. Before dispatch, teach verdict readers to accept `RATE-LIMITED` at exit 1 and report readers to accept trailing model fields. Supply `-m MODEL` for new host Codex runs and the first resume of a legacy run without a recorded selection.
-5. If moving eligible Claude members into private custody, run the reviewed import described under 0.32.0.
+5. Do not import yet. Keep the existing separate journals. Before the first private Claude import, verify that a renewal cannot block import completion or a repeated return.
 
 ### Fixed
 
@@ -1001,7 +1004,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Notice in-place repairs of refused mail, reconsider missed changes hourly, and leave not-yet-due refused senders out of unrelated wakes (``proto:loophome:mail-change-wakeup``).
 
-- Make the door admission final-interval test use a controlled clock, so a stalled test cannot skip its release event. Production keeps the same real-clock budget and polling order (`prob:gates:load-sensitive-tests-made-deterministic`).
+- Make the door admission final-interval test use a controlled clock, so a stalled test cannot skip its release event. Production keeps the same real-clock budget and polling order (``prob:gates:load-sensitive-tests-made-deterministic``).
 
 - A refused resumed launch before driver dispatch restores its original settled reservation and permits the same round name to be retried only when process absence is proven and the attempt's own files are removed. The refusal ends with `rollback: restored` or `retained:` and a reason; for `retained:`, leave the run and its files alone: nothing yet recovers a retained attempt, a crash during a resumed launch or a run stranded before this change. Derived environment and credential refreshes are kept. The preparing record includes the settled bytes, so a settled record above about half the 4 MiB bound refuses to resume with `round-rollback: preparing reservation is N bytes; limit is 4194304 bytes`. The helper-parent update takes the mailbox lock, and refusal evidence is written before absence checks, as `.round-refusal-RUN-NONCE.json` in the runs root, which retirement does not yet inventory; rollback's raw records use the placement-aware reader. Compatibility: the added reservation members are accepted by existing readers; a running launcher keeps its old code (``test:unit:live-round-rollback-restores-exact-bytes-last``; ``test:unit:live-round-rollback-waits-for-process-absence``; ``test:unit:live-round-parent-publication-takes-mailbox-lock``; ``test:unit:live-round-before-image-preserves-placement-floor``; ``test:unit:live-round-raw-reader-preserves-placement-floor``).
 
