@@ -54,7 +54,7 @@ We can stop a worker, upgrade and clear old records once we’ve shown that no s
 
 **Protect credentials across all workers**
 
-**Problem (Workers can read other accounts’ credentials)** · `prob:lanes:codex-sandbox-masks-host-credential-directories` **ACTIVE.** Operations protected all 21 Claude homes on 2026-12-26. Codex isolation worked with explicit per-dispatch denials. Done when every renderer uses one protected list for loop, vendor, repository login, custody and signing stores including both GnuPG locations, and synthetic probes deny unrelated credentials while allowing intended access.
+**Problem (Workers can read other accounts’ credentials)** · `prob:lanes:codex-sandbox-masks-host-credential-directories` **ACTIVE.** A worker could read other accounts’ sign-ins and signing keys. On 2026-12-26 operations denied `gh-loops`, `gpg-loops` and the default GnuPG home in every loop’s Claude home and checked those three from one worker’s shell. The Codex trial worked with explicit denials at each dispatch. Done when every renderer uses one protected list for loop, vendor, repository login, custody and signing stores including both GnuPG locations, and synthetic probes deny unrelated credentials while allowing intended access.
 
 **Problem (A forgotten lane home keeps a worker sign-in unseen)** · `prob:lanes:census-lists-lane-homes-without-reservations` **ACTIVE.** A run with no reservation or retired record left its lane home, an exited box and a worker Codex sign-in for two weeks, and `census` said nothing because it lists runs from their records; seen from the entry the home looked 331,961 bytes, from the namespace 574,786,332. Done when the census lists every lane home without a reservation or retired record, measured from the namespace root, and reports a home holding a sign-in whatever its size.
 
@@ -62,11 +62,11 @@ We can stop a worker, upgrade and clear old records once we’ve shown that no s
 
 **Problem (A retirement preview could hide any read error as `not-visible-to-caller`)** · `prob:lanes:the-retirement-previews-hidden-home-arm-has-its-test-chapter` **OPEN.** Since 0.11.0 a permission denial reading a worker's sign-in projection reports `{"present":null,"visibility":"not-visible-to-caller"}`; no test shows that another error, such as a regular file where the state directory should be, still refuses, or that `--confirm-missing-lease` takes the same arm. Done when both cases are tested.
 
-**Open Question (Claude allowRead can reopen a denied region)** · `open:homes:claude-allow-read-overlap` **ACTIVE.** An owner’s sandbox.filesystem.allowRead can reopen a protected subtree. Operations holds the December read probes. Done when preparation refuses overlapping entries by name and a worker probe confirms the protected path stays unreadable.
+**Open Question (Claude allowRead can reopen a denied region)** · `open:homes:claude-allow-read-overlap` **ACTIVE.** An owner’s sandbox.filesystem.allowRead can reopen a protected subtree. Ask operations for the entry read probe and SSH wrapper checks of 21 December 2026. Done when preparation refuses overlapping entries by name and a worker probe confirms the protected path stays unreadable.
 
 **Stop the right worker**
 
-**Problem (A stopped Claude step keeps running)** · `prob:lanes:a-stopped-claude-lane-driver-ends-its-vendor-child` **ACTIVE.** A signal to a Claude lane driver ended the driver while its `claude -p --resume` child ran on, spending allowance and writing into the clone, until found by its arguments; eleven `socat` bridges carrying a loop's Claude home outlived their runs by up to 26 hours and blocked a sign-in walk. The driver ends its child's process group only under private custody. Done when every ending of a Claude step ends and waits for its process group before reporting, tested with a child that ignores the first signal.
+**Problem (A stopped Claude step keeps running)** · `prob:lanes:a-stopped-claude-lane-driver-ends-its-vendor-child` **ACTIVE.** The driver stopped while `claude -p --resume` kept spending allowance and writing to the clone. Eleven `socat` bridges outlived their runs by up to 26 hours and blocked a sign-in walk. Ending the process group misses helpers in separate sessions. One cgroup per step could cover them all. Done when every Claude step ending, with or without private custody, stops and waits for all it started, including helpers in separate sessions and clients under container wrappers, removes bridge sockets and only then reports, tested with a child ignoring the first signal and a helper outside the group.
 
 **Problem (A dead driver can read as alive)** · `prob:watchers:driver-follow-review-residuals` **ACTIVE.** `driver follow` and `driver status` call a driver alive when its PID is present in `/proc`, without comparing the process's start time with the lock, so after the driver dies a reused PID keeps the step looking alive and a watcher waits on nothing. Done when liveness compares the start time recorded with the lock and a test with a reused PID reads dead.
 
@@ -130,7 +130,11 @@ We stop here when a loop can find a wait or step by name and both readers can co
 
 **Problem (One failed write leaves a lane unable to resume)** · `prob:lanelifecycle:recover-prepared-settings-publication-failure` **OPEN.** When publishing `backend-settings.json` fails after a step is prepared, the prior report is already archived and the step lock released, so the next resume refuses with `MissingReport`. Done when such a failure is settled or the prior boundary restored, and a test shows the next resume proceeds with the prior evidence kept.
 
-**Remember waits**
+**Design one record for waits and interrupted steps**
+
+**Open Problem (After an interruption I have to reconstruct what was running)** · `open:lanes:wait-and-step-recovery-design` **ACTIVE.** On 2026-12-26 operations restarted nine waits and three steps by hand (version unknown). Done when one design shows how the loop and worker find the same lane by name, derive wait deadlines, identify the last observed event and choose between reconnecting, continuing and asking for inspection without repeating work.
+
+**Remember waits** · waits for the recovery design
 
 **Problem (A watch says finished while the work runs)** · `prob:watchers:service-status-refusal-is-not-completion` **OPEN.** After a user-manager reload a transient unit's status query can be refused, and a watch that reads every nonzero `is-active` exit as finished reports completion while the step still runs; after a restart every watch is set up again by hand. Done when a watch tells a refused status from an inactive unit, survives a session restart during a wait and reports one completion once.
 
@@ -156,7 +160,7 @@ We stop here when a loop can find a wait or step by name and both readers can co
 
 **Stop or pause by name**
 
-**Problem (I can stop a step only by killing it)** · `prob:lanes:a-lane-has-a-named-stop-a-pause-and-a-node-hold` **OPEN.** A correction two minutes into a host step costs a signal that reads `cause=driver-signal-SIGTERM` with no reason; a boxed round whose worker hung on its model connection after its work landed ran on to its attempt wall at four budgets, blocking the door's refresh. `pause` and `resume` close only launch admission. Done when a named stop records its reason, tells the worker when it can, ends the process group and node-side children within a bound and leaves the thread resumable, for host steps and boxed rounds, with a pause at a turn boundary designed beside it.
+**Problem (I can stop a step only by killing it)** · `prob:lanes:a-lane-has-a-named-stop-a-pause-and-a-node-hold` **OPEN.** A correction two minutes into a host step costs a signal that reads `cause=driver-signal-SIGTERM` with no reason; a boxed round whose worker hung on its model connection after its work landed ran on to its attempt wall at four budgets, blocking the door's refresh. `pause` and `resume` close only launch admission. Test two launches side by side and a unit whose stop left descendants running. Done when a named stop records its reason, tells the worker when it can, ends the process group and node-side children within a bound and leaves the thread resumable, for host steps and boxed rounds, with a pause at a turn boundary designed beside it.
 
 **Correct a running step**
 
@@ -184,7 +188,7 @@ We stop here when a loop can find a wait or step by name and both readers can co
 
 **Preview the next step** · waits for lane identity and roster
 
-**Problem (I retype the thread and model to start the next step)** · `prob:lanes:step-by-worker-name` **OPEN.** Operations reported about five stops at read-back by 2026-12-26 (versions unknown). Done when naming the lane and worker previews the recorded run, thread and model, effort from the single estate roster and required declarations including signed-letter status and read-back instructions before dispatch.
+**Problem (I retype the thread and model to start the next step)** · `prob:lanes:step-by-worker-name` **OPEN.** Operations reported about five stops at read-back by 2026-12-26 (versions unknown). One unconfirmed `thread ... not found` followed about 80 rounds and a thread record of about 120 MB. Done when naming the lane and worker previews the recorded run, thread and model, effort from the single estate roster and required declarations including signed-letter status and read-back instructions before dispatch.
 
 **Separate machine load from failure**
 
@@ -364,7 +368,7 @@ We can add loops when renewal, missed delivery and a safe return work on the hos
 
 **Keep unproved routes stopped**
 
-**Problem (A restart can reopen an unproved sign-in route)** · `prob:homes:codex-host-only-route-hold` **OPEN.** A paused service can restart and a fresh login would undo enrolment. Done when an enrolled loop’s ordinary box starts and door calls refuse even after boot or resume with ‘The shared sign-in is proven for the host only. Do not log in.’ until both supervised proofs pass.
+**Problem (A restart can reopen an unproved sign-in route)** · `prob:homes:codex-host-only-route-hold` **ACTIVE.** A paused service can restart and a fresh login would undo enrolment. Done when an enrolled loop’s ordinary box starts and door calls refuse even after boot or resume with ‘The shared sign-in is proven for the host only. Do not log in.’ until both supervised proofs pass.
 
 **Protect the first login**
 
@@ -372,9 +376,9 @@ We can add loops when renewal, missed delivery and a safe return work on the hos
 
 **Problem (The login client can outlive the staging lock)** · `prob:homes:codex-client-staging-lock` **OPEN.** If the parent exits during login another caller could reuse staging. Done when the client also holds the lock and an interrupted parent cannot admit another writer until the client exits.
 
-**Prove shared access on one host** · waits for route hold, staging and custody approval
+**Prove shared access on one host**
 
-**Problem (I have to hand back work when an account reaches its limit)** · `prob:homes:codex-shared-source-pilot` **ACTIVE.** Operations counted seven hand-backs by 2026-12-26. Keep the keeper’s login template. Done when enforced route holds precede enrolment, host start, resume and return work, delivery is withheld throughout five days and the same earlier issue time is verified before and after the late step without fallback. Require immediate and late success, restored delivery on every exit, one renewal by timer alone, one failed run reaching the operations inbox and a second loop alone starting, resuming and receiving a shared renewal before a third joins.
+**Problem (I have to hand back work when an account reaches its limit)** · `prob:homes:codex-shared-source-pilot` **ACTIVE.** Operations counted seven hand-backs by 2026-12-26. Keep the keeper’s login template. Done when enforced route holds, safe staging and custody approval precede enrolment, host start, resume and return work, delivery is withheld throughout five days and the same earlier issue time is verified before and after the late step without fallback. Require immediate and late success, restored delivery on every exit, one renewal by timer alone, one failed run reaching the operations inbox and a second loop alone starting, resuming and receiving a shared renewal before a third joins.
 
 **Question (Does Codex renew through its own program as Claude does?)** · `q:box:codex-adapter-moves-to-the-owner-program-refresh` **OPEN.** The Codex adapter keeps its own HTTP refresh exchange, while Claude's renewal runs the vendor's program in the owner helper; the two vendors refresh differently, and the exchange is protocol code the tools keep or retire. Decide at account enrolment for the shared Codex sign-in. Done when decided and the adapter follows.
 
@@ -499,6 +503,10 @@ We stop when familiar requests still meet the time limits with ten times the his
 **Problem (requests status says what is not so)** · `prob:door:the-request-status-reads-a-record-never-built-as-empty-and-names-what-waits` **OPEN.** A door that never judged logs `requests-learned-index: index unavailable; requests rebuild-index LOOP` on every workspace request though nothing needs rebuilding; `shape_record` reads `stale` over an empty record; `oldest_waiting_age` read 326,862 s with nothing showing which record waits; a running request and a filed one look alike, because running means only that a lease is held; and a claim refusal reportedly reads as pending until restart. Check a record emitted by the actual refusal path before changing the reader. Done when status reads a never-built record as empty, names the waiting record, and tells running, filed and refused-at-claim apart.
 
 **Problem (requests review refuses without saying why or what to do)** · `prob:door:a-request-state-refusal-names-both-states-and-the-command-that-applies` **OPEN.** `requests review` of a pending, unmarked request is refused with class `requests-state` and the request's id, after holding the request lock 9.4 s; it says neither which state the request is in, which state the command needs, nor which command applies. Done when the refusal names both states and the command for the present state, and is given before the collection is read.
+
+**Identify an interrupted local request**
+
+**Problem (A request whose handler died looks as if it never ran)** · `prob:door:local-request-import-preserves-uncertain-outcome` **OPEN.** On a lane without a bound request channel, `claim_request` records no claim. If the handler dies, import can treat a local request as unperformed. Read in ``requests/channel.rs`` at `d044b1ea` on 2026-12-26, not traced end to end. Done when import reports “outcome unknown” or the child’s ending from `ending.local_child` for such a request.
 
 **Reconcile missing endings** · waits for owner commit path
 
@@ -994,7 +1002,7 @@ We reopen ordinary work only when real rounds stay within their limits, keep pac
 
 **Assess another worker program**
 
-**Open Question (Antigravity runs only on the host)** · `open:box:antigravity-runtime-custody-and-door-routes` **PARKED.** Revisit when boxed production resumes. `superloop-lane driver start --backend agy` runs only on the host; its guide says the boxed runtime remains unavailable. One boxed review trial took 187 s and 72 per cent of a weekly model allowance. Decide the pinned program and image, file-backed sign-in kept outside the box, an endpoint allowlist through the vendor proxy, whose enforcing unit serves one backend's host list, and the inner sandbox switched off inside the checked box. Done when one supervised boxed Antigravity round starts, refreshes, resumes and stops through the box's existing owners with only registered outward routes, and an unsupported activation refuses before launch.
+**Open Question (Antigravity runs only on the host)** · `open:box:antigravity-runtime-custody-and-door-routes` **PARKED.** Revisit when boxed production resumes. `superloop-lane driver start --backend agy` runs only on the host; its guide says the boxed runtime remains unavailable. One boxed review trial took 187 s and 72 per cent of a weekly model allowance. Ask operations for the trial records. Decide the pinned program and image, file-backed sign-in kept outside the box, an endpoint allowlist through the vendor proxy, whose enforcing unit serves one backend's host list, and the inner sandbox switched off inside the checked box. Done when one supervised boxed Antigravity round starts, refreshes, resumes and stops through the box's existing owners with only registered outward routes, and an unsupported activation refuses before launch.
 
 **On return** · new box option requested
 
@@ -1154,7 +1162,7 @@ We reopen ordinary work only when real rounds stay within their limits, keep pac
 
 **Problem (The node absence probe sees a process working inside the checkout without naming it)** · `prob:lanes:node-absence-probe-reads-a-process-working-directory` **DECLINED.** The run lock still holds retirement while the run's own processes live, and no orphaned process has been found inside a retired checkout. Reopen when node retirement removes a checkout under a live process.
 
-**Problem (The plan-read refusal for an older saved plan advises a repair that cannot work)** · `prob:lanes:repin-refusal-over-a-pre-move-plan-names-retirement` **DECLINED.** The affected homes were removed and no hand-archived case remains. Reopen when a retained run meets both `interrupted-settlement` and an irreconcilable `plan-read` refusal.
+**Problem (The plan-read refusal for an older saved plan advises a repair that cannot work)** · `prob:lanes:repin-refusal-over-a-pre-move-plan-names-retirement` **DECLINED.** 0.17.0 names settlement, harvest and retirement for the repaired plan shape. The other October run is gone. Reopen when `plan-read` advises reconciling a plan that cannot be reconciled.
 
 **Problem (The re-pin opens the reservation three times by path with no device and inode identity)** · `prob:lanes:repin-reservation-descriptor-identity` **DECLINED.** The runs root is private to the owner and checked on each open, so no other writer can swap the reservation between reads. Reopen when another identity can write beneath the runs root.
 
