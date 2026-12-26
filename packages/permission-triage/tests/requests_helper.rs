@@ -264,6 +264,15 @@ fn requests_helper_never_reads_estate_journals_or_outboxes() {
     }
 }
 
+/// ´test:integration:requests-helper-explicit-audit-verdict-inspection´
+#[test]
+fn requests_helper_explicit_audit_verdict_inspection() {
+    let fixture = OwnerFixture::new();
+    let answer = success(fixture.invoke("--owner-audit-verdicts", "", &Value::Null));
+    assert_eq!(answer, json!({"schema":1,"verdicts":[]}));
+    assert!(!fixture.0.join("state/verdicts.jsonl").exists());
+}
+
 impl OwnerFixture {
     fn new() -> Self {
         Self::at(&temporary_root::temporary_root())
@@ -315,6 +324,7 @@ impl OwnerFixture {
                 | "--owner-gateway-rows"
                 | "--owner-rewrite-rows"
                 | "--owner-run-rows"
+                | "--owner-audit-verdicts"
         ) {
             command.arg(action);
         }

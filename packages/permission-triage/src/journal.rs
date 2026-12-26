@@ -163,7 +163,7 @@ impl ReviewJournal {
     /// Equal instants retain each stream's order, with legacy evidence first.
     ///
     /// # Errors
-    /// Refuses unsafe custody or a damaged complete record in either stream.
+    /// Refuses unsafe custody; malformed complete records are skipped as in review.
     pub fn read_audit_verdicts(&self) -> Result<Vec<AuditVerdict>, JournalError> {
         let old = self.read()?;
         let new = read_scoped_named_bytes(
@@ -176,14 +176,8 @@ impl ReviewJournal {
             (journal_filename(self.journal.scope), old.as_slice()),
             (verdict_filename(self.journal.scope), new.as_slice()),
         ] {
-            for line in complete_lines(bytes) {
-                let record = complete_record(line)?;
-                if record.get("event").and_then(Value::as_str) == Some("verdict") {
-                    verdicts.push(AuditVerdict {
-                        source,
-                        record: Value::Object(record),
-                    });
-                }
+            for record in crate::review::audit_verdicts_from_bytes(bytes) {
+                verdicts.push(AuditVerdict { source, record });
             }
         }
         verdicts.sort_by(|left, right| {

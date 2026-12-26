@@ -206,6 +206,53 @@ fn addressed_ordinary_verdict_keeps_legacy_evidence_read_only() {
     assert_eq!(inspected[1].source, "verdicts.jsonl");
 }
 
+/// ´test:crate:addressed-verdict-inspection-skips-separated-torn-line´
+#[test]
+fn addressed_verdict_inspection_skips_separated_torn_line() {
+    let directory = FixtureDirectory::new("addressed-verdict-torn");
+    let root = directory.state_root();
+    let journal = Journal::from_state_root(&root);
+    let record = crate::hook::addressed_approval_verdict_fixture();
+    journal
+        .append_addressed_verdict(&record)
+        .expect("first complete verdict");
+    let path = root.join("verdicts.jsonl");
+    OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .expect("verdict stream")
+        .write_all(b"{\"event\":")
+        .expect("torn tail");
+    journal
+        .append_addressed_verdict(&record)
+        .expect("append separates the torn tail");
+    let descriptor = File::open(&root).expect("registered audit root");
+    let inspected = Journal::from_registered_descriptor_for_review(descriptor, &root, Scope::Loop)
+        .read_audit_verdicts()
+        .expect("malformed complete line is skipped");
+    assert_eq!(inspected.len(), 2);
+    assert!(inspected.iter().all(|item| item.source == "verdicts.jsonl"));
+}
+
+/// ´test:crate:addressed-verdict-rejects-authority-and-wrong-scope´
+#[test]
+fn addressed_verdict_rejects_authority_and_wrong_scope() {
+    let directory = FixtureDirectory::new("addressed-verdict-refusals");
+    let journal = Journal::from_state_root(&directory.state_root());
+    assert!(matches!(
+        journal.append_addressed_verdict(&crate::hook::addressed_escalation_fixture()),
+        Err(JournalError::RecordShape("escalation is request authority"))
+    ));
+    let estate = estate_record("estate-verdict");
+    assert!(matches!(
+        journal.append_addressed_verdict(&estate),
+        Err(JournalError::RecordShape(
+            "verdict scope differs from journal"
+        ))
+    ));
+    assert!(!directory.state_root().join("verdicts.jsonl").exists());
+}
+
 /// ´test:crate:real-hook-request-reaches-addressed-audit-sink´
 #[test]
 fn real_hook_request_reaches_addressed_audit_sink() {
