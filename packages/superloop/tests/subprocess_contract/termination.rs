@@ -241,6 +241,35 @@ fn external_term_reaps_private_group_and_closes_pipe() {
     }
 }
 
+fn assert_unsafe_runtime_refused(directory: &TestDir) {
+    let runtime = directory.path().join("runtime");
+    for kind in ["link", "mode", "foreign"] {
+        if kind == "link" {
+            std::os::unix::fs::symlink(directory.path(), &runtime).expect("alias");
+        } else {
+            fs::create_dir(&runtime).expect("runtime");
+            let mode = if kind == "mode" { 0o755 } else { 0o700 };
+            fs::set_permissions(
+                &runtime,
+                <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(mode),
+            )
+            .expect("mode");
+        }
+        let mut probe = fixture_command(directory, false, "exit 0");
+        if kind == "foreign" {
+            probe.env("FAKE_RUNTIME_FOREIGN", "1");
+        }
+        let output = probe.output().expect("entry");
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("runtime-directory-refused"));
+        if kind == "link" {
+            fs::remove_file(&runtime).expect("alias");
+        } else {
+            fs::remove_dir(&runtime).expect("runtime");
+        }
+    }
+}
+
 /// # Panics
 /// Panics if the installed entry's nested relays leave a TERM-resistant client
 /// alive after the driver's hard budget reaches its own KILL deadline.
@@ -250,6 +279,7 @@ fn external_term_reaps_private_group_and_closes_pipe() {
 fn driver_budget_kills_entered_client_through_both_relays() {
     let directory = TestDir::new_safe("entered-budget");
     let ready = directory.path().join("client-ready");
+    assert_unsafe_runtime_refused(&directory);
     let survived = directory.path().join("client-survived");
     let script = format!(
         "exec python3 -c 'import os, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); open(\"{}\", \"w\").write(str(os.getpid())); time.sleep(4); open(\"{}\", \"w\").write(\"survived\")'",
@@ -269,6 +299,12 @@ fn driver_budget_kills_entered_client_through_both_relays() {
         .parse()
         .expect("pid");
     let group = Pid::from_raw(i32::try_from(entry.id()).expect("entry pid"));
+    let client = Pid::from_raw(client_pid);
+    assert_eq!(
+        nix::unistd::getpgid(Some(client)).expect("client group"),
+        client
+    );
+    assert_ne!(client, group);
     killpg(group, Signal::SIGTERM).expect("driver TERM");
     std::thread::sleep(Duration::from_secs(2));
     let _kill = killpg(group, Signal::SIGKILL);
@@ -320,7 +356,10 @@ fn fixture_wrapped_command(
 import os, signal, sys
 args = sys.argv[4:]
 script = args[0].replace(os.environ['ENTRY_REAL'], os.environ['ENTRY_STUB'])
+assert '/dev/shm/superloop-41001' in script
 script = script.replace('/dev/shm/superloop-41001', os.environ['TMPDIR'] + '/runtime')
+if os.environ.get('FAKE_RUNTIME_FOREIGN'):
+    script = script.replace('$(/usr/bin/id -u):700:directory', '4294967294:700:directory')
 release, start = os.pipe()
 child = os.fork()
 if child == 0:
@@ -793,6 +832,7 @@ if 'mounts_left=' in script:
     sys.exit(0)
 assert 'ENTER_LOOP_WATCHED_SIGNALS' not in os.environ
 script = script.replace({harness:?}, {real:?})
+assert '/dev/shm/superloop-41001' in script
 script = script.replace('/dev/shm/superloop-41001', root + '/runtime')
 # Simulate the account in the probe. The runtime owner check uses the real process uid.
 setup, boundary, probe = script.partition('runtime-entry ')

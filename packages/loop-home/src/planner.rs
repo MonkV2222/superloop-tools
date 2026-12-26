@@ -389,7 +389,7 @@ fn entry_plan_inner(
     let command_name = &record.name;
     // The loop creates its own boot-local directory after dropping privileges.
     // The sticky parent prevents replacement of a validated, loop-owned entry.
-    let setup_runtime = r#"d=$XDG_RUNTIME_DIR; /usr/bin/mkdir -m 700 -- "$d" 2>/dev/null || :; if [ -L "$d" ] || [ ! -d "$d" ] || [ "$(LC_ALL=C /usr/bin/stat -c %u:%a:%F -- "$d")" != "$(/usr/bin/id -u):700:directory" ]; then echo superloop: runtime-directory-refused >&2; exit 1; fi; exec "$@""#;
+    let setup_runtime = r#"d=$XDG_RUNTIME_DIR; /usr/bin/mkdir -m 700 -- "$d" 2>/dev/null || :; if [ -L "$d" ] || [ ! -d "$d" ] || [ "$(LC_ALL=C /usr/bin/stat -c %u:%a:%F -- "$d")" != "$(/usr/bin/id -u):700:directory" ]; then echo superloop: runtime-directory-refused: ask the owner to check the boot-local path "$d" and its owner and mode 0700 >&2; exit 1; fi; exec "$@""#;
     let command_line = format!(
         "/bin/sh -c {} runtime-entry {command_line}",
         single_literal(setup_runtime)
