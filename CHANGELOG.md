@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 2. **Install together.** Pause dispatch and stop watchers. Run `superloop-install --map MAP --build-root BUILD --release-tag TAG --release-commit COMMIT`. Require `RUN-REPORT exit=0` and equal hashes from `sha256sum STAGE/bin/superloop-lane "$(command -v superloop-lane)"`. Restart persistent `superloop-lane driver follow RUN` and `superloop-lane driver status RUN` readers. One-shot readers need no action. An old reader can miss a live driver and prompt duplicate dispatch. Let running host steps finish under their original driver.
    - For each box run `superloop-lane install --pilot LOOP --dry-run`. A changed proxy can block launch immediately. Refresh the proxy alone or install the full generation at idle as in the lane guide. Require an unblocked preview with `changed=0`. For every door run `superloop-lane install-door LOOP --dry-run` and complete steps 5–10 of the wave before resuming.
    - Install matching entry and lane binaries together. Before switching launch forms, use loop setup to provision the owner’s `waits` directory with mode 0700. Keep watchers for steps launched without `--lane`. Enable the session check only with the matching lane binary beside the owner entry.
+   - When replacing permission hooks, drain synchronous classifier calls and switch at a session boundary. The installed hook keeps its journal. No conversion or activation is needed.
 3. **After installation** each loop checks its own Podman store at idle before reboot. In a fresh `superloop enter LOOP -- /bin/sh` follow **Existing Podman stores** in the loop-home guide. Require `runtime ready` before any move. Use **If reboot came first** for the boot-ID refusal. This step concerns local entries only. Skip compute node accounts.
 4. **Any time later**, run `superloop-lane prepare-signin-home --backend codex LOOP --reconcile --dry-run` for the SSH keepalive. Review both homes, then replace `--dry-run` with `--expect-digest HEX` using `digest`. Preview again after each apply and expect `changed` to reach zero. Replace managed `Key=value` with `Key value` if refused. Run `ssh -G -F "$HOME/.config/loops/LOOP/BACKEND/ssh_config" NODE-worker` for each managed alias with `BACKEND` set to `claude` and `codex`. Expect `serveraliveinterval 30` and `serveralivecountmax 4`. Review earlier wildcard stanzas if either differs.
 
@@ -60,6 +61,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - With `--lane` and `--log`, `driver-host` records the run and deadline before launching a detached host step. `superloop-lane waits` lists named host steps across restarts. Take an ended step with `seen` and remove it from the list with `close`. `superloop-lane wait` returns a batch for the loop, `later` renews a live check, and `waits LOOP --summary` gives the session its coverage line.
 
 - The guide explains how to judge a change first needed on another system and how tools find files and programs without guessing their paths.
+
+- Library callers can look up an indexed approval by address without consuming it and record ordinary verdicts in a separate private stream.
+
 - Read the plan and backlog beside the installed changelog to see what comes next and find reported problems by the words on screen. Search the installed backlog decisions by an old label to see what happened to it.
 
 - Since 0.31.0, 67 work items entered the backlog and 290 left it. The ten chapters now group 306 remaining items by what can be settled together.
