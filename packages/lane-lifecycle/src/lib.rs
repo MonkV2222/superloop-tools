@@ -3287,9 +3287,13 @@ fn execute_with_clock(
         Ok(ChildResult::Natural(_) | ChildResult::Terminal(_)) => {
             let interrupted = parent_lost
                 || incomplete_client.is_some_and(|exit| {
-                    exit.signal().is_some() || matches!(exit.code(), Some(129..=192))
+                    matches!(exit.signal(), Some(libc::SIGTERM | libc::SIGKILL))
+                        || matches!(exit.code(), Some(137 | 143))
                 })
-                || natural_signal.is_some();
+                || matches!(
+                    natural_signal.as_deref(),
+                    Some("child-signal-15" | "child-signal-9")
+                );
             let tail = if interrupted {
                 None
             } else {
@@ -5064,7 +5068,7 @@ fn run_child(
                     std::thread::sleep(std::time::Duration::from_secs(2));
                 }
                 stop_child(&mut child, backend.isolate_process_group())
-                    .map_err(|()| format!("stop {program}: child wait failed"))?;
+                    .map_err(|error| format!("stop {program}: {error}"))?;
                 group.finish()?;
             }
             finish_context(
@@ -5098,7 +5102,8 @@ fn run_child(
                     nix::unistd::Pid::from_raw(child.id().cast_signed()),
                     Signal::SIGTERM,
                 );
-                std::thread::sleep(std::time::Duration::from_millis(100));
+                let grace = if backend.hard_budget() { 2000 } else { 100 };
+                std::thread::sleep(std::time::Duration::from_millis(grace));
             }
             let raced = stop_child(&mut child, backend.isolate_process_group());
             group.finish()?;
@@ -5118,7 +5123,7 @@ fn run_child(
                 }),
             );
             context_end?;
-            let raced = raced.map_err(|()| format!("stop {program}: child wait failed"))?;
+            let raced = raced.map_err(|error| format!("stop {program}: {error}"))?;
             if let Some((_, result)) = transcript_terminal_result(backend, run_dir, true) {
                 return Ok(ChildResult::Terminal(result));
             }
@@ -5143,12 +5148,14 @@ fn mailbox_failure_after_poll(
     awaiting: Option<(&str, u64)>,
     error: &io::Error,
 ) -> String {
+    let diagnostic;
     let child_end = if child_finished {
         "already-exited"
-    } else if stop_child(child, backend.isolate_process_group()).is_ok() {
-        "stopped-and-reaped"
+    } else if let Err(cause) = stop_child(child, backend.isolate_process_group()) {
+        diagnostic = format!("stop-or-reap-failed: {cause}");
+        &diagnostic
     } else {
-        "stop-or-reap-failed"
+        "stopped-and-reaped"
     };
     let context_end = finish_context(
         backend,
@@ -5203,6 +5210,21 @@ struct ChildGroupGuard {
     reap: bool,
 }
 
+fn incomplete_group(group: i32) -> String {
+    let mut survivors = Vec::new();
+    for entry in fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<i32>() else {
+            continue;
+        };
+        if nix::unistd::getpgid(Some(nix::unistd::Pid::from_raw(pid)))
+            .is_ok_and(|id| id.as_raw() == group)
+        {
+            survivors.push(pid);
+        }
+    }
+    format!("cleanup-incomplete: group={group} visible_pids={survivors:?}")
+}
+
 impl ChildGroupGuard {
     fn finish(&mut self) -> Result<(), String> {
         use nix::errno::Errno;
@@ -5216,16 +5238,29 @@ impl ChildGroupGuard {
         let group = self.pid.cast_signed();
         match killpg(Pid::from_raw(group), Signal::SIGKILL) {
             Ok(()) | Err(Errno::ESRCH) => {}
+            Err(Errno::EPERM) if self.reap => {
+                self.enabled = false;
+                return Err(incomplete_group(group));
+            }
             Err(error) => return Err(format!("stop step group: {error}")),
         }
         // The leader may already have exited naturally. Its orphaned helpers
         // now belong to this driver. A negative selector excludes other steps.
         if self.reap {
+            self.enabled = false;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
             loop {
-                match waitpid(Pid::from_raw(-group), None) {
+                use nix::sys::wait::{WaitPidFlag, WaitStatus};
+                match waitpid(Pid::from_raw(-group), Some(WaitPidFlag::WNOHANG)) {
+                    Ok(WaitStatus::StillAlive) => {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
                     Ok(_) | Err(Errno::EINTR) => {}
                     Err(Errno::ECHILD) => break,
                     Err(error) => return Err(format!("wait for step group: {error}")),
+                }
+                if std::time::Instant::now() >= deadline {
+                    return Err(incomplete_group(group));
                 }
             }
         }
@@ -5240,7 +5275,10 @@ impl Drop for ChildGroupGuard {
     }
 }
 
-fn stop_child(child: &mut Child, isolate_process_group: bool) -> Result<Option<ExitStatus>, ()> {
+fn stop_child(
+    child: &mut Child,
+    isolate_process_group: bool,
+) -> Result<Option<ExitStatus>, String> {
     if isolate_process_group {
         let _ignored = nix::sys::signal::killpg(
             nix::unistd::Pid::from_raw(child.id().cast_signed()),
@@ -5248,7 +5286,16 @@ fn stop_child(child: &mut Child, isolate_process_group: bool) -> Result<Option<E
         );
     }
     let kill_sent = child.kill().is_ok();
-    let status = child.wait().map_err(|_error| ())?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(incomplete_group(child.id().cast_signed()));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
     if !kill_sent {
         return Ok(Some(status));
     }
@@ -9178,6 +9225,9 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(fixture.0.join("child-group").exists());
+        let report = super::incomplete_group(child.id().cast_signed());
+        assert!(report.contains("cleanup-incomplete"));
+        assert!(report.contains(&child.id().to_string()));
         super::stop_child(&mut child, true).expect("stop group");
         std::thread::sleep(std::time::Duration::from_millis(3200));
         assert!(!fixture.0.join("marker").exists());

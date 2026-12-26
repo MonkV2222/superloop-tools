@@ -114,6 +114,18 @@ use support::{Harness, argument};
 #[test]
 fn claude_launch_records_charter_observation_forms() {
     let fresh = Harness::new("charter-observation-fresh");
+    let stale = Harness::new("stale-home");
+    fs::write(stale.config().join("settings.json"), b"{}").expect("old settings");
+    let refused = stale.run(&[
+        OsStr::new("-t60"),
+        OsStr::new("-nold"),
+        OsStr::new("prompt"),
+    ]);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stdout).contains("prepare-signin-home"),
+        "{refused:?}"
+    );
     let charter = fresh.config().join("CLAUDE.md");
     let result = fresh.run(&[
         OsStr::new("-t60"),
@@ -2727,6 +2739,20 @@ fn a_driver_asked_to_stop_takes_its_child_with_it() {
         .expect("claude-lane subprocess runs");
     let child = await_pid(&child_record);
     let helper = await_pid(&bridge);
+    let group = |pid: u32| {
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).expect("process trace");
+        stat.rsplit_once(')')
+            .expect("command")
+            .1
+            .split_whitespace()
+            .nth(2)
+            .expect("group")
+            .parse::<u32>()
+            .expect("group number")
+    };
+    assert_eq!(group(child), child);
+    assert_eq!(group(helper), child);
+    assert_ne!(group(driver.id()), child);
     signal_process(driver.id(), "TERM");
     let result = driver
         .wait_with_output()
