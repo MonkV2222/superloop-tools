@@ -1274,6 +1274,20 @@ fn worker_projection(owner_home: &Path, home: &Path, saved: &Value) -> Result<Va
         return Err(LaneError::input("retire-projection", "invalid worker home"));
     }
     let backend = crate::settings::BoxBackend::from_saved_plan(&saved["plan"])?;
+    let runtime = Path::new(
+        saved["plan"]["runtime_argv"][0]
+            .as_str()
+            .ok_or_else(|| LaneError::input("retire-projection", "namespace program absent"))?,
+    );
+    inspect_projection(owner_home, home, backend, runtime)
+}
+
+pub(super) fn inspect_projection(
+    owner_home: &Path,
+    home: &Path,
+    backend: crate::settings::BoxBackend,
+    runtime: &Path,
+) -> Result<Value, LaneError> {
     let state = backend.state_leaf();
     let name = backend.worker_projection_name();
     let projection = home.join(state).join(name);
@@ -1298,11 +1312,6 @@ fn worker_projection(owner_home: &Path, home: &Path, saved: &Value) -> Result<Va
         Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {}
         Err(_) => return Err(refuse()),
     }
-    let runtime = Path::new(
-        saved["plan"]["runtime_argv"][0]
-            .as_str()
-            .ok_or_else(refuse)?,
-    );
     crate::pinned::owner_executable(runtime, Uid::effective().as_raw())?;
     // The marker distinguishes a successful empty search from a helper that
     // never ran. Neither user-supplied names nor credential bytes enter stdout.

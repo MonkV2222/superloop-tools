@@ -10,6 +10,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Census now reports unrecorded lane homes, apparent bytes and projected sign-in markers even for small directories. It follows no links and leaves the homes in place.
+
 - Retirement measures worker sign-in entries by metadata through the container namespace when the owner cannot see them. Preview and application identify any retained projection.
 
 - A watcher whose run directory has vanished now reports `run_missing` with exit 1. Invalid arguments and ordinary files still give usage errors.
