@@ -961,6 +961,7 @@ mod tests {
         let home = parent.join("lane-alpha-left");
         fs::create_dir_all(home.join(".codex")).expect("orphan");
         fs::write(home.join(".codex/auth.json"), b"x").expect("fake marker");
+        std::os::unix::fs::symlink(&home, home.join(".claude")).expect("linked Claude folder");
         fs::create_dir(parent.join("lane-alpha-known")).expect("recorded");
         std::os::unix::fs::symlink(&home, parent.join("lane-alpha-alias")).expect("alias");
         fs::create_dir(parent.join("lane-alpha-beta-R")).expect("other loop");
@@ -979,6 +980,8 @@ mod tests {
         assert_eq!(rows[0]["reason"], "home-link");
         let rows = &rows[1..];
         assert_eq!(rows[0]["run"], "left");
+        assert_eq!(rows[0]["projection"], "unmeasurable");
+        assert_eq!(rows[0]["unmeasurable_projections"], json!(["claude"]));
         assert_eq!(rows[0]["projections"][0]["present"], true);
         assert!(rows[0]["bytes"].as_u64().is_some_and(|size| size > 0));
         for name in [

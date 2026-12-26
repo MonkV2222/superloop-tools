@@ -1528,12 +1528,20 @@ mod tests {
                 host_locks(&record).expect_err("busy wins").kind,
                 "retire-busy"
             );
-            fs::remove_file(busy).expect("remove busy lock");
+            fs::remove_file(&busy).expect("remove busy lock");
             assert_eq!(
                 host_locks(&record).expect_err("unreadable remains").kind,
                 "retire-uncertain"
             );
             fs::remove_dir(unreadable).expect("remove unreadable lock");
+            let pid = std::process::id();
+            let ticks = launch_process_start(pid).expect("start");
+            fs::write(&busy, format!("{pid}:{}\n{pid}:{ticks}\n", ticks + 1)).expect("live child");
+            assert_eq!(
+                host_locks(&record).expect_err("child holds lock").kind,
+                "retire-busy"
+            );
+            fs::write(&busy, format!("{pid}:{}\n", ticks + 1)).expect("reused driver pid");
             assert_eq!(
                 host_locks(&record).expect("absent locks")["state"],
                 "absent"

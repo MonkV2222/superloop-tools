@@ -2356,6 +2356,13 @@ mod tests {
             hidden["retirement"]["worker_projection"],
             json!({"present":true,"regular":true,"uid":3000,"mode":0o600,"name":"auth.json","visibility":"namespace-root"})
         );
+        fs::write(
+            &runtime,
+            b"#!/bin/sh\ncase $1 in unshare) printf 'home\\nstate:l\\n';; esac\n",
+        )
+        .expect("linked state");
+        let refused = run(fixture.path(), &request).expect_err("linked hidden state");
+        assert_eq!(refused.kind, "retire-projection");
         drop(restore);
         let readable = run(fixture.path(), &request).expect("readable worker home");
         assert_eq!(
