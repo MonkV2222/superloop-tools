@@ -414,7 +414,7 @@ struct FollowupAt {
     meaning: PermissionFollowup,
 }
 
-/// An owned approval member and checked evidence from one write transaction.
+/// An owned approval member and checked evidence from one transaction snapshot.
 ///
 /// The visit includes source and disposition history and the current row.
 /// Private fields allow later correlation evidence without changing the visitor signature.
@@ -697,24 +697,24 @@ impl Mutation<'_> {
                 current_missing_proposed,
             )
         })?;
-        if *key_event_id != identity.event_id {
-            return Err(escalation_agreement_fault(
-                "approval escalation binding differs",
-                approval_key,
-                id,
-                proposed || source_proposed,
-            ));
-        }
-        if current["run"] != identity.event_id {
+        if !super::approval_binding_agrees(id, ordinal, key_event_id, source, &current, &identity) {
             let current_proposed = self
                 .previous_requests
                 .get(id)
                 .is_some_and(|prior| prior.as_ref() != Some(&current));
             return Err(escalation_agreement_fault(
                 "approval escalation binding differs",
-                &current_key,
+                if *key_event_id != identity.event_id {
+                    approval_key
+                } else {
+                    &current_key
+                },
                 id,
-                current_proposed || source_proposed,
+                if *key_event_id != identity.event_id {
+                    proposed || source_proposed
+                } else {
+                    current_proposed || source_proposed
+                },
             ));
         }
         Ok((identity, current))

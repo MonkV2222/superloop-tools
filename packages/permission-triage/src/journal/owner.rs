@@ -1605,13 +1605,20 @@ impl super::ReviewJournal {
         }
         let prefix = approval_match_prefix(request)?;
         let root = self.journal.request_directory()?;
+        if !request_core::serial::store_present(&root)? {
+            return Ok(None);
+        }
         let read = request_core::serial::open_read_only(&root)?;
         let registry = kinds();
         let evidence = PermissionEvidence { nested };
         read.with_scope(due, |scope| {
             scope
                 .select_approval(&prefix, &registry, &evidence, |candidate| {
-                    approval_candidate(candidate, request, request.role().loop_name().unwrap_or(""))
+                    let loop_name = request
+                        .role()
+                        .loop_name()
+                        .ok_or_else(|| failure("approval caller loop absent"))?;
+                    approval_candidate(candidate, request, loop_name)
                 })
                 .and_then(|candidate| {
                     candidate
@@ -1885,6 +1892,9 @@ impl super::ReviewJournal {
             != super::request_digest(request.tool(), request.cwd(), request.command())
         {
             return Err(failure("approval request digest differs from command"));
+        }
+        if !request_core::serial::store_present(&self.journal.request_directory()?)? {
+            return Ok(None);
         }
         let verdict = super::escalation_value(request.verdict()).map_err(failure)?;
         let input = json!({"command":"consume-approval","document":{
@@ -3930,6 +3940,74 @@ mod addressed_tests {
         (directory, review, caller, id)
     }
 
+    /// ´test:unit:addressed-audit-filing-without-approval-is-empty´
+    #[test]
+    fn addressed_audit_filing_without_approval_is_empty() {
+        let (directory, review) = empty_owner();
+        let caller = addressed_caller(directory.path());
+        let source = permission_source();
+        let filed = Request::filed(
+            request_core::request_id(b"event-one"),
+            "permission-case".to_owned(),
+            source,
+            "orchestrator".to_owned(),
+            "event-one".to_owned(),
+            request_core::parse_utc_time("2026-09-03T00:00:00.000000000Z").expect("source time"),
+        );
+        let due = || Instant::now() + Duration::from_secs(30);
+        review
+            .addressed_change(
+                &caller,
+                &ChangeDomains,
+                AddressedChange::File(&filed),
+                &BTreeMap::new(),
+                &"d".repeat(32),
+                due(),
+                |_| Ok(()),
+            )
+            .expect("filing without an approval");
+        let verdict = crate::hook::addressed_approval_verdict_fixture();
+        let audit = crate::hook::addressed_audit_approval_request_fixture(&caller, &verdict);
+        assert_eq!(
+            review.addressed_audit_approval(&audit, &ChangeDomains, due()),
+            Ok(None)
+        );
+    }
+
+    /// ´test:unit:addressed-approval-without-store-grants-nothing´
+    #[test]
+    fn addressed_approval_without_store_grants_nothing() {
+        let directory = FixtureRoot::new();
+        let journal = Journal::from_registered_root(directory.path(), Scope::Loop)
+            .expect("registered root without store");
+        let descriptor = journal.root_descriptor().expect("registered descriptor");
+        let review = Journal::from_registered_descriptor_for_review(
+            descriptor,
+            directory.path(),
+            Scope::Loop,
+        );
+        let caller = addressed_caller(directory.path());
+        let verdict = crate::hook::addressed_approval_verdict_fixture();
+        let audit = crate::hook::addressed_audit_approval_request_fixture(&caller, &verdict);
+        let use_request = crate::hook::addressed_approval_request_fixture(&caller, &verdict);
+        let due = Instant::now() + Duration::from_secs(30);
+        assert_eq!(
+            review.addressed_audit_approval(&audit, &ChangeDomains, due),
+            Ok(None)
+        );
+        assert_eq!(
+            review.addressed_consume_approval(
+                &use_request,
+                &ChangeDomains,
+                &"d".repeat(32),
+                due,
+                |_| Ok(()),
+            ),
+            Ok(None)
+        );
+        assert!(!directory.path().join("store").exists());
+    }
+
     fn approved_owner_for_real_hook(foreign: u32) -> (FixtureRoot, PathBuf) {
         let (directory, review) = empty_owner();
         let extras = directory.path().with_extension("hook-extras");
@@ -4517,7 +4595,24 @@ mod addressed_tests {
         tool_use_id: &str,
     ) -> Command {
         let extras = checkout.parent().expect("hook fixture parent");
-        let mut command = Command::new(std::env::current_exe().expect("hook test executable"));
+        let executable = std::env::current_exe().expect("hook test executable");
+        let mut command = if let Ok(prefix) = std::env::var("ADDRESSED_HOOK_STRACE_PREFIX") {
+            let mut traced = Command::new("/usr/bin/strace");
+            traced.args([
+                "-ff",
+                "-ttt",
+                "-T",
+                "-y",
+                "-e",
+                "trace=openat,close,read,write,pread64,pwrite64,fsync,fdatasync,msync,mmap,munmap",
+                "-o",
+                &prefix,
+            ]);
+            traced.arg(executable);
+            traced
+        } else {
+            Command::new(executable)
+        };
         command
             .args([
                 "--ignored",
@@ -4764,16 +4859,18 @@ mod addressed_tests {
     #[test]
     fn addressed_audit_selects_without_consuming() {
         let (directory, review, caller, _id) = approved_owner();
-        let second_id = request_core::request_id(b"event-three");
+        // The later filing has the earlier event identity: selection follows
+        // the approval index's original order before its event-ID tie-breaker.
+        let second_id = request_core::request_id(b"event-aaa");
         let mut source = permission_source();
-        source["event_id"] = json!("event-three");
+        source["event_id"] = json!("event-aaa");
         source["tool_use_id"] = json!("use-later");
         let second = Request::filed(
             second_id.clone(),
             "permission-case".to_owned(),
             source.clone(),
             "orchestrator".to_owned(),
-            "event-three".to_owned(),
+            "event-aaa".to_owned(),
             request_core::parse_utc_time("2026-09-03T00:00:00.000000000Z").expect("source time"),
         );
         let due = || Instant::now() + Duration::from_secs(30);
@@ -4834,7 +4931,7 @@ mod addressed_tests {
             review
                 .addressed_audit_approval(&audit, &ChangeDomains, due())
                 .expect("second approval follows consumed first"),
-            Some("event-three".to_owned())
+            Some("event-aaa".to_owned())
         );
     }
 

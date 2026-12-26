@@ -291,9 +291,8 @@ pub struct ReadScope<'a> {
 impl ReadScope<'_> {
     /// Visit approvals in key order in this unchanged read snapshot.
     /// A reached damaged member or reference refuses instead of being skipped.
-    /// The immutable source binding mirrors the write selector; sharing its
-    /// implementation would also carry the write path's proposed-versus-stored
-    /// fault classification into a read path that has no proposed rows.
+    /// The immutable binding predicate is shared with the write selector;
+    /// each path keeps its own stored-versus-proposed fault classification.
     ///
     /// # Errors
     /// Refuses a wrong prefix, damaged reached evidence, callback refusal or I/O.
@@ -315,12 +314,13 @@ impl ReadScope<'_> {
             lower: lower.clone(),
             upper: upper.clone(),
         });
-        let table = self
-            .read
-            .open_table(TableDefinition::<&[u8], &[u8]>::new(
-                Table::Approvals.name(),
-            ))
-            .map_err(unavailable)?;
+        let table = match self.read.open_table(TableDefinition::<&[u8], &[u8]>::new(
+            Table::Approvals.name(),
+        )) {
+            Ok(table) => table,
+            Err(TableError::TableDoesNotExist(_)) => return Ok(None),
+            Err(error) => return Err(unavailable(error)),
+        };
         let range = (
             Bound::Included(lower.as_slice()),
             Bound::Excluded(upper.as_slice()),
@@ -368,7 +368,10 @@ impl ReadScope<'_> {
             let id = value["source"]["request_id"]
                 .as_str()
                 .ok_or_else(|| integrity(&key, "approval source identity"))?;
-            if value["source"]["ordinal"] != 0 {
+            let ordinal = value["source"]["ordinal"]
+                .as_u64()
+                .ok_or_else(|| integrity(&key, "approval source ordinal"))?;
+            if ordinal != 0 {
                 return Err(integrity(&key, "approval source is not initial history"));
             }
             let correlation = domains
@@ -381,14 +384,14 @@ impl ReadScope<'_> {
             let Some(Field::String(event_id)) = key.fields().last() else {
                 return Err(integrity(&key, "approval event identity absent"));
             };
-            if correlation.event_id != *event_id
-                || correlation.canonical_request_id != id
-                || correlation.canonical_request_id
-                    != crate::request_id(correlation.event_id.as_bytes())
-                || source["current"]["id"] != id
-                || source["current"]["run"] != correlation.event_id
-                || current["run"] != correlation.event_id
-            {
+            if !super::approval_binding_agrees(
+                id,
+                ordinal,
+                event_id,
+                &source,
+                &current,
+                &correlation,
+            ) {
                 return Err(integrity(&key, "approval escalation binding differs"));
             }
             let candidate = ApprovalVisit {
