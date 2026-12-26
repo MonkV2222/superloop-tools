@@ -518,9 +518,7 @@ impl ProcReader for LinuxProc {
 }
 
 fn producer_liveness(run_dir: &std::path::Path) -> LivenessEvidence {
-    let Some((_, pid, _, live, _)) =
-        monitor_lock::select_driver_lock(run_dir, monitor_lock::pid_live_from_proc)
-    else {
+    let Some((_, pid, _, live, _)) = monitor_lock::select_driver_lock(run_dir) else {
         return LivenessEvidence::default();
     };
     if !live {
@@ -607,8 +605,7 @@ fn producer_liveness_with(reader_driver_pid: u32, reader: &impl ProcReader) -> L
 /// is the driver in every lock shape a driver has ever written.
 #[cfg(test)]
 fn read_driver_pid(run_dir: &std::path::Path) -> Option<u32> {
-    monitor_lock::select_driver_lock(run_dir, monitor_lock::pid_live_from_proc)
-        .map(|(_, pid, _, _, _)| pid)
+    monitor_lock::select_driver_lock(run_dir).map(|(_, pid, _, _, _)| pid)
 }
 
 /// The monitor's published quiet interval and the boot reading it holds for.
@@ -625,8 +622,21 @@ struct MonitorSample {
 /// to real elapsed time and the watcher observes exactly as it did without any
 /// record at all.
 fn monitor_age(run_dir: &std::path::Path, reader: &impl ProcReader) -> Option<i128> {
-    let (_, driver_pid, _, live, _) =
-        monitor_lock::select_driver_lock(run_dir, |pid| driver_is_live(pid, reader))?;
+    let records = reader.stat_records()?;
+    let (_, driver_pid, _, live, _) = monitor_lock::select_observed_lock(run_dir, |holder| {
+        use superloop_cli_common::bound_roots::{ProcessObservation, pid_live_with};
+        let Some((record, stat)) = records.iter().find_map(|row| {
+            let stat = parse_process_stat(row)?;
+            (stat.pid == holder.pid).then_some((row, stat))
+        }) else {
+            return false;
+        };
+        live_process(holder.pid, &[stat])
+            && !matches!(
+                holder.observe(pid_live_with(holder.pid, &|_| Ok(record.clone()))),
+                ProcessObservation::Dead
+            )
+    })?;
     if !live {
         return None;
     }
@@ -701,17 +711,6 @@ fn parse_boot_seconds(uptime: &str) -> Option<u64> {
         return None;
     }
     whole.parse().ok()
-}
-
-fn driver_is_live(driver_pid: u32, reader: &impl ProcReader) -> bool {
-    let Some(records) = reader.stat_records() else {
-        return false;
-    };
-    let process_stats: Vec<_> = records
-        .iter()
-        .filter_map(|record| parse_process_stat(record))
-        .collect();
-    live_process(driver_pid, &process_stats)
 }
 
 fn live_process(pid: u32, stats: &[ProcessStat]) -> bool {

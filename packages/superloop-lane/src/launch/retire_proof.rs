@@ -3,6 +3,7 @@
 use super::*;
 use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
 use std::os::unix::ffi::OsStrExt as _;
+use superloop_cli_common::bound_roots::{ProcessObservation, lock_holders, pid_live_from_proc};
 
 pub(in crate::launch) fn needed(record: &Value) -> bool {
     if !matches!(
@@ -531,30 +532,26 @@ fn measure_host_lock(
     file.take(65)
         .read_to_string(&mut bytes)
         .map_err(|error| failure(format!("{name}: {error}")))?;
-    let pids = bytes
-        .lines()
-        .map(str::parse::<u32>)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| failure(format!("{name}: {error}")))?;
-    if bytes.len() > 64 || !(1..=2).contains(&pids.len()) || pids.contains(&0) {
+    if bytes.len() > 64 {
         return Err(failure(format!("{name}: invalid driver/child pid file")));
     }
+    let (driver, child) = lock_holders(bytes.as_bytes())
+        .ok_or_else(|| failure(format!("{name}: invalid driver/child pid file")))?;
     let mut uncertain = None;
-    for pid in &pids {
-        match fs::read_to_string(format!("/proc/{pid}/stat")) {
-            Err(error) if process_gone(&error) => {}
-            Err(error) => uncertain = Some(failure(format!("{name} pid {pid}: {error}"))),
-            Ok(stat) => {
-                let state = stat
-                    .rsplit_once(')')
-                    .and_then(|(_, fields)| fields.split_whitespace().next());
-                match state {
-                    Some("Z" | "X") => {}
-                    Some(_) => {
-                        *busy = Some(format!("{name} pid {pid} is present"));
-                    }
-                    None => uncertain = Some(failure(format!("{name} pid {pid}: unreadable stat"))),
-                }
+    let mut pids = Vec::new();
+    for holder in [Some(driver), child].into_iter().flatten() {
+        let pid = holder.pid;
+        if pid == 0 {
+            return Err(failure(format!("{name}: invalid driver/child pid file")));
+        }
+        pids.push(pid);
+        match holder.observe(pid_live_from_proc(pid)) {
+            ProcessObservation::Dead => {}
+            ProcessObservation::Unknown(error) => {
+                uncertain = Some(failure(format!("{name} pid {pid}: {error}")));
+            }
+            ProcessObservation::Alive { .. } => {
+                *busy = Some(format!("{name} pid {pid} is present"));
             }
         }
     }
@@ -1281,7 +1278,11 @@ mod tests {
         fs::set_permissions(&driver, fs::Permissions::from_mode(0o700)).expect("driver custody");
         fs::write(
             driver.join(".codex-lane.lock"),
-            format!("{}\n", std::process::id()),
+            format!(
+                "{}:{}\n",
+                std::process::id(),
+                launch_process_start(std::process::id()).expect("birth")
+            ),
         )
         .expect("busy lock");
         let record = json!({"phase":"started","run":"R","loop":"alpha",

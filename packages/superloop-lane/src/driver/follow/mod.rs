@@ -1076,7 +1076,7 @@ fn read_finished_state(run_dir: &Path) -> Option<(monitor_lock::DriverLock, Opti
 }
 
 fn read_driver(run_dir: &Path) -> Option<monitor_lock::DriverLock> {
-    monitor_lock::select_driver_lock(run_dir, monitor_lock::pid_live_from_proc)
+    monitor_lock::select_driver_lock(run_dir)
 }
 
 struct MonitorState {

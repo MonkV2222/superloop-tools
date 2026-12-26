@@ -1814,19 +1814,7 @@ fn recover_dead_lock(
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(_error) => return Err(ResumeRefusal::LiveLock { path, pid: None }),
     };
-    let (pid, child) = parse_lock(&bytes).ok_or_else(|| ResumeRefusal::LiveLock {
-        path: path.clone(),
-        pid: None,
-    })?;
-    refuse_unless_dead(&path, pid)?;
-    // A dead driver whose child is still alive is not a crashed step: the work
-    // is still being done, the transcript is still growing, and a CRASHED
-    // report written over it would settle a step that has not ended and
-    // publish a finish nobody reached. The lock is live for as long as the
-    // process it names is, whichever of the two that is.
-    if let Some(child) = child {
-        refuse_unless_dead(&path, child)?;
-    }
+    let pid = confirm_abandoned(&path, &bytes)?;
     let report_path = run_dir.join("run-report.txt");
     let rollback = if report_path.is_file() {
         // A report naming another step settles nothing about the one
@@ -2537,11 +2525,32 @@ fn reconstruct_finish(
     sync_directory(run_dir)
 }
 
-fn refuse_unless_dead(path: &Path, pid: u32) -> Result<(), ResumeRefusal> {
+fn confirm_abandoned(path: &Path, bytes: &[u8]) -> Result<u32, ResumeRefusal> {
+    let (driver, helper) =
+        superloop_cli_common::bound_roots::lock_holders(bytes).ok_or_else(|| {
+            ResumeRefusal::LiveLock {
+                path: path.to_owned(),
+                pid: None,
+            }
+        })?;
+    // A surviving helper can still append to the event stream.
+    refuse_unless_dead(path, driver)?;
+    if let Some(helper) = helper {
+        refuse_unless_dead(path, helper)?;
+    }
+    Ok(driver.pid)
+}
+
+fn refuse_unless_dead(
+    path: &Path,
+    holder: superloop_cli_common::bound_roots::LockPid,
+) -> Result<(), ResumeRefusal> {
     refuse_unless_dead_observed(
         path,
-        pid,
-        superloop_cli_common::bound_roots::pid_live_from_proc(pid),
+        holder.pid,
+        holder.observe(superloop_cli_common::bound_roots::pid_live_from_proc(
+            holder.pid,
+        )),
     )
 }
 
@@ -7564,7 +7573,15 @@ mod tests {
         assert!(child.is_none());
         assert!(dead > 4_194_304);
         assert!(dead > limit);
-        assert!(super::refuse_unless_dead(Path::new("/proc"), dead).is_ok());
+        assert!(
+            super::refuse_unless_dead(
+                Path::new("/proc"),
+                superloop_cli_common::bound_roots::lock_holders(format!("{dead}\n").as_bytes())
+                    .expect("holder")
+                    .0
+            )
+            .is_ok()
+        );
         let path = Path::new("/proc/42");
         assert!(super::refuse_unless_dead_observed(path, 42, ProcessObservation::Dead).is_ok());
         assert!(matches!(
