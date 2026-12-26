@@ -1,4 +1,4 @@
-use super::{Result, Settings, canonical_key, home_key, name_valid};
+use super::{Result, Settings, home_key, name_valid};
 use nix::fcntl::{AtFlags, Flock, FlockArg, OFlag, OpenHow, ResolveFlag, openat2, renameat};
 use nix::sys::stat::{Mode, fstatat};
 use std::collections::{BTreeMap, BTreeSet};
@@ -343,7 +343,6 @@ fn codex_rewrite(text: &str, settings: &Settings) -> Result<String> {
     Ok(result)
 }
 
-#[allow(clippy::too_many_lines)]
 pub(super) fn rewrite(
     text: &str,
     old_nodes: &[&str],
@@ -397,7 +396,6 @@ pub(super) fn rewrite(
             }
         }
     }
-    let identity = settings.key.to_string_lossy().into_owned();
     let mut result = blocks[0].concat();
     let mut found = BTreeSet::new();
     for (index, block) in blocks.iter_mut().enumerate().skip(1) {
@@ -420,50 +418,8 @@ pub(super) fn rewrite(
             continue;
         };
         found.insert(node.name.as_str());
-        let desired = vec![
-            ("hostname", node.host.clone()),
-            ("port", node.port.clone()),
-            ("user", settings.account.clone()),
-            ("identityfile", identity.clone()),
-        ];
-        let mut seen = BTreeSet::new();
-        result.push_str(&block[0]);
-        for line in &block[1..] {
-            let tokens = words(line)?;
-            let option = tokens
-                .first()
-                .map(|s| s.to_ascii_lowercase())
-                .unwrap_or_default();
-            if option
-                .split_once('=')
-                .is_some_and(|(name, _)| desired.iter().any(|(key, _)| *key == name))
-            {
-                return Err("reconcile requires whitespace-separated node options".into());
-            }
-            if let Some((key, value)) = desired.iter().find(|(key, _)| *key == option) {
-                if !seen.insert(*key) || tokens.len() != 2 {
-                    return Err(format!("duplicate or malformed node option: {option}"));
-                }
-                let same = tokens[1] == *value
-                    || (option == "identityfile"
-                        && canonical_key(&tokens[1], &settings.owner) == settings.key);
-                if same {
-                    result.push_str(line);
-                } else {
-                    writeln!(result, "  {} {value}", tokens[0]).map_err(|e| e.to_string())?;
-                }
-            } else {
-                result.push_str(line);
-            }
-        }
-        for (key, value) in desired {
-            if !seen.contains(key) {
-                if !result.ends_with('\n') {
-                    result.push('\n');
-                }
-                writeln!(result, "  {key} {value}").map_err(|e| e.to_string())?;
-            }
-        }
+        let desired = super::claude_worker_stanza(settings, node)?;
+        result.push_str(&super::claude::rewrite_block(block, &desired)?);
         result.push_str(&suffix.concat());
     }
     for node in &settings.nodes {
@@ -853,6 +809,10 @@ pub(super) mod tests {
         );
         fs::remove_file(settings.home.join("known_hosts.routes")).expect("restore absence");
         run(&settings).expect("apply");
+        let applied =
+            fs::read_to_string(settings.claude_home.join("ssh_config")).expect("Claude alias");
+        assert!(applied.contains("ServerAliveInterval 30"));
+        assert!(applied.contains("ServerAliveCountMax 4"));
         assert_eq!(
             fs::read_link(settings.home.join("AGENTS.md")).expect("charter link"),
             settings.charter
@@ -875,6 +835,19 @@ pub(super) mod tests {
         let repeated: serde_json::Value =
             serde_json::from_str(&run(&settings).expect("repeat")).expect("JSON");
         assert_eq!(repeated["changed"], 0);
+        for home in [&settings.home, &settings.claude_home] {
+            let ssh = fs::read_to_string(home.join("ssh_config")).expect("SSH");
+            let worker = ssh
+                .split_once("Host node-worker")
+                .expect("worker")
+                .1
+                .split("Host ")
+                .next()
+                .expect("block");
+            for option in ["ServerAliveInterval 30", "ServerAliveCountMax 4"] {
+                assert_eq!(worker.matches(option).count(), 1);
+            }
+        }
         let owner_comment = "# key, opening only the loop's own confined account.\n";
         let duplicate = measured(&settings).replacen("# owner registry note\n", owner_comment, 1);
         let retained =
