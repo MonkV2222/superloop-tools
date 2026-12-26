@@ -2318,7 +2318,10 @@ fn gpg_bridge_refuses_without_a_registered_keyring_directory() {
     assert_eq!(output.status.code(), Some(0));
     let setpriv = fs::read_to_string(directory.path().join("setpriv.log"))
         .expect("version query reached GnuPG");
-    assert!(!setpriv.contains("GNUPGHOME="));
+    assert!(setpriv.contains(&format!(
+        "GNUPGHOME={}/.config/gpg-loops/alpha\n",
+        home.display()
+    )));
     assert!(setpriv.contains("/usr/bin/gpg\n--version\n"));
 
     let output = run(
@@ -2340,10 +2343,13 @@ fn gpg_bridge_refuses_without_a_registered_keyring_directory() {
     assert_eq!(output.status.code(), Some(0));
     let setpriv = fs::read_to_string(directory.path().join("setpriv.log"))
         .expect("configuration query reached GnuPG");
-    assert!(!setpriv.contains("GNUPGHOME="));
+    assert!(setpriv.contains(&format!(
+        "GNUPGHOME={}/.config/gpg-loops/alpha\n",
+        home.display()
+    )));
 }
 
-/// Separate compositions select the two custody exports only with a tier.
+/// Plain entry selects its registered keyring. Custody supplies both exports.
 ///
 /// ´claim:loophome:the-entry-binds-custody-and-selects-its-keyring-and-forge-config´
 /// ´test:integration:entry-environment-carries-custody-variables-only-when-present´
@@ -2368,7 +2374,10 @@ fn entry_environment_carries_custody_variables_only_when_present() {
     assert!(output.status.success());
     let setpriv =
         fs::read_to_string(directory.path().join("setpriv.log")).expect("setpriv arguments");
-    assert!(!setpriv.contains("GNUPGHOME="));
+    assert!(setpriv.contains(&format!(
+        "GNUPGHOME={}/.config/gpg-loops/alpha\n",
+        home.display()
+    )));
     assert!(!setpriv.contains("GH_CONFIG_DIR="));
     assert!(!directory.path().join("custody.log").exists());
     let mounts = fs::read_to_string(directory.path().join("mount.log")).expect("mount arguments");
