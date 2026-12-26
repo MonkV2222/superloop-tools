@@ -3411,6 +3411,16 @@ fn undeclared_child_status_is_mapped_to_shared_failure() {
     assert_eq!(result.status.code(), Some(1));
     let expected = b"RUN-REPORT lane=lane exit=1 wall=Ns budget=60s verdict=FAILED dir=$RUN_DIR cause=client-ended-without-turn-result client_status=runtime-exit-7 client_cause=unknown-to-driver model=fixture-model\n";
     assert_eq!(normalize(&harness, &run_dir, &result.stdout), expected);
+
+    let signal = Harness::new("signaled-client");
+    let mut command = signal.command();
+    command.env("ORACLE_MODE", "killed-after-warning");
+    let result = output(&mut command, &[OsStr::new("-t60"), OsStr::new("prompt")]);
+    assert_eq!(result.status.code(), Some(1));
+    let report = String::from_utf8_lossy(&result.stdout);
+    assert!(report.contains("client_status=signal-9"), "{report}");
+    assert!(!report.contains("vendor deprecation warning"));
+    assert!(!String::from_utf8_lossy(&result.stderr).contains("vendor deprecation warning"));
 }
 
 fn check_unrelated_failure() {
@@ -3890,10 +3900,11 @@ fn custom_exec_flags_precede_resume_subcommand() {
         .expect("model argument");
     let effort = lines
         .iter()
-        .position(|line| *line == "model_reasoning_effort=high")
+        .position(|line| *line == "--effort")
         .expect("effort argument");
     assert!(model < resume);
     assert!(effort < resume);
+    assert_eq!(lines[effort + 1], "high");
     assert_eq!(lines[resume + 1], "session-1");
     assert_eq!(lines.last(), Some(&"-"));
 }

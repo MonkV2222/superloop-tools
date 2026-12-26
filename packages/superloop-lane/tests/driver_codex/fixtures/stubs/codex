@@ -118,6 +118,10 @@ case "$ORACLE_MODE" in
     silent-hang)
         while :; do :; done
         ;;
+    killed-after-warning)
+        echo "vendor deprecation warning" >&2
+        kill -KILL "$$"
+        ;;
     fail)
         printf '%s\n' '{"type":"thread.started","thread_id":"session-1"}'
         exit "$ORACLE_EXIT"

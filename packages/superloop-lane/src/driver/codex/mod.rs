@@ -219,10 +219,7 @@ impl Backend for CodexBackend {
             command.arg("-m").arg(model);
         }
         if let Some(effort) = config.effort() {
-            command.arg("-c").arg(format!(
-                "model_reasoning_effort={}",
-                effort.to_str().ok_or("effort is not UTF-8")?
-            ));
+            command.arg("--effort").arg(effort);
         }
         if let Some(session) = config.session() {
             command.arg("resume").arg(session);

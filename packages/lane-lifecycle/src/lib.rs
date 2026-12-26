@@ -3276,7 +3276,16 @@ fn execute_with_clock(
         }
         Ok(ChildResult::Terminal(result)) if !result.is_error() => (0, Verdict::Ok, None, None),
         Ok(ChildResult::Natural(_) | ChildResult::Terminal(_)) => {
-            let tail = step_stderr_diagnostic(backend.name(), &stderr_path, stderr_start);
+            let interrupted = parent_lost
+                || incomplete_client.is_some_and(|exit| {
+                    exit.signal().is_some() || matches!(exit.code(), Some(129..=192))
+                })
+                || natural_signal.is_some();
+            let tail = if interrupted {
+                None
+            } else {
+                step_stderr_diagnostic(backend.name(), &stderr_path, stderr_start)
+            };
             rejection
                 .as_ref()
                 .map_or((1, Verdict::Failed, tail, None), |rejection| {

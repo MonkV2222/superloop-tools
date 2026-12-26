@@ -10,6 +10,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Codex dispatch now passes `--effort`. After a signal the driver keeps warnings in `stderr.txt` and reports the observed exit instead of treating a warning as the cause.
+
 - Reconcile Claude owner settings to hide forge and signing homes from shell commands and direct file reads.
 
 - `superloop-install` refuses `--destdir /` and equivalent `DESTDIR` values with `live_destdir` before writing. Use a separate staging directory for a rehearsal.

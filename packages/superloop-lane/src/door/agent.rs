@@ -1908,7 +1908,7 @@ assert os.listdir(os.getcwd()) == []
 assert os.stat(os.getcwd()).st_mode & 0o777 == 0o700
 assert os.environ['HOME'] != os.path.dirname(os.path.dirname(os.path.realpath(os.environ['CODEX_HOME'] + '/auth.json')))
 assert sys.argv[sys.argv.index('-s') + 1] == 'read-only'
-assert 'model_reasoning_effort=high' in sys.argv
+assert sys.argv[sys.argv.index('--effort') + 1] == 'high'
 assert 'shell_tool' in sys.argv and 'plugins' in sys.argv
 assert 'mcp_servers={}' in sys.argv and 'project_doc_max_bytes=0' in sys.argv
 with open(os.environ['CODEX_HOME'] + '/config.toml', 'rb') as file: config = tomllib.load(file)
