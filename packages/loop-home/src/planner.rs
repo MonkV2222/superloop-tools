@@ -323,7 +323,7 @@ fn entry_plan_inner(
             ""
         };
         format!(
-            "gpg_dir=\"$h\"/.config/gpg-loops/{}\ngpg_environment=\n{absent_keyring}if [ -d \"$gpg_dir\" ]; then gpg_environment=\"GNUPGHOME=$gpg_dir\"; fi\n",
+            "gpg_dir=\"$h\"/.config/gpg-loops/{}\n{absent_keyring}gpg_environment=\"GNUPGHOME=$gpg_dir\"\n",
             shell_word(&record.name),
         )
     } else {

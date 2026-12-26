@@ -301,8 +301,7 @@ mount --bind "$t/passwd" /etc/passwd
 mount --bind "$t/group" /etc/group
 mount --bind "$t/ssh_config.d" /etc/ssh/ssh_config.d
 gpg_dir="$h"/.config/gpg-loops/alpha
-gpg_environment=
-if [ -d "$gpg_dir" ]; then gpg_environment="GNUPGHOME=$gpg_dir"; fi
+gpg_environment="GNUPGHOME=$gpg_dir"
 mail_group=$(/fixture/superloop _mail-group /caller alpha)
 group_option=--clear-groups
 if [ -n "$mail_group" ]; then group_option=--groups=$mail_group; fi
@@ -341,8 +340,7 @@ mount --bind "$t/passwd" /etc/passwd
 mount --bind "$t/group" /etc/group
 mount --bind "$t/ssh_config.d" /etc/ssh/ssh_config.d
 gpg_dir="$h"/.config/gpg-loops/alpha
-gpg_environment=
-if [ -d "$gpg_dir" ]; then gpg_environment="GNUPGHOME=$gpg_dir"; fi
+gpg_environment="GNUPGHOME=$gpg_dir"
 mail_group=$(/fixture/superloop _mail-group /caller alpha)
 group_option=--clear-groups
 if [ -n "$mail_group" ]; then group_option=--groups=$mail_group; fi

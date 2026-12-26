@@ -10,6 +10,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Entries before custody now set `GNUPGHOME` to the registered loop path even when it is absent. Prepare that directory before signing.
+
 - Census now reports unrecorded lane homes, apparent bytes and projected sign-in markers even for small directories. It follows no links and leaves the homes in place.
 
 - Retirement measures worker sign-in entries by metadata through the container namespace when the owner cannot see them. Preview and application identify any retained projection.
