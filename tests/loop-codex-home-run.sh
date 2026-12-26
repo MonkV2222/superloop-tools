@@ -247,7 +247,7 @@ EOF
 cmp -s "$HOME_DIR/ssh_config" "$TEST_ROOT/expected-ssh-config" || fail "ssh config differs from template of record"
 [[ $(tail -n 1 "$TEST_ROOT/create.out") == 'CODEX-HOME alpha READY' ]] || fail "ready marker"
 probe_root=${TMPDIR:-$FAKE_HOME/.cache/tmp}
-expect_line "$TEST_ROOT/create.err" "CODEX_HOME='$FAKE_HOME/.config/loops/alpha/lanes/codex' superloop-runtime exec -- exec -m MODEL -c model_reasoning_effort=EFFORT -C '$probe_root' --skip-git-repo-check -s read-only 'Reply with the single word OK.' < /dev/null" "owner probe"
+expect_line "$TEST_ROOT/create.err" "CODEX_HOME='$FAKE_HOME/.config/loops/alpha/lanes/codex' superloop-runtime exec -- exec -m MODEL --effort EFFORT -C '$probe_root' --skip-git-repo-check -s read-only 'Reply with the single word OK.' < /dev/null" "owner probe"
 pass "derived creation resolves symlinked key and matches templates" "$start"
 
 start=$(date +%s%N)

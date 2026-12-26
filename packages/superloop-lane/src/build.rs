@@ -156,7 +156,9 @@ pub(crate) fn check_exec_probe(report: &Value, runtime_argv: &Value) -> Result<(
         {
             return Err(LaneError::input(
                 "codex-exec-help",
-                format!("planned Codex exec option {option} is absent from the pinned help"),
+                format!(
+                    "planned Codex exec option {option} is absent from the pinned help; run build"
+                ),
             ));
         }
     }
