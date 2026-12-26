@@ -2277,6 +2277,25 @@ pub(crate) fn effect_from_final(reply: &Value) -> Value {
     )
 }
 
+#[cfg(test)]
+pub(crate) fn waiter_refusal_fixture() -> Value {
+    let registration = Registration::from_row(
+        &json!({"name":"alpha","uid":41001}),
+        "alpha",
+        "R",
+        3000,
+        Scope::Work,
+    )
+    .expect("registration");
+    let reply = transport::refusal(
+        &registration,
+        3000,
+        "door-disconnect-refusal",
+        Instant::now(),
+    );
+    effect_from_final(&reply)
+}
+
 fn effect_with_cause(reply: &Value, cause: lifetime::Cause) -> Value {
     let mut effect = json!({"state":if reply["reason"] == "door-complete" {"completed"} else {"refused"},
         "reason":reply["reason"],"exit_status":reply["status"],"ref_check":reply["ref_check"],
@@ -8343,23 +8362,11 @@ mod tests {
         store
             .file(waiting("R", "1a", 3000, Mode::Audit))
             .expect("request");
-        let registration = Registration::from_row(
-            &json!({"name":"alpha","uid":41001}),
-            "alpha",
-            "R",
-            3000,
-            Scope::Work,
-        )
-        .expect("registration");
-        let reply = super::transport::refusal(
-            &registration,
-            3000,
-            "door-disconnect-refusal",
-            Instant::now(),
-        );
-        let effect = super::effect_from_final(&reply);
+        let effect = super::waiter_refusal_fixture();
         assert_eq!(effect["exit_status"], 125);
-        assert!(execute_command::door_record::unclaimed_withdrawal_effect(&effect));
+        assert!(execute_command::door_record::unclaimed_withdrawal_effect(
+            &effect
+        ));
         let record = store.record_effect("R:1a", effect).expect("waiter refusal");
         assert_eq!(record.value()["effect"]["exit_status"], 125);
     }

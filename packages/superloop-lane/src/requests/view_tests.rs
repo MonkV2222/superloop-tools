@@ -100,6 +100,21 @@ fn seed() -> (Fixture, Store, Client) {
     (fixture, store, client)
 }
 
+/// ´test:unit:bound-channel-accepts-real-waiter-refusal´
+#[test]
+fn bound_channel_accepts_real_waiter_refusal() {
+    if !publication_tests::in_namespace() {
+        return;
+    }
+    let (_fixture, store, _client) = seed();
+    let effect = crate::door::waiter_refusal_fixture();
+    assert_eq!(effect["exit_status"], 125);
+    let record = store
+        .record_effect("R:aa", effect)
+        .expect("bound withdrawal from real refusal");
+    assert_eq!(record.value()["effect"]["exit_status"], 125);
+}
+
 /// ´test:unit:held-door-rows-supply-tokens-without-a-second-named-query´
 #[test]
 fn held_door_rows_supply_tokens_without_a_second_named_query() {
