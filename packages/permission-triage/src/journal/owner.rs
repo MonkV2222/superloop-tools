@@ -1537,6 +1537,58 @@ fn stage_addressed_change(
 }
 
 impl super::ReviewJournal {
+    /// Find the first eligible approval in a read-only addressed snapshot.
+    /// Audit does not consume the member or publish a verdict.
+    ///
+    /// # Errors
+    /// Refuses unregistered authority, a changed command digest, reached damaged
+    /// evidence or an unavailable store.
+    pub fn addressed_audit_approval(
+        &self,
+        request: &super::ApprovalRequest<'_>,
+        nested: &dyn NestedSchemas,
+        due: Instant,
+    ) -> Result<Option<String>, Error> {
+        if request.scope() != Scope::Loop || !request.role().is_orchestrator() {
+            return Ok(None);
+        }
+        addressed_caller(&self.journal, request.role())?;
+        if request.mode() != super::Mode::Audit {
+            return Err(failure("audit approval requires audit mode"));
+        }
+        if request.request_digest()
+            != super::request_digest(request.tool(), request.cwd(), request.command())
+        {
+            return Err(failure("approval request digest differs from command"));
+        }
+        let prefix = approval_match_prefix(request)?;
+        let root = self.journal.request_directory()?;
+        let read = request_core::serial::open_read_only(&root)?;
+        let registry = kinds();
+        let evidence = PermissionEvidence { nested };
+        read.with_scope(due, |scope| {
+            scope
+                .select_approval(&prefix, &registry, &evidence, |candidate| {
+                    approval_candidate(candidate, request, request.role().loop_name().unwrap_or(""))
+                })
+                .and_then(|candidate| {
+                    candidate
+                        .map(|visit| {
+                            visit
+                                .key()
+                                .fields()
+                                .last()
+                                .and_then(|field| match field {
+                                    Field::String(event_id) => Some(event_id.clone()),
+                                    _ => None,
+                                })
+                                .ok_or_else(|| failure("approval event identity"))
+                        })
+                        .transpose()
+                })
+        })
+    }
+
     /// Ask one private custody-owner question under a held registered loop root.
     /// The registered-root and effective-owner checks admit this read without a
     /// mutation role; selectors grant no authority. The permission owner supplies
@@ -2960,6 +3012,7 @@ mod addressed_tests {
     use super::super::{approval_consumed_value, requests::disposition};
     use super::*;
     use std::fs::File;
+    use std::io::Write as _;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -3833,6 +3886,143 @@ mod addressed_tests {
         (directory, review, caller, id)
     }
 
+    /// ´test:unit:addressed-approval-probe-fixture´
+    #[test]
+    #[ignore = "manual helper startup measurement"]
+    fn addressed_approval_probe_fixture() {
+        let (directory, review, caller, _id) = approved_owner();
+        let foreign = std::env::var("ADDRESSED_HOOK_FOREIGN_EVENTS")
+            .expect("explicit fixture size")
+            .parse::<u32>()
+            .expect("numeric fixture size");
+        if foreign != 0 {
+            let event_id = "foreign-root";
+            let mut source = permission_source();
+            source["event_id"] = json!(event_id);
+            source["command"] = json!("printf foreign");
+            source["request_digest"] = json!(super::super::request_digest(
+                "Bash",
+                "/workspace/project",
+                "printf foreign"
+            ));
+            let id = request_core::request_id(event_id.as_bytes());
+            let filed = Request::filed(
+                id.clone(),
+                "permission-case".to_owned(),
+                source,
+                "orchestrator".to_owned(),
+                event_id.to_owned(),
+                request_core::parse_utc_time("2026-09-03T00:00:00.000000000Z")
+                    .expect("source time"),
+            );
+            review
+                .addressed_change(
+                    &caller,
+                    &ChangeDomains,
+                    AddressedChange::File(&filed),
+                    &BTreeMap::new(),
+                    &"a".repeat(32),
+                    Instant::now() + Duration::from_secs(30),
+                    |_| Ok(()),
+                )
+                .expect("foreign request filing");
+            let root = File::open(directory.path()).expect("registered descriptor");
+            let store = request_core::serial::open(&root).expect("writable fixture store");
+            let registry = kinds();
+            let evidence = PermissionEvidence {
+                nested: &ChangeDomains,
+            };
+            let domains = KindSchemas::new(&registry, &evidence);
+            let mut write = store
+                .begin_mutation_until(
+                    &domains,
+                    Instant::now() + Duration::from_secs(1800),
+                    Duration::from_millis(10),
+                )
+                .expect("foreign history mutation");
+            let key = Key::new(Table::Requests, vec![Field::String(id.clone())])
+                .expect("foreign current key");
+            let mut current = write
+                .checked_row(&key)
+                .expect("foreign current")
+                .expect("filed current");
+            for ordinal in 1..=u64::from(foreign) {
+                let prior = current.clone();
+                let mut next = prior.clone();
+                next["history_tip"] = json!(ordinal);
+                write
+                    .set_current(&id, Some(&prior), &next)
+                    .expect("next foreign tip");
+                let event = json!({"operation_id":"b".repeat(32),
+                    "previous":ordinal - 1,"current":next,"journal":null});
+                write
+                    .append_history(&id, ordinal, &event)
+                    .expect("next foreign event");
+                current = write
+                    .checked_row(&key)
+                    .expect("next foreign current")
+                    .expect("foreign row stays present");
+            }
+            stage_run_summary(&mut write, &filed, Some(&filed)).expect("foreign run charge");
+            write.commit().expect("foreign events committed");
+            write_foreign_legacy_evidence(directory.path(), foreign);
+        }
+        let output = std::env::var("ADDRESSED_HOOK_ROOT_OUTPUT").expect("fixture root output path");
+        std::fs::write(output, directory.path().display().to_string())
+            .expect("publish fixture root to measurement driver");
+        std::mem::forget(directory);
+    }
+
+    fn write_foreign_legacy_evidence(root: &Path, count: u32) {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(root.join("escalations.jsonl"))
+            .expect("legacy evidence fixture");
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .expect("private evidence");
+        let mut writer = std::io::BufWriter::new(file);
+        for index in 0..count {
+            let mut event = permission_source();
+            event["event_id"] = json!(format!("foreign-{index}"));
+            event["command"] = json!("printf foreign");
+            event["request_digest"] = json!(super::super::request_digest(
+                "Bash",
+                "/workspace/project",
+                "printf foreign"
+            ));
+            event["tool_use_id"] = json!(format!("foreign-use-{index}"));
+            serde_json::to_writer(&mut writer, &event).expect("foreign event bytes");
+            writer.write_all(b"\n").expect("complete foreign event");
+        }
+        writer.flush().expect("foreign evidence flush");
+    }
+
+    /// ´test:unit:addressed-approval-probe-child´
+    #[test]
+    #[ignore = "manual helper startup measurement"]
+    fn addressed_approval_probe_child() {
+        let path = std::env::var("ADDRESSED_HOOK_PROBE_ROOT").expect("fixture root");
+        let root = Path::new(&path);
+        let journal =
+            Journal::from_registered_root(root, Scope::Loop).expect("registered helper custody");
+        let descriptor = journal.root_descriptor().expect("registered descriptor");
+        let review = Journal::from_registered_descriptor_for_review(descriptor, root, Scope::Loop);
+        let caller = addressed_caller(root);
+        let verdict = crate::hook::addressed_approval_verdict_fixture();
+        let request = crate::hook::addressed_audit_approval_request_fixture(&caller, &verdict);
+        assert_eq!(
+            review
+                .addressed_audit_approval(
+                    &request,
+                    &ChangeDomains,
+                    Instant::now() + Duration::from_secs(60)
+                )
+                .expect("one indexed selection"),
+            Some("event-one".to_owned())
+        );
+    }
+
     fn approval_prefix() -> KeyPrefix {
         KeyPrefix::new(
             Table::Approvals,
@@ -3853,6 +4043,157 @@ mod addressed_tests {
             ],
         )
         .expect("complete approval prefix")
+    }
+
+    /// ´test:unit:addressed-audit-selects-without-consuming´
+    #[test]
+    fn addressed_audit_selects_without_consuming() {
+        let (directory, review, caller, _id) = approved_owner();
+        let second_id = request_core::request_id(b"event-three");
+        let mut source = permission_source();
+        source["event_id"] = json!("event-three");
+        source["tool_use_id"] = json!("use-later");
+        let second = Request::filed(
+            second_id.clone(),
+            "permission-case".to_owned(),
+            source.clone(),
+            "orchestrator".to_owned(),
+            "event-three".to_owned(),
+            request_core::parse_utc_time("2026-09-03T00:00:00.000000000Z").expect("source time"),
+        );
+        let due = || Instant::now() + Duration::from_secs(30);
+        review
+            .addressed_change(
+                &caller,
+                &ChangeDomains,
+                AddressedChange::File(&second),
+                &BTreeMap::new(),
+                &"7".repeat(32),
+                due(),
+                |_| Ok(()),
+            )
+            .expect("second approval source");
+        let root = File::open(directory.path()).expect("registered descriptor");
+        let current = request_core::serial::open_read_only(&root)
+            .expect("checked reader")
+            .request(&second_id, &kinds(), &ChangeDomains, due())
+            .expect("checked second source")
+            .expect("second source row")
+            .current;
+        let triage = json!({"schema":1,"items":[{"id":second_id,"decision":{
+            "answer":{"outcome":"adjudicated-approved",
+                "request_digest":source["request_digest"]},"reason":"approved"}}]});
+        review
+            .addressed_change(
+                &caller,
+                &ChangeDomains,
+                AddressedChange::Triage(&triage),
+                &BTreeMap::from([(second_id, current)]),
+                &"8".repeat(32),
+                due(),
+                |_| Ok(()),
+            )
+            .expect("second approval member");
+        let verdict = crate::hook::addressed_approval_verdict_fixture();
+        let audit = crate::hook::addressed_audit_approval_request_fixture(&caller, &verdict);
+        assert_eq!(
+            review
+                .addressed_audit_approval(&audit, &ChangeDomains, due())
+                .expect("checked audit selection"),
+            Some("event-one".to_owned())
+        );
+        let enforce = crate::hook::addressed_approval_request_fixture(&caller, &verdict);
+        assert_eq!(
+            review
+                .addressed_consume_approval(
+                    &enforce,
+                    &ChangeDomains,
+                    &"f".repeat(32),
+                    due(),
+                    |_| Ok(()),
+                )
+                .expect("audit left approval live"),
+            Some("event-one".to_owned())
+        );
+        assert_eq!(
+            review
+                .addressed_audit_approval(&audit, &ChangeDomains, due())
+                .expect("second approval follows consumed first"),
+            Some("event-three".to_owned())
+        );
+    }
+
+    /// ´test:unit:addressed-audit-does-not-read-foreign-history´
+    #[test]
+    #[cfg(debug_assertions)]
+    fn addressed_audit_does_not_read_foreign_history() {
+        use request_core::serial::{Access, start_test_trace, take_test_trace};
+
+        let (_directory, review, caller, _id) = approved_owner();
+        let due = || Instant::now() + Duration::from_secs(30);
+        for index in 0..12_u8 {
+            let event_id = format!("foreign-{index}");
+            let mut source = permission_source();
+            source["event_id"] = json!(event_id);
+            source["command"] = json!("printf foreign");
+            source["request_digest"] = json!(super::super::request_digest(
+                "Bash",
+                "/workspace/project",
+                "printf foreign"
+            ));
+            let filed = Request::filed(
+                request_core::request_id(event_id.as_bytes()),
+                "permission-case".to_owned(),
+                source,
+                "orchestrator".to_owned(),
+                event_id,
+                request_core::parse_utc_time("2026-09-03T00:00:00.000000000Z")
+                    .expect("source time"),
+            );
+            review
+                .addressed_change(
+                    &caller,
+                    &ChangeDomains,
+                    AddressedChange::File(&filed),
+                    &BTreeMap::new(),
+                    &format!("{index:032x}"),
+                    due(),
+                    |_| Ok(()),
+                )
+                .expect("foreign source filing");
+        }
+        let verdict = crate::hook::addressed_approval_verdict_fixture();
+        let audit = crate::hook::addressed_audit_approval_request_fixture(&caller, &verdict);
+        start_test_trace();
+        let selected = review
+            .addressed_audit_approval(&audit, &ChangeDomains, due())
+            .expect("indexed audit");
+        let trace = take_test_trace();
+        assert_eq!(selected.as_deref(), Some("event-one"));
+        assert_eq!(
+            trace
+                .iter()
+                .filter(|access| matches!(
+                    access,
+                    Access::RangeEntry {
+                        table: Table::Approvals,
+                        ..
+                    }
+                ))
+                .count(),
+            1,
+            "one reached approval despite foreign events"
+        );
+        assert!(trace.iter().all(|access| !matches!(
+            access,
+            Access::Range {
+                table: Table::History,
+                ..
+            } | Access::RangeEntry {
+                table: Table::History,
+                ..
+            }
+        )));
     }
 
     /// ´test:unit:addressed-permission-decision-binds-the-approval-member´
@@ -4250,7 +4591,12 @@ mod addressed_tests {
         let (_directory, review, caller, _id) = approved_owner();
         let verdict = crate::hook::addressed_approval_verdict_fixture();
         let approval = crate::hook::addressed_approval_request_fixture(&caller, &verdict);
+        let audit = crate::hook::addressed_audit_approval_request_fixture(&caller, &verdict);
         let due = || Instant::now() + Duration::from_secs(30);
+        let audit_error = review
+            .addressed_audit_approval(&audit, &RejectSelectedAnswer, due())
+            .expect_err("read-only audit refuses reached invalid answer");
+        assert_eq!(audit_error.class, "request-store-integrity");
         let error = review
             .addressed_consume_approval(
                 &approval,

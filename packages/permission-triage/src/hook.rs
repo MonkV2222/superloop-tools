@@ -517,6 +517,16 @@ pub(crate) const fn addressed_approval_request_fixture<'a>(
 }
 
 #[cfg(test)]
+pub(crate) const fn addressed_audit_approval_request_fixture<'a>(
+    role: &'a CallerRole,
+    verdict: &'a EscalationRecord,
+) -> ApprovalRequest<'a> {
+    let mut request = addressed_approval_request_fixture(role, verdict);
+    request.mode = Mode::Audit;
+    request
+}
+
+#[cfg(test)]
 pub(crate) const fn addressed_approval_request_with_command_fixture<'a>(
     role: &'a CallerRole,
     verdict: &'a EscalationRecord,
