@@ -1316,6 +1316,7 @@ pub(super) fn inspect_projection(
     // The marker distinguishes a successful empty search from a helper that
     // never ran. Neither user-supplied names nor credential bytes enter stdout.
     let marker = format!("*/{state}/{name}");
+    let folder = format!("*/{state}");
     let argv = [
         "unshare",
         "/usr/bin/find",
@@ -1330,6 +1331,13 @@ pub(super) fn inspect_projection(
         home.to_str().ok_or_else(refuse)?,
         "-printf",
         "home\\n",
+        ")",
+        "-o",
+        "(",
+        "-path",
+        &folder,
+        "-printf",
+        "state:%y\\n",
         ")",
         "-o",
         "(",
@@ -1355,6 +1363,11 @@ fn projection_metadata(output: &str, name: &str) -> Result<Value, LaneError> {
     let mut lines = output.lines();
     if lines.next() != Some("home") {
         return Err(refuse());
+    }
+    match lines.next() {
+        None => return Ok(json!({"present":false})),
+        Some("state:d") => {}
+        Some(_) => return Err(refuse()),
     }
     let Some(entry) = lines.next() else {
         return Ok(json!({"present":false}));
@@ -2318,15 +2331,16 @@ mod tests {
         drop(lock_run_preparation(&root, "R", owner).expect("existing preparation lease"));
         let home = fixture.path().join(".cache/tmp/lane-alpha-R");
         fs::create_dir_all(&home).expect("worker home");
+        assert!(super::projection_metadata("home\nstate:l\n", "auth.json").is_err());
         assert!(super::projection_metadata("", "auth.json").is_err());
         assert_eq!(
-            super::projection_metadata("home\nl:1:777\n", "auth.json").expect("link")["regular"],
+            super::projection_metadata("home\nstate:d\nl:1:777\n", "auth.json").expect("link")["regular"],
             false
         );
         let runtime = fixture.path().join("container-runtime");
         fs::write(
             &runtime,
-            b"#!/bin/sh\ncase $1 in unshare) printf 'home\\nf:3000:600\\n';; esac\n",
+            b"#!/bin/sh\ncase $1 in unshare) printf 'home\\nstate:d\\nf:3000:600\\n';; esac\n",
         )
         .expect("namespace root stat fixture");
         fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).expect("mode");
