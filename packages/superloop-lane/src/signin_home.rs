@@ -1,6 +1,6 @@
 //! Prepare and inspect the loop-owned Codex sign-in source.
 
-mod claude;
+pub(crate) mod claude;
 mod claude_fs;
 mod claude_move;
 pub mod claude_pool_import;
@@ -1098,7 +1098,7 @@ fn create(settings: &Settings) -> Result<String> {
     let quoted_probe = format!("'{}'", probe.to_string_lossy().replace('\'', "'\\''"));
     let _written = writeln!(
         std::io::stderr().lock(),
-        "Owner: sign in once in the canonical mode-0700 root with CODEX_HOME={quoted_home} superloop-runtime exec -- login; prepare again to bind the lane home, then probe with the roster's explicit model and effort:\nCODEX_HOME={quoted_home} superloop-runtime exec -- exec -m MODEL -c model_reasoning_effort=EFFORT -C {quoted_probe} --skip-git-repo-check -s read-only 'Reply with the single word OK.' < /dev/null"
+        "Owner: sign in once in the canonical mode-0700 root with CODEX_HOME={quoted_home} superloop-runtime exec -- login; prepare again to bind the lane home, then probe with the roster's explicit model and effort:\nCODEX_HOME={quoted_home} superloop-runtime exec -- exec -m MODEL --effort EFFORT -C {quoted_probe} --skip-git-repo-check -s read-only 'Reply with the single word OK.' < /dev/null"
     );
     Ok(format!(
         "CODEX-HOME {} READY{}{}",

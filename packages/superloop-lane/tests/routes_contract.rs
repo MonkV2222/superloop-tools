@@ -936,7 +936,7 @@ fn previous_claude(root: &std::path::Path) -> std::path::PathBuf {
         "/home/{}/.claude-alpha",
         root.file_name().expect("name").to_string_lossy()
     );
-    let settings = serde_json::json!({"permissions":{"allow":[format!("Bash(ssh -F {alias}/ssh_config jay-worker *)")],"deny":["Read(~/.config/gh-loops/**)","Read(~/.config/gpg-loops/**)","Read(~/.gnupg/**)","Read(~/.claude-pure/**)"]},"sandbox":{"enabled":true,"failIfUnavailable":true,"excludedCommands":["ssh -F $HOME/.claude-alpha/ssh_config jay-worker"]},"owner":"settings canary, never print"});
+    let settings = serde_json::json!({"permissions":{"allow":[format!("Bash(ssh -F {alias}/ssh_config jay-worker *)")],"deny":["Read(~/.config/gh-loops/**)","Read(~/.config/gpg-loops/**)","Read(~/.gnupg/**)"]},"sandbox":{"enabled":true,"failIfUnavailable":true,"excludedCommands":["ssh -F $HOME/.claude-alpha/ssh_config jay-worker"]},"owner":"settings canary, never print"});
     fs::write(
         old.join("settings.json"),
         serde_json::to_vec(&settings).expect("settings json"),
@@ -1000,6 +1000,15 @@ fn claude_home_move_rewrites_only_config_and_retains_credential_inode() {
             original.mtime(),
             original.mtime_nsec()
         )
+    );
+    let migrated: serde_json::Value =
+        serde_json::from_slice(&fs::read(home.join("settings.json")).expect("migrated settings"))
+            .expect("valid settings");
+    assert!(
+        migrated["permissions"]["deny"]
+            .as_array()
+            .expect("denials")
+            .contains(&serde_json::json!("Read(~/.claude-pure/**)"))
     );
     for file in ["ssh_config", "settings.json", ".claude.json"] {
         let text = fs::read_to_string(home.join(file)).expect("rewritten file");
@@ -1287,6 +1296,20 @@ fn assert_claude_settings_drift(
     settings_path: &std::path::Path,
     mut settings: serde_json::Value,
 ) {
+    for permissions in [serde_json::Value::Null, serde_json::json!([])] {
+        let mut malformed = settings.clone();
+        malformed["permissions"] = permissions;
+        malformed
+            .as_object_mut()
+            .expect("settings")
+            .remove("sandbox");
+        let bytes = serde_json::to_vec(&malformed).expect("JSON");
+        fs::write(settings_path, &bytes).expect("malformed settings");
+        let refused = claude_call(owner, &["--reconcile", "--dry-run"]);
+        assert!(!refused.status.success());
+        assert_eq!(fs::read(settings_path).expect("unchanged"), bytes);
+    }
+    fs::write(settings_path, serde_json::to_vec(&settings).expect("JSON")).expect("restore");
     let expected_allow = settings["permissions"]["allow"][0].clone();
     let expected_exclusion = settings["sandbox"]["excludedCommands"][0].clone();
     let unchanged = claude_apply(owner, &["--reconcile"]);

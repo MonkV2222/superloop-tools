@@ -46,11 +46,14 @@ pub(crate) fn private_settings(destination: &Path) -> Result<String, String> {
     let hidden = settings["sandbox"]["filesystem"]["denyRead"]
         .as_array_mut()
         .ok_or("private settings sandbox exclusions absent")?;
-    hidden.extend(crate::routes::SIGN_IN_ROOTS.map(Value::from));
+    let roots = crate::routes::SIGN_IN_ROOTS
+        .into_iter()
+        .chain(["~/.config/custody"]);
+    hidden.extend(roots.clone().map(Value::from));
     let denies = settings["permissions"]["deny"]
         .as_array_mut()
         .ok_or("private settings deny list absent")?;
-    for path in crate::routes::SIGN_IN_ROOTS {
+    for path in roots {
         denies.push(Value::String(format!("Read({path}/**)")));
     }
     for path in [
@@ -259,6 +262,7 @@ impl Backend for ClaudeBackend {
         matches!(
             code,
             "claude-charter-source"
+                | "claude-home-settings"
                 | "claude-charter-link"
                 | "claude-home-path"
                 | "claude-home-owner-mode"
@@ -282,6 +286,9 @@ impl Backend for ClaudeBackend {
     fn command(&self, config: &Config, run_dir: &Path) -> Result<Command, String> {
         if !self.private_custody && !config.pure() && std::env::var_os("LANE_RUN_DIR").is_none() {
             let home = self.home.as_deref().ok_or("claude-home-absent")?;
+            crate::signin_home::claude::require_exclusions(home).map_err(|reason| {
+                format!("claude-home-settings: {reason}; run prepare-signin-home --backend claude LOOP --reconcile --dry-run then replace --dry-run with --expect-digest HEX")
+            })?;
             crate::signin_home::prepare_claude_charter(home)?;
         }
         if self.private_custody && !config.pure() {
@@ -733,7 +740,10 @@ mod tests {
         let generated =
             super::private_settings(std::path::Path::new("/fixture")).expect("settings");
         let settings: serde_json::Value = serde_json::from_str(&generated).expect("JSON");
-        for path in crate::routes::SIGN_IN_ROOTS {
+        for path in crate::routes::SIGN_IN_ROOTS
+            .into_iter()
+            .chain(["~/.config/custody"])
+        {
             assert!(
                 settings["sandbox"]["filesystem"]["denyRead"]
                     .as_array()

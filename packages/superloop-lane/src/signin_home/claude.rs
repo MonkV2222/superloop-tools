@@ -531,9 +531,20 @@ fn append_json_member(
     bytes.splice(at..at, entry.bytes());
 }
 
-fn validate_merged_settings(bytes: &[u8], narrowing: &Value) -> Result<()> {
+fn validate_merged_settings(bytes: &[u8], expected: &Value) -> Result<()> {
     let merged: Value =
         serde_json::from_slice(bytes).map_err(|_| "claude-home-settings: merged JSON invalid")?;
+    let deny = merged["permissions"]["deny"]
+        .as_array()
+        .ok_or("claude-home-settings: permissions.deny array required")?;
+    if !expected["permissions"]["deny"]
+        .as_array()
+        .ok_or("claude-home-settings: rendered deny")?
+        .iter()
+        .all(|rule| deny.contains(rule))
+    {
+        return Err("claude-home-settings: missing file exclusions".into());
+    }
     if merged["sandbox"]["enabled"] != true || merged["sandbox"]["failIfUnavailable"] != true {
         return Err("claude-home-settings: sandbox must be enabled and fail if unavailable".into());
     }
@@ -541,7 +552,7 @@ fn validate_merged_settings(bytes: &[u8], narrowing: &Value) -> Result<()> {
         let present = merged["sandbox"]["filesystem"][field]
             .as_array()
             .ok_or("claude-home-settings: merged entries invalid")?;
-        if !narrowing[field]
+        if !expected["sandbox"]["filesystem"][field]
             .as_array()
             .ok_or("claude-home-settings: rendered entries")?
             .iter()
@@ -567,7 +578,7 @@ fn merge_rules(
     if let Some(present) = present {
         let present = present
             .as_array()
-            .ok_or("claude-home-settings: filesystem entries must be arrays")?;
+            .ok_or("claude-home-settings: permissions.deny and file rules must be arrays")?;
         let missing = required
             .iter()
             .filter(|entry| !present.contains(entry))
@@ -598,8 +609,25 @@ fn merge_rules(
     Ok(())
 }
 
-#[allow(clippy::too_many_lines)]
-fn narrowed_settings(before: Option<&[u8]>, rendered: &str) -> Result<Option<Vec<u8>>> {
+pub fn require_exclusions(home: &Path) -> Result<()> {
+    let owner = crate::caller_home().map_err(|error| error.to_string())?;
+    let source = Directory::open(&owner, home, false)?
+        .read("settings.json")?
+        .ok_or("settings.json absent")?;
+    let name = home
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|item| item.to_str())
+        .ok_or("invalid loop home")?;
+    let expected = routes::render(&[], &owner, name);
+    let rendered = expected
+        .get("claude.owner-settings.json")
+        .ok_or("Claude settings absent from renderer")?;
+    let settings: Value = serde_json::from_str(rendered).map_err(|error| error.to_string())?;
+    validate_merged_settings(&source, &settings)
+}
+
+pub(super) fn narrowed_settings(before: Option<&[u8]>, rendered: &str) -> Result<Option<Vec<u8>>> {
     let expected: Value = serde_json::from_str(rendered).map_err(|error| error.to_string())?;
     let Some(before) = before else {
         return Ok(Some(rendered.as_bytes().to_vec()));
@@ -617,6 +645,9 @@ fn narrowed_settings(before: Option<&[u8]>, rendered: &str) -> Result<Option<Vec
     let root = start..json_value_end(&bytes, start)?;
     let permissions = &expected["permissions"];
     if let Some(object) = json_member(&bytes, root.clone(), "permissions")? {
+        if !current["permissions"].is_object() {
+            return Err("claude-home-settings: permissions object required".into());
+        }
         merge_rules(
             &mut bytes,
             object,
@@ -636,6 +667,7 @@ fn narrowed_settings(before: Option<&[u8]>, rendered: &str) -> Result<Option<Vec
             .ok_or("claude-home-settings: empty")?;
         let end = json_value_end(&bytes, start)?;
         append_json_member(&mut bytes, start..end, "sandbox", &expected["sandbox"]);
+        validate_merged_settings(&bytes, &expected)?;
         return Ok(Some(bytes));
     }
     if !current["sandbox"].is_object() {
@@ -672,6 +704,7 @@ fn narrowed_settings(before: Option<&[u8]>, rendered: &str) -> Result<Option<Vec
         let filesystem = json_member(&bytes, sandbox.clone(), "filesystem")?;
         let Some(filesystem) = filesystem else {
             append_json_member(&mut bytes, sandbox, "filesystem", narrowing);
+            validate_merged_settings(&bytes, &expected)?;
             return Ok(Some(bytes));
         };
         if !current["sandbox"]["filesystem"].is_object() {
@@ -685,12 +718,8 @@ fn narrowed_settings(before: Option<&[u8]>, rendered: &str) -> Result<Option<Vec
             field,
         )?;
     }
-    if bytes == before {
-        Ok(None)
-    } else {
-        validate_merged_settings(&bytes, narrowing)?;
-        Ok(Some(bytes))
-    }
+    validate_merged_settings(&bytes, &expected)?;
+    Ok((bytes != before).then_some(bytes))
 }
 
 fn apply_plan(

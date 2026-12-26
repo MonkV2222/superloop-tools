@@ -74,6 +74,7 @@ fn rewrites(
     record: Option<&Value>,
     paths: &[String],
     destination: &str,
+    options: &Options,
 ) -> Result<Rewrites> {
     let mut before = BTreeMap::new();
     let mut after = BTreeMap::new();
@@ -91,11 +92,22 @@ fn rewrites(
                 return Err(format!("claude-home-move-file-changed: {name}"));
             }
         }
-        let (rewritten, fields) = bytes
+        let (mut rewritten, mut fields) = bytes
             .as_ref()
             .map(|bytes| claude_rewrite::rewrite(name, bytes, paths, destination))
             .transpose()?
             .unwrap_or_default();
+        // Preview and replay must agree on the fully narrowed bytes.
+        if name == "settings.json" && bytes.is_some() {
+            let rendered = crate::routes::render(&[], &options.owner, &options.name);
+            if let Some(merged) = super::claude::narrowed_settings(
+                Some(&rewritten),
+                &rendered["claude.owner-settings.json"],
+            )? {
+                rewritten = merged;
+                fields.push(json!({"key":"/permissions/deny","action":"apply-owner-exclusions"}));
+            }
+        }
         let next = bytes.as_ref().map(|_| digest(&rewritten));
         if let Some(record) = record {
             if json!(next) != record["files"][name]["after"] {
@@ -235,7 +247,7 @@ pub(super) fn run(options: &Options, source: &Path) -> Result<String> {
         .home
         .to_str()
         .ok_or("claude-home-move-path: not UTF-8")?;
-    let rewrite = rewrites(&home, saved.as_ref(), &paths, destination)?;
+    let rewrite = rewrites(&home, saved.as_ref(), &paths, destination, options)?;
     let identity = home.identity()?;
     let complete = saved
         .as_ref()
@@ -277,7 +289,7 @@ pub(super) fn run(options: &Options, source: &Path) -> Result<String> {
                 home.replace(name, bytes)?;
                 fault(name)?;
             }
-            rewrites(&home, Some(&record), &paths, destination)?;
+            rewrites(&home, Some(&record), &paths, destination, options)?;
             record["state"] = json!("complete");
             home.replace("move-record.json", record.to_string().as_bytes())?;
         }
