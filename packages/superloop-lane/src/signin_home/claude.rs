@@ -299,6 +299,7 @@ fn findings(
         findings.push(json!({"name":"sandbox-fallback-enabled","field":"/sandbox/failIfUnavailable","expected":true}));
     }
     for pointer in [
+        "/permissions/deny",
         "/sandbox/filesystem/denyRead",
         "/sandbox/filesystem/allowRead",
     ] {
@@ -552,6 +553,51 @@ fn validate_merged_settings(bytes: &[u8], narrowing: &Value) -> Result<()> {
     Ok(())
 }
 
+fn merge_rules(
+    bytes: &mut Vec<u8>,
+    object: std::ops::Range<usize>,
+    current: &Value,
+    expected: &Value,
+    field: &str,
+) -> Result<()> {
+    let required = expected[field]
+        .as_array()
+        .ok_or("claude-home-settings: rendered entries")?;
+    let present = current.get(field);
+    if let Some(present) = present {
+        let present = present
+            .as_array()
+            .ok_or("claude-home-settings: filesystem entries must be arrays")?;
+        let missing = required
+            .iter()
+            .filter(|entry| !present.contains(entry))
+            .collect::<Vec<_>>();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let array =
+            json_member(bytes, object, field)?.ok_or("claude-home-settings: field absent")?;
+        let mut at = array.end - 1;
+        while bytes[at - 1].is_ascii_whitespace() {
+            at -= 1;
+        }
+        let populated = bytes[array.start + 1..at]
+            .iter()
+            .any(|byte| !byte.is_ascii_whitespace());
+        let mut additions = String::new();
+        for (index, entry) in missing.iter().enumerate() {
+            if populated || index > 0 {
+                additions.push(',');
+            }
+            write!(additions, "{entry}").map_err(|error| error.to_string())?;
+        }
+        bytes.splice(at..at, additions.bytes());
+    } else {
+        append_json_member(bytes, object, field, &expected[field]);
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_lines)]
 fn narrowed_settings(before: Option<&[u8]>, rendered: &str) -> Result<Option<Vec<u8>>> {
     let expected: Value = serde_json::from_str(rendered).map_err(|error| error.to_string())?;
@@ -563,6 +609,24 @@ fn narrowed_settings(before: Option<&[u8]>, rendered: &str) -> Result<Option<Vec
         serde_json::from_slice(&bytes).map_err(|_| "claude-home-settings: invalid JSON")?;
     if !current.is_object() {
         return Err("claude-home-settings: object required".into());
+    }
+    let start = bytes
+        .iter()
+        .position(|byte| !byte.is_ascii_whitespace())
+        .ok_or("claude-home-settings: empty")?;
+    let root = start..json_value_end(&bytes, start)?;
+    let permissions = &expected["permissions"];
+    if let Some(object) = json_member(&bytes, root.clone(), "permissions")? {
+        merge_rules(
+            &mut bytes,
+            object,
+            &current["permissions"],
+            permissions,
+            "deny",
+        )?;
+    } else {
+        let rules = json!({"deny":permissions["deny"]});
+        append_json_member(&mut bytes, root, "permissions", &rules);
     }
     let narrowing = &expected["sandbox"]["filesystem"];
     if current.get("sandbox").is_none() {
@@ -613,41 +677,13 @@ fn narrowed_settings(before: Option<&[u8]>, rendered: &str) -> Result<Option<Vec
         if !current["sandbox"]["filesystem"].is_object() {
             return Err("claude-home-settings: filesystem object required".into());
         }
-        let required = narrowing[field]
-            .as_array()
-            .ok_or("claude-home-settings: rendered entries")?;
-        let present = current["sandbox"]["filesystem"].get(field);
-        if let Some(present) = present {
-            let present = present
-                .as_array()
-                .ok_or("claude-home-settings: filesystem entries must be arrays")?;
-            let missing = required
-                .iter()
-                .filter(|entry| !present.contains(entry))
-                .collect::<Vec<_>>();
-            if missing.is_empty() {
-                continue;
-            }
-            let array = json_member(&bytes, filesystem, field)?
-                .ok_or("claude-home-settings: field absent")?;
-            let mut at = array.end - 1;
-            while bytes[at - 1].is_ascii_whitespace() {
-                at -= 1;
-            }
-            let populated = bytes[array.start + 1..at]
-                .iter()
-                .any(|byte| !byte.is_ascii_whitespace());
-            let mut additions = String::new();
-            for (index, entry) in missing.iter().enumerate() {
-                if populated || index > 0 {
-                    additions.push(',');
-                }
-                write!(additions, "{entry}").map_err(|error| error.to_string())?;
-            }
-            bytes.splice(at..at, additions.bytes());
-        } else {
-            append_json_member(&mut bytes, filesystem, field, &narrowing[field]);
-        }
+        merge_rules(
+            &mut bytes,
+            filesystem,
+            &current["sandbox"]["filesystem"],
+            narrowing,
+            field,
+        )?;
     }
     if bytes == before {
         Ok(None)

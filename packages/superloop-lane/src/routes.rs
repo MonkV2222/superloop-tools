@@ -424,7 +424,16 @@ pub(super) fn render(rows: &[Row], owner: &Path, name: &str) -> BTreeMap<String,
         .map(|command| format!("Bash({command})"))
         .collect();
     let claude_home = format!("~/.config/loops/{name}/claude");
-    files.insert(String::from("claude.owner-settings.json"), format!("{}\n", serde_json::json!({"permissions":{"allow":allows},"sandbox":{"enabled":true,"failIfUnavailable":true,"excludedCommands":commands,"filesystem":{"denyRead":["~/.config/loops","~/.claude-pure"],"allowRead":[claude_home]}}})));
+    let hidden = [
+        "~/.config/gh-loops",
+        "~/.config/gpg-loops",
+        "~/.gnupg",
+        "~/.claude-pure",
+    ];
+    let mut deny_read = vec!["~/.config/loops"];
+    deny_read.extend(hidden);
+    let deny = hidden.map(|path| format!("Read({path}/**)"));
+    files.insert(String::from("claude.owner-settings.json"), format!("{}\n", serde_json::json!({"permissions":{"allow":allows,"deny":deny},"sandbox":{"enabled":true,"failIfUnavailable":true,"excludedCommands":commands,"filesystem":{"denyRead":deny_read,"allowRead":[claude_home]}}})));
     files
 }
 

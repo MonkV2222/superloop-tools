@@ -936,7 +936,7 @@ fn previous_claude(root: &std::path::Path) -> std::path::PathBuf {
         "/home/{}/.claude-alpha",
         root.file_name().expect("name").to_string_lossy()
     );
-    let settings = serde_json::json!({"permissions":{"allow":[format!("Bash(ssh -F {alias}/ssh_config jay-worker *)")]},"sandbox":{"enabled":true,"failIfUnavailable":true,"excludedCommands":["ssh -F $HOME/.claude-alpha/ssh_config jay-worker"]},"owner":"settings canary, never print"});
+    let settings = serde_json::json!({"permissions":{"allow":[format!("Bash(ssh -F {alias}/ssh_config jay-worker *)")],"deny":["Read(~/.config/gh-loops/**)","Read(~/.config/gpg-loops/**)","Read(~/.gnupg/**)","Read(~/.claude-pure/**)"]},"sandbox":{"enabled":true,"failIfUnavailable":true,"excludedCommands":["ssh -F $HOME/.claude-alpha/ssh_config jay-worker"]},"owner":"settings canary, never print"});
     fs::write(
         old.join("settings.json"),
         serde_json::to_vec(&settings).expect("settings json"),
@@ -1216,6 +1216,7 @@ fn claude_home_preparation_retains_owner_settings_and_credential() {
         serde_json::json!([{"name":"keys-not-a-link"}])
     );
     assert_eq!(fs::read(&settings_path).expect("settings"), retained);
+    settings["permissions"]["deny"] = serde_json::json!(["Read(~/owner-secret/**)"]);
     settings["sandbox"]["filesystem"]["allowRead"] = serde_json::json!(["~/owner-readable"]);
     fs::write(
         &settings_path,
@@ -1230,6 +1231,11 @@ fn claude_home_preparation_retains_owner_settings_and_credential() {
         merged["sandbox"]["filesystem"]["allowWrite"],
         serde_json::json!(["~/owner-write"])
     );
+    let rules = merged["permissions"]["deny"]
+        .as_array()
+        .expect("deny rules");
+    assert!(rules.contains(&serde_json::json!("Read(~/owner-secret/**)")));
+    assert!(rules.contains(&serde_json::json!("Read(~/.gnupg/**)")));
     assert_eq!(
         merged["sandbox"]["filesystem"]["denyWrite"],
         serde_json::json!(["~/owner-denied-write"])
@@ -1502,7 +1508,7 @@ fn registry_routes_render_two_nodes_idempotently() {
     .expect("json");
     assert_eq!(
         settings,
-        serde_json::json!({"permissions":{"allow":["Bash(/fixture/.config/loops/alpha/claude/node-ssh *)"]},"sandbox":{"enabled":true,"failIfUnavailable":true,"excludedCommands":["/fixture/.config/loops/alpha/claude/node-ssh *"],"filesystem":{"denyRead":["~/.config/loops","~/.claude-pure"],"allowRead":["~/.config/loops/alpha/claude"]}}})
+        serde_json::json!({"permissions":{"allow":["Bash(/fixture/.config/loops/alpha/claude/node-ssh *)"],"deny":["Read(~/.config/gh-loops/**)","Read(~/.config/gpg-loops/**)","Read(~/.gnupg/**)","Read(~/.claude-pure/**)"]},"sandbox":{"enabled":true,"failIfUnavailable":true,"excludedCommands":["/fixture/.config/loops/alpha/claude/node-ssh *"],"filesystem":{"denyRead":["~/.config/loops","~/.config/gh-loops","~/.config/gpg-loops","~/.gnupg","~/.claude-pure"],"allowRead":["~/.config/loops/alpha/claude"]}}})
     );
     let wrapper = root.path().join("out/claude.node-ssh");
     let script = fs::read_to_string(&wrapper).expect("one-route wrapper");
@@ -1573,7 +1579,7 @@ fn assert_empty_route_rendering(root: &std::path::Path) {
     .expect("settings JSON");
     assert_eq!(
         settings,
-        serde_json::json!({"permissions":{"allow":[]},"sandbox":{"enabled":true,"failIfUnavailable":true,"excludedCommands":[],"filesystem":{"denyRead":["~/.config/loops","~/.claude-pure"],"allowRead":["~/.config/loops/alpha/claude"]}}})
+        serde_json::json!({"permissions":{"allow":[],"deny":["Read(~/.config/gh-loops/**)","Read(~/.config/gpg-loops/**)","Read(~/.gnupg/**)","Read(~/.claude-pure/**)"]},"sandbox":{"enabled":true,"failIfUnavailable":true,"excludedCommands":[],"filesystem":{"denyRead":["~/.config/loops","~/.config/gh-loops","~/.config/gpg-loops","~/.gnupg","~/.claude-pure"],"allowRead":["~/.config/loops/alpha/claude"]}}})
     );
     let again = invoke(root);
     assert!(again.status.success(), "{again:?}");
@@ -1817,7 +1823,7 @@ fn assert_rendered_files(root: &std::path::Path) {
     .expect("json");
     assert_eq!(
         settings,
-        serde_json::json!({"permissions":{"allow":["Bash(/fixture/.config/loops/alpha/claude/node-ssh *)"]},"sandbox":{"enabled":true,"failIfUnavailable":true,"excludedCommands":["/fixture/.config/loops/alpha/claude/node-ssh *"],"filesystem":{"denyRead":["~/.config/loops","~/.claude-pure"],"allowRead":["~/.config/loops/alpha/claude"]}}})
+        serde_json::json!({"permissions":{"allow":["Bash(/fixture/.config/loops/alpha/claude/node-ssh *)"],"deny":["Read(~/.config/gh-loops/**)","Read(~/.config/gpg-loops/**)","Read(~/.gnupg/**)","Read(~/.claude-pure/**)"]},"sandbox":{"enabled":true,"failIfUnavailable":true,"excludedCommands":["/fixture/.config/loops/alpha/claude/node-ssh *"],"filesystem":{"denyRead":["~/.config/loops","~/.config/gh-loops","~/.config/gpg-loops","~/.gnupg","~/.claude-pure"],"allowRead":["~/.config/loops/alpha/claude"]}}})
     );
 }
 

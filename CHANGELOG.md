@@ -10,6 +10,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Reconcile Claude owner settings to hide forge and signing homes from shell commands and direct file reads.
+
 - `superloop-install` refuses `--destdir /` and equivalent `DESTDIR` values with `live_destdir` before writing. Use a separate staging directory for a rehearsal.
 
 - The Claude driver now stops and waits for the step’s process group before reporting, including helpers left running after an ordinary exit.
