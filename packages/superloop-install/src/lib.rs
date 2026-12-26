@@ -92,6 +92,8 @@ pub enum RefusalReason {
     PartField,
     InvalidMode,
     InvalidRoot,
+    /// The proposed staging directory identifies the live filesystem root.
+    LiveDestdir,
     InvalidRelativePath,
     DuplicateDestination,
     BackupDestinationCollision,
@@ -156,6 +158,7 @@ impl RefusalReason {
             Self::PartField => "part_field",
             Self::InvalidMode => "invalid_mode",
             Self::InvalidRoot => "invalid_root",
+            Self::LiveDestdir => "live_destdir",
             Self::InvalidRelativePath => "invalid_relative_path",
             Self::DuplicateDestination => "duplicate_destination",
             Self::BackupDestinationCollision => "backup_destination_collision",
@@ -566,6 +569,34 @@ struct StepFailure {
     last_completed: String,
 }
 
+fn validate_destdir(request: InstallRequest<'_>, map: &InstallMap) -> Result<(), InstallError> {
+    if let Some(stage) = request.destdir
+        && live_destdir(stage)
+    {
+        return Err(InstallError::preflight(
+            RefusalClass::Map,
+            RefusalReason::LiveDestdir,
+            None,
+            map.targets.len(),
+            request.dry_run,
+            "map_parsed",
+        ));
+    }
+    Ok(())
+}
+
+// Compare the spelling used by the planner even when a component does not
+// exist yet. Also catch existing aliases of / before granting staging rights.
+fn live_destdir(stage: &Path) -> bool {
+    if normalize_absolute(stage).is_some_and(|path| path == Path::new("/")) {
+        return true;
+    }
+    match (fs::metadata(stage), fs::metadata("/")) {
+        (Ok(candidate), Ok(root)) => candidate.dev() == root.dev() && candidate.ino() == root.ino(),
+        _ => false,
+    }
+}
+
 /// Parse, preflight, and install every target in declaration order.
 ///
 /// All inputs and all destination states are validated before the first mutation. A later runtime failure stops subsequent targets and the returned error retains completed and touched target indices.
@@ -605,6 +636,7 @@ pub fn install(request: InstallRequest<'_>) -> Result<InstallReport, InstallErro
         )
     })?;
     validate_map_destinations(&map.targets, request.dry_run)?;
+    validate_destdir(request, &map)?;
     let staging = request.destdir.is_some() || request.root_override.is_some();
     if request.release_tag.is_some() != request.release_commit.is_some()
         || (!staging && request.release_tag.is_none())

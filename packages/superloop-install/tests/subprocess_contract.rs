@@ -227,6 +227,21 @@ fn registry_root_relative_path_retains_cause() {
 #[test]
 fn registry_hand_form_names_release_identity_before_roots() {
     let fixture = RootFixture::new();
+    for via_environment in [false, true] {
+        let mut command = fixture.command();
+        if via_environment {
+            command.env("DESTDIR", "/");
+        } else {
+            command.args(["--destdir", "/"]);
+        }
+        let output = command.output().expect("live destdir");
+        assert_eq!(output.status.code(), Some(3));
+        let report = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            report.contains("reason=live_destdir touched=no"),
+            "{report}"
+        );
+    }
     for root_present in [true, false] {
         if !root_present {
             std::fs::remove_dir(&fixture.root).expect("remove root");
