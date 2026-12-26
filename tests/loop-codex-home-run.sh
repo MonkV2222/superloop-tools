@@ -689,6 +689,20 @@ expect_line "$REPAIR_HOME/config.toml" 'model = "owner-model"' "repair owner con
 [[ $(stat -c '%i' "$FAKE_HOME/.config/loops/repair/lanes/keys/worker-key") == "$key_inode" ]] || fail "repair copied key instead of rename"
 [[ -L $REPAIR_HOME/AGENTS.md && -L $REPAIR_HOME/auth.json ]] || fail "repair links absent"
 repair_home --reconcile --dry-run > "$TEST_ROOT/repair-reconcile.out"
+# Repair owns only Codex. Its sibling still has a pre-keepalive worker stanza.
+python3 - "$TEST_ROOT/repair-reconcile.out" "$REPAIR_CLAUDE/ssh_config" <<'PY'
+import json, pathlib, sys
+preview = json.loads(pathlib.Path(sys.argv[1]).read_text())
+assert preview["changed"] == 1
+changed = [row for row in preview["plan"]["files"] if row["action"] != "unchanged"]
+assert [row["path"] for row in changed] == [sys.argv[2]]
+PY
+repair_home --reconcile --expect-digest "$(digest_from "$TEST_ROOT/repair-reconcile.out")" > "$TEST_ROOT/repair-reconcile-apply.out"
+for config in "$REPAIR_HOME/ssh_config" "$REPAIR_CLAUDE/ssh_config"; do
+  expect_line "$config" '  ServerAliveInterval 30' "reconciled worker interval"
+  expect_line "$config" '  ServerAliveCountMax 4' "reconciled worker count"
+done
+repair_home --reconcile --dry-run > "$TEST_ROOT/repair-reconcile.out"
 python3 -c 'import json, sys; assert json.load(open(sys.argv[1]))["changed"] == 0' "$TEST_ROOT/repair-reconcile.out" || fail "repaired home changed on reconcile"
 pass "legacy Codex repair digest lock rename preservation and reconcile" "$start"
 
