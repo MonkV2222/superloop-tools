@@ -12,7 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - The private Claude entry also excludes the registered signing and forge directories from shell and file-tool reads.
 
-- Loop entries use a private runtime directory on boot-cleared storage. After a reboot, Podman can rebuild transient state without deleting its persistent storage.
+- Loop entries put XDG_RUNTIME_DIR on boot-cleared storage. Existing Podman databases can keep their previous runRoot. At a quiet boundary check `podman info --format '{{.Store.RunRoot}}'` and the debug log’s temporary directory. If they use `$HOME/.run`, stop the loop’s containers, run `podman system migrate` to stop the pause process, then follow the existing-store procedure in the loop-home guide. If `runtime-directory-refused` appears, the operator should check the named path, UID and mode before retrying. Keep all storage.
 
 - Entries before custody now set `GNUPGHOME` to the registered loop path even when it is absent. Prepare that directory before signing.
 
@@ -22,19 +22,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - A watcher whose run directory has vanished now reports `run_missing` with exit 1. Invalid arguments and ordinary files still give usage errors.
 
-- Driver status and follow now check recorded process start ticks to distinguish a reused PID from a running step. Older locks retain PID-only evidence.
+- Driver status, follow, resume and retirement check recorded process start ticks to distinguish a reused PID from a running step. Older locks retain PID-only evidence. Install matching lock readers before upgrading the drivers that write stamped locks.
 
 - The installer contract now exercises a separate shape root on both passes of a staged map installation.
 
-- Codex dispatch now passes `--effort`. After a signal the driver keeps warnings in `stderr.txt` and reports the observed exit instead of treating a warning as the cause.
+- Codex dispatch now passes `--effort`. After a stop signal the driver keeps warnings in `stderr.txt` and reports the observed exit instead of treating a warning as the cause. If the recorded exec help lacks `--effort`, run `build` again with the pinned client.
 
-- Reconcile Claude owner settings to hide forge and signing homes from shell commands and direct file reads.
+- Before the next ordinary host Claude step, preview `prepare-signin-home --backend claude LOOP --reconcile --dry-run` and repeat with `--expect-digest HEX`. Missing forge or signing home exclusions now refuse dispatch. The file tool still has no explicit denial for sibling loop homes. Keep the existing policy that withholds access to those paths.
 
 - `superloop-install` refuses `--destdir /` and equivalent `DESTDIR` values with `live_destdir` before writing. Use a separate staging directory for a rehearsal.
 
-- The Claude driver now stops and waits for the step’s process group before reporting, including helpers left running after an ordinary exit.
+- For host Claude, the driver ends programs a step leaves in its process group, even after ordinary exit. It reports `cleanup-incomplete` if reaping exceeds three seconds. Private entries have two seconds to forward termination. Helpers in the private client’s group can survive ordinary exit. Detached helpers and programs started in another container can survive.
 
-- Worker SSH connections now detect a silent server after about two minutes. Reconcile existing Codex and Claude homes to update their host entries.
+- Worker SSH connections now detect a silent server after about two minutes. Reconcile existing Codex and Claude homes to update their host entries. Run `prepare-signin-home --backend codex LOOP --reconcile --dry-run` and repeat with the reviewed digest for both SSH files. Confirm the effective interval and count with `ssh -G -F HOME/ssh_config NODE-worker` in each home. If reconciliation refuses a managed `Key=value` option, use `Key value`. An earlier `Host *` can override both values.
 
 - A door effect with output or input bytes, or with a child's exit status other than the door's refusal status 125, is no longer treated as an unperformed withdrawal when the lane imports it or publishes its effect.
 
@@ -145,7 +145,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Select `superloop-lint` v0.28.1 for tools builds and checks. Compatibility: operations installs that linter before building; Meson admits only a checker whose embedded commit matches the selected revision, supplied through `SUPERLOOP_LINTER_BINARY`.
 
-- Require a prepared Claude home for ordinary launch. Preparation creates the managed `CLAUDE.md` link to a nonempty, readable instance publication; launch refuses a missing, regular or foreign link with the remedy `prepare-signin-home --backend claude LOOP --dry-run`. Compatibility: retire every estate Claude `CLAUDE.md` copy map before preparing homes, including periodic and instance-install reapplication; then dry-run, review and apply preparation before launch. A map that writes through a managed link changes the publication. Preparation replaces an exact regular copy; remove a differing copy before retrying. `--charter` is refused for Claude. Claude launch now emits `refusal=claude-charter-source`, `refusal=claude-charter-link`, `refusal=claude-home-path`, `refusal=claude-home-owner-mode` and `refusal=claude-home-locked`. Derived read narrowing takes effect only when `sandbox.enabled` is true; preparation and drift output report a disabled sandbox but do not enable it. Absent `settings.json` is recreated with required read entries while preserving owner settings. Codex preparation refuses `AGENTS.override.md` as `codex-charter-override`; inspection errors use `codex-charter-override-inspection:<kind>`. Charter observation gains `override_path`, nullable `override_present` and `override_error_kind` in `backend-settings.json`.
+- Require a prepared Claude home for ordinary launch. Preparation creates the managed `CLAUDE.md` link to a nonempty, readable instance publication; launch refuses a missing, regular or foreign link with the remedy `prepare-signin-home --backend claude LOOP --reconcile --dry-run`. Compatibility: retire every estate Claude `CLAUDE.md` copy map before preparing homes, including periodic and instance-install reapplication; then dry-run, review and apply preparation before launch. A map that writes through a managed link changes the publication. Preparation replaces an exact regular copy; remove a differing copy before retrying. `--charter` is refused for Claude. Claude launch now emits `refusal=claude-charter-source`, `refusal=claude-charter-link`, `refusal=claude-home-path`, `refusal=claude-home-owner-mode` and `refusal=claude-home-locked`. Derived read narrowing takes effect only when `sandbox.enabled` is true; preparation and drift output report a disabled sandbox but do not enable it. Absent `settings.json` is recreated with required read entries while preserving owner settings. Codex preparation refuses `AGENTS.override.md` as `codex-charter-override`; inspection errors use `codex-charter-override-inspection:<kind>`. Charter observation gains `override_path`, nullable `override_present` and `override_error_kind` in `backend-settings.json`.
 
 - Require a paired install of the door service, boxed stub, box template and node runner for workspace protocol 2. A mixed pair refuses workspace requests; an older boxed stub can refuse a reply after output was delivered because it requires numeric final walls. Older record readers refuse the new optional `workspace_route`, `judgement_wall_seconds` and nullable completed-workspace walls. Retained runs receive the stub through the explicit repin step before their next round.
 
