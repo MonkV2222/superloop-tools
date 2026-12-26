@@ -5229,7 +5229,6 @@ impl ChildGroupGuard {
     fn finish(&mut self) -> Result<(), String> {
         use nix::errno::Errno;
         use nix::sys::signal::killpg;
-        use nix::sys::wait::waitpid;
         use nix::unistd::Pid;
 
         if !self.enabled {
@@ -5244,28 +5243,31 @@ impl ChildGroupGuard {
             }
             Err(error) => return Err(format!("stop step group: {error}")),
         }
-        // The leader may already have exited naturally. Its orphaned helpers
-        // now belong to this driver. A negative selector excludes other steps.
-        if self.reap {
-            self.enabled = false;
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-            loop {
-                use nix::sys::wait::{WaitPidFlag, WaitStatus};
-                match waitpid(Pid::from_raw(-group), Some(WaitPidFlag::WNOHANG)) {
-                    Ok(WaitStatus::StillAlive) => {
-                        std::thread::sleep(std::time::Duration::from_millis(10));
-                    }
-                    Ok(_) | Err(Errno::EINTR) => {}
-                    Err(Errno::ECHILD) => break,
-                    Err(error) => return Err(format!("wait for step group: {error}")),
-                }
-                if std::time::Instant::now() >= deadline {
-                    return Err(incomplete_group(group));
-                }
-            }
-        }
         self.enabled = false;
+        if self.reap {
+            reap_step_group(group, Instant::now() + Duration::from_secs(3))?;
+        }
         Ok(())
+    }
+}
+
+// The leader may already have exited naturally. Its orphaned helpers
+// now belong to this driver. A negative selector excludes other steps.
+fn reap_step_group(group: i32, deadline: Instant) -> Result<(), String> {
+    use nix::errno::Errno;
+    use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
+    use nix::unistd::Pid;
+
+    loop {
+        match waitpid(Pid::from_raw(-group), Some(WaitPidFlag::WNOHANG)) {
+            Ok(WaitStatus::StillAlive) => std::thread::sleep(Duration::from_millis(10)),
+            Ok(_) | Err(Errno::EINTR) => {}
+            Err(Errno::ECHILD) => return Ok(()),
+            Err(error) => return Err(format!("wait for step group: {error}")),
+        }
+        if Instant::now() >= deadline {
+            return Err(incomplete_group(group));
+        }
     }
 }
 
@@ -9225,7 +9227,8 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(fixture.0.join("child-group").exists());
-        let report = super::incomplete_group(child.id().cast_signed());
+        let report = super::reap_step_group(child.id().cast_signed(), std::time::Instant::now())
+            .expect_err("live helper at the cleanup deadline");
         assert!(report.contains("cleanup-incomplete"));
         assert!(report.contains(&child.id().to_string()));
         super::stop_child(&mut child, true).expect("stop group");
