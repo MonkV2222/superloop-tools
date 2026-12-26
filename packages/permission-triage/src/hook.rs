@@ -495,6 +495,17 @@ pub(crate) fn addressed_approval_verdict_fixture() -> EscalationRecord {
 }
 
 #[cfg(test)]
+pub(crate) fn addressed_escalation_fixture() -> EscalationRecord {
+    let mut record = addressed_approval_verdict_fixture();
+    record.event_id = "event-new".to_owned();
+    record.classification = Some("suspicious".to_owned());
+    record.would_be_decision = PermissionDecision::Deny;
+    record.emitted_decision = Some(PermissionDecision::Deny);
+    record.model_status = "success".to_owned();
+    record
+}
+
+#[cfg(test)]
 pub(crate) const fn addressed_approval_request_fixture<'a>(
     role: &'a CallerRole,
     verdict: &'a EscalationRecord,

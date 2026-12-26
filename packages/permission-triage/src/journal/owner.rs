@@ -1537,6 +1537,48 @@ fn stage_addressed_change(
 }
 
 impl super::ReviewJournal {
+    /// File one loop escalation produced by the hook through the addressed owner.
+    /// The hook's encoded record is the immutable permission source; the caller
+    /// does not supply a request row or a derived contribution.
+    ///
+    /// # Errors
+    /// Refuses a non-escalation, wrong scope, damaged record, missing authority,
+    /// failed admission or an uncommittable store mutation.
+    pub fn addressed_file_escalation(
+        &self,
+        caller: &CallerRole,
+        nested: &dyn NestedSchemas,
+        record: &super::EscalationRecord,
+        operation_id: &str,
+        due: Instant,
+        admit: impl FnOnce(&request_core::serial::PreparedTotals) -> Result<(), Error>,
+    ) -> Result<Value, Error> {
+        if record.scope() != "loop" || record.classification() != Some("suspicious") {
+            return Err(failure("loop escalation source required"));
+        }
+        let body = super::escalation_value(record).map_err(failure)?;
+        let event_id = record.event_id();
+        let filed_ns = request_core::parse_utc_time(record.recorded_at())
+            .ok_or_else(|| failure("escalation timestamp"))?;
+        let row = Request::filed(
+            request_core::request_id(event_id.as_bytes()),
+            "permission-case".to_owned(),
+            body,
+            record.role().to_owned(),
+            event_id.to_owned(),
+            filed_ns,
+        );
+        self.addressed_change(
+            caller,
+            nested,
+            AddressedChange::File(&row),
+            &BTreeMap::new(),
+            operation_id,
+            due,
+            admit,
+        )
+    }
+
     /// Find the first eligible approval in a read-only addressed snapshot.
     /// Audit does not consume the member or publish a verdict.
     ///
@@ -4043,6 +4085,46 @@ mod addressed_tests {
             ],
         )
         .expect("complete approval prefix")
+    }
+
+    /// ´test:unit:addressed-hook-escalation-files-once´
+    #[test]
+    fn addressed_hook_escalation_files_once() {
+        let (_directory, review, caller, _id) = approved_owner();
+        let record = crate::hook::addressed_escalation_fixture();
+        let due = || Instant::now() + Duration::from_secs(30);
+        let first = review
+            .addressed_file_escalation(
+                &caller,
+                &ChangeDomains,
+                &record,
+                &"9".repeat(32),
+                due(),
+                |_| Ok(()),
+            )
+            .expect("checked hook filing");
+        assert_eq!(first["filed"], 1);
+        let replay = review
+            .addressed_file_escalation(
+                &caller,
+                &ChangeDomains,
+                &record,
+                &"9".repeat(32),
+                due(),
+                |_| Ok(()),
+            )
+            .expect("same operation replays");
+        assert_eq!(replay, first);
+        assert!(review
+            .addressed_file_escalation(
+                &caller,
+                &ChangeDomains,
+                &record,
+                &"a".repeat(32),
+                due(),
+                |_| Ok(()),
+            )
+            .is_err());
     }
 
     /// ´test:unit:addressed-audit-selects-without-consuming´
