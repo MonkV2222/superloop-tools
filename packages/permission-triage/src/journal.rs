@@ -37,6 +37,8 @@ pub const MAX_JOURNAL_RECORD_BYTES: usize = 8 * 1024;
 const STATE_ROOT_VARIABLE: &str = "PERMISSION_TRIAGE_STATE_ROOT";
 const JOURNAL_NAME: &str = "escalations.jsonl";
 const LOCK_NAME: &str = "escalations.lock";
+const VERDICTS_NAME: &str = "verdicts.jsonl";
+const VERDICTS_LOCK_NAME: &str = "verdicts.lock";
 const LOOP_ERROR: i32 = 40;
 const ROOT_MODE: u32 = 0o700;
 const FILE_MODE: u32 = 0o600;
@@ -134,6 +136,14 @@ pub struct ReviewJournal {
     journal: Journal,
 }
 
+/// One validated ordinary verdict with its retained audit source.
+pub struct AuditVerdict {
+    /// The scoped file that retained this verdict.
+    pub source: &'static str,
+    /// The complete validated verdict object.
+    pub record: Value,
+}
+
 impl ReviewJournal {
     /// Read the selected stream without creating a file or taking its write lock.
     ///
@@ -142,6 +152,42 @@ impl ReviewJournal {
     /// Returns the same private-file and read errors as the journal reader.
     pub fn read(&self) -> Result<Vec<u8>, JournalError> {
         self.journal.read()
+    }
+
+    /// Inspect legacy and addressed ordinary verdicts in UTC order.
+    /// Equal instants retain each stream's order, with legacy evidence first.
+    ///
+    /// # Errors
+    /// Refuses unsafe custody or a damaged complete record in either stream.
+    pub fn read_audit_verdicts(&self) -> Result<Vec<AuditVerdict>, JournalError> {
+        let old = self.read()?;
+        let new = read_scoped_named_bytes(
+            self.journal.state_root()?,
+            self.journal.shape,
+            verdict_filename(self.journal.scope),
+        )?;
+        let mut verdicts = Vec::new();
+        for (source, bytes) in [
+            (journal_filename(self.journal.scope), old.as_slice()),
+            (verdict_filename(self.journal.scope), new.as_slice()),
+        ] {
+            for line in complete_lines(bytes) {
+                let record = complete_record(line)?;
+                if record.get("event").and_then(Value::as_str) == Some("verdict") {
+                    verdicts.push(AuditVerdict {
+                        source,
+                        record: Value::Object(record),
+                    });
+                }
+            }
+        }
+        verdicts.sort_by(|left, right| {
+            left.record
+                .get("recorded_at")
+                .and_then(Value::as_str)
+                .cmp(&right.record.get("recorded_at").and_then(Value::as_str))
+        });
+        Ok(verdicts)
     }
 }
 
@@ -396,6 +442,27 @@ impl Journal {
         append_value(&mut journal, escalation_value(record)?)
     }
 
+    /// Append one ordinary verdict to the future addressed route's private audit stream.
+    /// Installed hook dispatch continues to call `append_escalation` until selection changes.
+    ///
+    /// # Errors
+    /// Refuses an escalation, unsafe custody, a held lock or failed publication.
+    pub fn append_addressed_verdict(&self, record: &EscalationRecord) -> Result<(), JournalError> {
+        if record.classification() == Some("suspicious") {
+            return Err(JournalError::RecordShape("escalation is request authority"));
+        }
+        if record.scope() != self.scope.as_str() {
+            return Err(JournalError::RecordShape(
+                "verdict scope differs from journal",
+            ));
+        }
+        let root = self.state_root()?;
+        establish_journal_root(root, self)?;
+        let _lock = acquire_lock_at(root, self, verdict_lock_filename(self.scope))?;
+        let mut journal = open_journal_file(&root.join(verdict_filename(self.scope)), self)?;
+        append_value(&mut journal, escalation_value(record)?)
+    }
+
     fn consume_matching_approval(
         &self,
         request: &ApprovalRequest<'_>,
@@ -593,6 +660,20 @@ const fn lock_filename(scope: Scope) -> &'static str {
     match scope {
         Scope::Loop => LOCK_NAME,
         Scope::Estate => "estate-escalations.lock",
+    }
+}
+
+const fn verdict_filename(scope: Scope) -> &'static str {
+    match scope {
+        Scope::Loop => VERDICTS_NAME,
+        Scope::Estate => "estate-verdicts.jsonl",
+    }
+}
+
+const fn verdict_lock_filename(scope: Scope) -> &'static str {
+    match scope {
+        Scope::Loop => VERDICTS_LOCK_NAME,
+        Scope::Estate => "estate-verdicts.lock",
     }
 }
 
@@ -1208,11 +1289,19 @@ fn read_scoped_journal_bytes(
     scope: Scope,
     shape: RootShape,
 ) -> Result<Vec<u8>, JournalError> {
+    read_scoped_named_bytes(state_root, shape, journal_filename(scope))
+}
+
+fn read_scoped_named_bytes(
+    state_root: &Path,
+    shape: RootShape,
+    filename: &str,
+) -> Result<Vec<u8>, JournalError> {
     match shape {
         RootShape::Private => verify_existing_root_for_review(state_root)?,
         RootShape::Public => verify_existing_public_root(state_root)?,
     }
-    let path = state_root.join(journal_filename(scope));
+    let path = state_root.join(filename);
     match open_existing_journal_read_only(&path, shape) {
         Ok(mut file) => {
             let mut bytes = Vec::new();
@@ -1575,7 +1664,15 @@ pub(crate) fn test_lock_guard_restored_after(root: &Path) -> Result<bool, Journa
 }
 
 fn acquire_lock(root: &Path, journal: &Journal) -> Result<LockGuard, JournalError> {
-    let path = root.join(lock_filename(journal.scope));
+    acquire_lock_at(root, journal, lock_filename(journal.scope))
+}
+
+fn acquire_lock_at(
+    root: &Path,
+    journal: &Journal,
+    filename: &str,
+) -> Result<LockGuard, JournalError> {
+    let path = root.join(filename);
     reap_orphaned_claims(root, journal);
     let started = Instant::now();
     #[cfg(test)]
