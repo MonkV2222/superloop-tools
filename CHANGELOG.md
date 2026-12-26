@@ -10,6 +10,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Retirement measures worker sign-in entries by metadata through the container namespace when the owner cannot see them. Preview and application identify any retained projection.
+
 - A watcher whose run directory has vanished now reports `run_missing` with exit 1. Invalid arguments and ordinary files still give usage errors.
 
 - Driver status and follow now check recorded process start ticks to distinguish a reused PID from a running step. Older locks retain PID-only evidence.

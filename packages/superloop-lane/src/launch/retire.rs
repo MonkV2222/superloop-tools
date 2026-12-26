@@ -1194,21 +1194,12 @@ fn retire_record_confirmed_with(
             "reservation identity or phase changed before retirement",
         ));
     }
+    let projection_custody = if record["current_retirement"]["worker_projection"].is_object() {
+        record["current_retirement"]["worker_projection"].clone()
+    } else {
+        worker_projection(owner_home, worker_home, saved)?
+    };
     if dry_run {
-        let backend = crate::settings::BoxBackend::from_saved_plan(&saved["plan"])?;
-        let projection = worker_home
-            .join(backend.state_leaf())
-            .join(backend.worker_projection_name());
-        let projection_custody = match fs::symlink_metadata(&projection) {
-            Ok(metadata) => {
-                json!({"present":true,"regular":metadata.file_type().is_file(),"uid":metadata.uid(),"mode":metadata.mode() & 0o7777})
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => json!({"present":false}),
-            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-                json!({"present":null,"visibility":"not-visible-to-caller"})
-            }
-            Err(error) => return Err(LaneError::input("retire-projection", error.to_string())),
-        };
         return Ok(
             json!({"state":"would-retire","journal":record["current_retirement"],"identities":identities,"container_presence":"absent-by-label","worker_uid":saved["worker_uid"],"node_retirement":record["node_retirement"],"preview_sha256":digest,"worker_projection":projection_custody}),
         );
@@ -1240,6 +1231,7 @@ fn retire_record_confirmed_with(
         record["current_retirement"]["observer_socket_disposition"] = socket;
         publish_reservation(&reservation, &record)?;
     }
+    record["current_retirement"]["worker_projection"] = projection_custody.clone();
     let moved = apply_retirement_paths(&record)?;
     record["current_retirement"]["retired_paths"] = json!(moved);
     record["current_retirement"]["state"] = json!("retired-run");
@@ -1270,7 +1262,109 @@ fn retire_record_confirmed_with(
         .and_then(|directory| directory.sync_all())
         .map_err(|error| LaneError::operation("retire-record", error.to_string()))?;
     Ok(
-        json!({"state":"retired","journal":record["current_retirement"],"record":target,"worker_uid":record["worker_uid"],"preview_sha256":digest}),
+        json!({"state":"retired","worker_projection":projection_custody,"journal":record["current_retirement"],"record":target,"worker_uid":record["worker_uid"],"preview_sha256":digest}),
+    )
+}
+
+/// Inspect directory entries only. Never open a projected credential or follow a state link.
+fn worker_projection(owner_home: &Path, home: &Path, saved: &Value) -> Result<Value, LaneError> {
+    if let Ok(metadata) = fs::symlink_metadata(home)
+        && !metadata.is_dir()
+    {
+        return Err(LaneError::input("retire-projection", "invalid worker home"));
+    }
+    let backend = crate::settings::BoxBackend::from_saved_plan(&saved["plan"])?;
+    let state = backend.state_leaf();
+    let name = backend.worker_projection_name();
+    let projection = home.join(state).join(name);
+    let refuse = || LaneError::input("retire-projection", "worker projection cannot be measured");
+    match fs::symlink_metadata(home.join(state)) {
+        Ok(meta) if !meta.is_dir() => return Err(refuse()),
+        Ok(_) => match fs::symlink_metadata(&projection) {
+            Ok(meta) => {
+                return Ok(
+                    json!({"present":true,"regular":meta.is_file(),"uid":meta.uid(),"mode":meta.mode() & 0o7777,"name":name}),
+                );
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(json!({"present":false}));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {}
+            Err(_) => return Err(refuse()),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(json!({"present":false}));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {}
+        Err(_) => return Err(refuse()),
+    }
+    let runtime = Path::new(
+        saved["plan"]["runtime_argv"][0]
+            .as_str()
+            .ok_or_else(refuse)?,
+    );
+    crate::pinned::owner_executable(runtime, Uid::effective().as_raw())?;
+    // The marker distinguishes a successful empty search from a helper that
+    // never ran. Neither user-supplied names nor credential bytes enter stdout.
+    let marker = format!("*/{state}/{name}");
+    let argv = [
+        "unshare",
+        "/usr/bin/find",
+        "-P",
+        home.to_str().ok_or_else(refuse)?,
+        "-maxdepth",
+        "2",
+        "(",
+        "-type",
+        "d",
+        "-path",
+        home.to_str().ok_or_else(refuse)?,
+        "-printf",
+        "home\\n",
+        ")",
+        "-o",
+        "(",
+        "-path",
+        &marker,
+        "-printf",
+        "%y:%U:%m\\n",
+        ")",
+    ];
+    let output = build::run_checked(
+        runtime,
+        argv.map(str::to_owned).to_vec(),
+        &build::podman_environment(owner_home)?,
+        owner_home,
+        30,
+        "retire-projection",
+    )?;
+    projection_metadata(&output, name)
+}
+
+fn projection_metadata(output: &str, name: &str) -> Result<Value, LaneError> {
+    let refuse = || LaneError::input("retire-projection", "invalid worker metadata");
+    let mut lines = output.lines();
+    if lines.next() != Some("home") {
+        return Err(refuse());
+    }
+    let Some(entry) = lines.next() else {
+        return Ok(json!({"present":false}));
+    };
+    let mut fields = entry.split(':');
+    let kind = fields.next().ok_or_else(refuse)?;
+    let uid = fields
+        .next()
+        .and_then(|word| word.parse::<u32>().ok())
+        .ok_or_else(refuse)?;
+    let mode = fields
+        .next()
+        .and_then(|word| u32::from_str_radix(word, 8).ok())
+        .ok_or_else(refuse)?;
+    if fields.next().is_some() || lines.next().is_some() {
+        return Err(refuse());
+    }
+    Ok(
+        json!({"present":true,"name":name,"regular":kind=="f","uid":uid,"mode":mode,"visibility":"namespace-root"}),
     )
 }
 
@@ -2215,7 +2309,19 @@ mod tests {
         drop(lock_run_preparation(&root, "R", owner).expect("existing preparation lease"));
         let home = fixture.path().join(".cache/tmp/lane-alpha-R");
         fs::create_dir_all(&home).expect("worker home");
-        let record = json!({"schema":1,"phase":"settled","loop":"alpha","run":"R","worker_uid":3000,"imports":[],"harvest_agreement":null,"collection":null,"plan":{"home":home,"driver_dir":root.join("R"),"runtime_argv":["/usr/bin/true"]},"launcher_pid":u32::MAX,"launcher_start":1,"driver_entry_pid":u32::MAX,"driver_entry_start":1,"helper_pid":u32::MAX,"helper_start":1,"observer_pid":u32::MAX,"observer_start":1,"observer_state":"ended","probe_starts":[]});
+        assert!(super::projection_metadata("", "auth.json").is_err());
+        assert_eq!(
+            super::projection_metadata("home\nl:1:777\n", "auth.json").expect("link")["regular"],
+            false
+        );
+        let runtime = fixture.path().join("container-runtime");
+        fs::write(
+            &runtime,
+            b"#!/bin/sh\ncase $1 in unshare) printf 'home\\nf:3000:600\\n';; esac\n",
+        )
+        .expect("namespace root stat fixture");
+        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).expect("mode");
+        let record = json!({"schema":1,"phase":"settled","loop":"alpha","run":"R","worker_uid":3000,"imports":[],"harvest_agreement":null,"collection":null,"plan":{"home":home,"driver_dir":root.join("R"),"runtime_argv":[runtime]},"launcher_pid":u32::MAX,"launcher_start":1,"driver_entry_pid":u32::MAX,"driver_entry_start":1,"helper_pid":u32::MAX,"helper_start":1,"observer_pid":u32::MAX,"observer_start":1,"observer_state":"ended","probe_starts":[]});
         publish_reservation(&reservation_path(&root, "R"), &record).expect("settled run");
         fs::set_permissions(&home, fs::Permissions::from_mode(0o000))
             .expect("hide worker home from caller");
@@ -2225,7 +2331,7 @@ mod tests {
         assert_eq!(hidden["retirement"]["state"], "would-retire");
         assert_eq!(
             hidden["retirement"]["worker_projection"],
-            json!({"present":null,"visibility":"not-visible-to-caller"})
+            json!({"present":true,"regular":true,"uid":3000,"mode":0o600,"name":"auth.json","visibility":"namespace-root"})
         );
         drop(restore);
         let readable = run(fixture.path(), &request).expect("readable worker home");
@@ -2268,6 +2374,7 @@ mod tests {
         .expect("metadata-only retirement preview");
         assert_eq!(present["worker_projection"]["present"], true);
         assert_eq!(present["worker_projection"]["regular"], true);
+        assert!(present["worker_projection"].get("contents").is_none());
         assert!(reservation_path(&root, "R").exists());
         assert!(root.join("R").exists());
         let changed = retire_record_with(
