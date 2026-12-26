@@ -6,7 +6,7 @@ Start with the plan in ``docs/plan.md`` (`reg:toolsbacklog:priorities`) for prio
 
 **Convention (Status grammar)** · `conv:toolsbacklog:status-grammar`
 
-Write the heading, stable label, status and whole item on one physical line of at most 150 words. OPEN is available, ACTIVE is allocated and PARKED gives the event that brings it back. Add “Planned for” and the release number only when chosen. Remove that promise when the choice changes. Use the caller’s words, include the safe literal part of any diagnostic and give the clearest observation and a checkable end beginning “Done when”. Replace earlier evidence. For repeats keep the count and last date. A declined line under Declined gives the reason and begins its reconsideration condition with “Reopen when”.
+Write the heading, stable label, status and whole item on one physical line of at most 150 words. OPEN is available, ACTIVE is allocated and PARKED gives the event that brings it back. Add “Planned for” and the release number only when chosen. Remove that promise when the choice changes. Use the caller’s words, include the safe literal part of any diagnostic and give the clearest observation with its date and the release observed (identify a source revision for an unreleased reading, or say when the version is unknown) and a checkable end beginning “Done when”. Replace earlier evidence. For repeats keep the count and last date. A declined line under Declined gives the reason and begins its reconsideration condition with “Reopen when”.
 
 **Convention (Item kinds)** · `conv:toolsbacklog:item-kinds`
 
@@ -16,7 +16,7 @@ Keep each label’s original kind, area and slug. A Problem names a change, a Cl
 
 The loop searches all areas and release history for the symptom and completion condition. An answer to a finding carries its label. Give the work to the repository or operations owner whose change will settle it. Keep private evidence with its owner. Confirm the receiving place before transferring work. Preserve a reason found nowhere else in the guide, design or code that needs it.
 
-A landing closes the item it names for completion. Remove that line and repeat its label and the user’s words, including the diagnostic, in the Unreleased entry. Give any remaining work a fresh label or merge it into an existing live item before closing. Redirect every reference that sends work to the old label. A declined request has one line under Declined. At release report how many work labels came in and how many went out since the previous release. Count entries into and exits from open work across the intervening landings, including items opened and closed between releases. Moves and status changes within open work count neither way.
+A landing closes the item it names for completion. Remove that line and repeat its label and the user’s words, including the diagnostic, in the Unreleased entry. Give any remaining work a fresh label or merge it into an existing live item before closing. Redirect every reference that sends work to the old label. For a merge, transfer or overtaken item, the receiving line or document names the old label. A declined request has one line under Declined. At release report how many work labels came in and how many went out since the previous release. Count entries into and exits from open work across the intervening landings, including items opened and closed between releases. Moves and status changes within open work count neither way.
 
 **Convention (Working the backlog)** · `conv:toolsbacklog:working-the-backlog`
 
@@ -52,15 +52,29 @@ Record each declined request here with its reason and reopening condition.
 
 ## Open work · `sec:toolsbacklog:open-work`
 
-Older items below still carry their earlier status paragraphs pending review.
+Until the second landing, check the plan’s held column and its assignments in progress before taking older work, even where it reads OPEN. Leave the older paragraphs intact until then unless a landing closes the item. Record new evidence about an older item on a separate line naming its label.
 
-**Problem (I retype the thread and model to start the next step)** · `prob:lanes:step-by-worker-name` **OPEN.** After a session restart, waits and briefing details had to be reconstructed by hand. Done when naming the lane and worker restores waits with deadlines derived from launch and budget, shows the worker when the step was cut and the last event observed, and previews the run, thread, model, effort from the single estate roster and required declarations before dispatch.
+### Watchers · `sec:toolsbacklog:watchers`
 
-**Problem (Moving a closing message overwrote a report)** · `prob:lanes:review-papers-by-revision` **OPEN.** The loop copies reports, diffs and branches by hand. Done when the closing message arrives beside the earlier report and both checkouts find the same reviewed papers and revision after another push.
+**Problem (My waits disappear when the session shortens its history or the host restarts)** · `prob:watchers:a-wait-outlives-its-session` **OPEN.** On 2026-12-26 operations restarted nine waits and calculated deadlines by hand (version unknown). Done when a wait by lane and worker survives both interruptions, derives its deadline from the recorded launch and budget and reports completion once.
 
-**Problem (I mistyped a commit while preparing publication)** · `prob:pack:publish-reviewed-revision` **OPEN.** Operations counted at least five caught copying errors. Done when one approved operation checks the reviewed commit, tree and patch, publishes to the required destinations and shows where to continue after an interruption.
+### Lanes · `sec:toolsbacklog:lanes`
 
-**Problem (I have to hand back work when an account reaches its limit)** · `prob:homes:codex-shared-source-pilot` **ACTIVE.** Operations recorded seven hand-backs. A short host trial worked with expiring access. Done when the pilot demonstrates renewal, delivery, start, resume, one supervised boxed round, a door call and a rehearsed return, and checks session continuity after a missed delivery before wider enrolment.
+**Problem (I retype the thread and model to start the next step)** · `prob:lanes:step-by-worker-name` **OPEN.** Operations reported about five stops at read-back by 2026-12-26 (versions unknown). Done when naming the lane and worker previews the recorded run, thread and model, effort from the single estate roster and required declarations including signed-letter status and read-back instructions before dispatch.
+
+**Problem (I copy reports, diffs and branches between checkouts by hand)** · `prob:lanes:review-papers-by-revision` **OPEN.** Operations counted about 25 manual moves by 2026-12-26 (versions unknown). Done when worker and reviewer can find the same papers and pinned revision in separate checkouts even after another push.
+
+### Publication · `sec:toolsbacklog:pack`
+
+**Problem (I mistyped a commit while preparing publication)** · `prob:pack:publish-reviewed-revision` **OPEN.** Operations counted at least five caught copying errors by 2026-12-26 (versions unknown). Done when one approved operation checks the reviewed commit, tree and patch, publishes to the required destinations and shows where to continue after an interruption.
+
+### Account homes · `sec:toolsbacklog:homes`
+
+**Problem (I have to hand back work when an account reaches its limit)** · `prob:homes:codex-shared-source-pilot` **ACTIVE.** Operations recorded seven hand-backs by 2026-12-26 (versions unknown). Done when the host pilot proves enrolment, renewal, delivery, start, resume and return, and unchanged earlier access still works without fallback after missed delivery both immediately and about five days later.
+
+**Problem (Is my private Claude source empty before I upgrade?)** · `prob:superlooplane:preview-private-claude-source` **OPEN.** The upgrade instructions reviewed on 2026-12-26 for the prepared 0.33.0 require an empty private source. A missed migration can leave dispatch refusing `claude-pool-member-absent`. Done when a read-only preview distinguishes empty, populated and unverifiable sources for each loop without revealing credentials and tells the installer when to stop.
+
+### Earlier entries · `sec:toolsbacklog:earlier-entries`
 
 **Problem (Child results carry typed driver error kinds)** · `prob:driver:child-errors-have-typed-kinds`
 
