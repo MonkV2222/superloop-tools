@@ -227,6 +227,8 @@ Host node-a-worker
   GlobalKnownHostsFile /dev/null
   StrictHostKeyChecking yes
   UpdateHostKeys no
+  ServerAliveInterval 30
+  ServerAliveCountMax 4
 
 Host node-b-worker
   HostName 192.0.2.20
@@ -238,6 +240,8 @@ Host node-b-worker
   GlobalKnownHostsFile /dev/null
   StrictHostKeyChecking yes
   UpdateHostKeys no
+  ServerAliveInterval 30
+  ServerAliveCountMax 4
 
 EOF
 cmp -s "$HOME_DIR/ssh_config" "$TEST_ROOT/expected-ssh-config" || fail "ssh config differs from template of record"
@@ -793,6 +797,8 @@ for ssh_file in "$RECONCILE_HOME/ssh_config" "$RECONCILE_CLAUDE/ssh_config"; do
   expect_line "$ssh_file" '  HostName 198.51.100.90' "updated endpoint"
   expect_line "$ssh_file" 'Host node-b-worker' "new node alias"
   expect_line "$ssh_file" '  Port 2291' "new node port"
+  expect_line "$ssh_file" '  ServerAliveInterval 30' "worker keepalive interval"
+  expect_line "$ssh_file" '  ServerAliveCountMax 4' "worker keepalive limit"
 done
 [[ $(stat -c '%a' "$RECONCILE_HOME/ssh_config" "$RECONCILE_CLAUDE/ssh_config") == "$modes_before" ]] || fail "reconcile changed SSH modes"
 [[ $(cksum "$RECONCILE_HOME/config.toml" "$RECONCILE_HOME/auth.json" "$RECONCILE_CLAUDE/.credentials.json" "$RECONCILE_CLAUDE/projects/transcript") == "$protected_before" ]] || fail "adding nodes changed protected files"
