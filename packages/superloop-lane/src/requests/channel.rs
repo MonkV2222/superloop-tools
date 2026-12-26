@@ -1483,6 +1483,19 @@ impl Store {
 mod tests {
     use super::*;
 
+    /// ´test:unit:imported-real-waiter-refusal-marks-unperformed-departure´
+    #[test]
+    fn imported_real_waiter_refusal_marks_unperformed_departure() {
+        let mut record =
+            crate::requests::tests::waiting("R", "aa", 3000, crate::requests::Mode::Audit);
+        let effect = crate::door::waiter_refusal_fixture();
+        assert_eq!(effect["exit_status"], 125);
+        record.record_effect(effect).expect("real refusal effect");
+        let row = imported(&record, "alpha").expect("import real refusal");
+        assert!(row.waiter_gone);
+        assert_eq!(row.kind, "door-before-effect");
+    }
+
     /// ´test:unit:uncertain-commit-reread-distinguishes-preimage-preview-and-submission´
     #[test]
     fn uncertain_commit_reread_distinguishes_preimage_preview_and_submission() {
