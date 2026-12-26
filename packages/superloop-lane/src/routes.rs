@@ -300,8 +300,13 @@ pub(super) fn stanza(
     known: &Path,
     policy: &str,
 ) -> String {
+    let keepalive = if alias == "worker_alias" {
+        "  ServerAliveInterval 30\n  ServerAliveCountMax 4\n"
+    } else {
+        ""
+    };
     format!(
-        "Host {}\n  HostName {}\n  Port {}\n  User {}\n  IdentityFile {}\n  IdentitiesOnly yes\n  UserKnownHostsFile {}\n  GlobalKnownHostsFile /dev/null\n  StrictHostKeyChecking {policy}\n  UpdateHostKeys no\n\n",
+        "Host {}\n  HostName {}\n  Port {}\n  User {}\n  IdentityFile {}\n  IdentitiesOnly yes\n  UserKnownHostsFile {}\n  GlobalKnownHostsFile /dev/null\n  StrictHostKeyChecking {policy}\n  UpdateHostKeys no\n{keepalive}\n",
         row[alias],
         row["hostname"],
         row["port"],
@@ -573,6 +578,10 @@ mod render_tests {
         .map(|(key, value)| (key.to_owned(), value.to_owned()))
         .collect();
         let files = render(&[row], Path::new("/owner"), "alpha");
+        for name in ["codex.ssh_config", "claude.ssh_config"] {
+            assert!(files[name].contains("ServerAliveInterval 30\n  ServerAliveCountMax 4\n"));
+        }
+        assert!(files["claude.node-ssh"].contains("ssh -F "));
         assert!(files["codex.ssh_config"].contains("/keys/worker"));
         assert!(!files["codex.ssh_config"].contains("/identity/worker"));
         assert!(files["claude.ssh_config"].contains("/identity/worker"));

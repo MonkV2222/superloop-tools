@@ -1795,10 +1795,15 @@ fn assert_rendered_files(root: &std::path::Path) {
         } else {
             format!("/fixture/{home}/known_hosts.routes")
         };
+        let keepalive = if kind == "session" {
+            ""
+        } else {
+            "  ServerAliveInterval 30\n  ServerAliveCountMax 4\n"
+        };
         let policy = "yes";
         for (node, host, port) in [("jay", "192.0.2.1", "2222"), ("owl", "192.0.2.2", "22")] {
             use std::fmt::Write as _;
-            write!(expected, "Host {node}-{alias}\n  HostName {host}\n  Port {port}\n  User staff\n  IdentityFile {identity}\n  IdentitiesOnly yes\n  UserKnownHostsFile {known}\n  GlobalKnownHostsFile /dev/null\n  StrictHostKeyChecking {policy}\n  UpdateHostKeys no\n\n").expect("string");
+            write!(expected, "Host {node}-{alias}\n  HostName {host}\n  Port {port}\n  User staff\n  IdentityFile {identity}\n  IdentitiesOnly yes\n  UserKnownHostsFile {known}\n  GlobalKnownHostsFile /dev/null\n  StrictHostKeyChecking {policy}\n  UpdateHostKeys no\n{keepalive}\n").expect("string");
         }
         assert_eq!(config, expected);
         assert_eq!(

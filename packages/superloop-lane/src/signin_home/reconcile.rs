@@ -859,6 +859,8 @@ pub(super) mod tests {
         );
         let after = fs::read_to_string(settings.home.join("ssh_config")).expect("SSH");
         assert!(!after.contains("gone-"));
+        assert_eq!(after.matches("  ServerAliveInterval 30\n").count(), 1);
+        assert_eq!(after.matches("  ServerAliveCountMax 4\n").count(), 1);
         assert!(
             after.ends_with("Host personal\n\tHostName personal.invalid\n# personal trailing\n")
         );
@@ -895,7 +897,7 @@ pub(super) mod tests {
         assert_eq!(
             appended,
             format!(
-                "{owner}Host node-worker\n  HostName 192.0.2.1\n  Port 22\n  User worker\n  IdentityFile /owner/worker-key\n  IdentitiesOnly yes\n  UserKnownHostsFile /owner/claude/known_hosts.routes\n  GlobalKnownHostsFile /dev/null\n  StrictHostKeyChecking yes\n  UpdateHostKeys no\n\n"
+                "{owner}Host node-worker\n  HostName 192.0.2.1\n  Port 22\n  User worker\n  IdentityFile /owner/worker-key\n  IdentitiesOnly yes\n  UserKnownHostsFile /owner/claude/known_hosts.routes\n  GlobalKnownHostsFile /dev/null\n  StrictHostKeyChecking yes\n  UpdateHostKeys no\n  ServerAliveInterval 30\n  ServerAliveCountMax 4\n\n"
             )
         );
         assert_eq!(
