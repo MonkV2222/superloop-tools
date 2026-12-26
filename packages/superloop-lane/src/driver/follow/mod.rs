@@ -16,7 +16,7 @@ use super::monitor_lock;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-use monitor_lock::parse_lock;
+use superloop_cli_common::bound_roots::parse_lock;
 
 // Retain the capture's cost shape without scanning correspondence.
 #[derive(Default)]
@@ -841,9 +841,8 @@ fn sample_state_cost(run_dir: &Path, offset: u64, cost: &Cost) -> String {
         monitor,
         finished,
     } = driver_observation(run_dir);
-    if let Some((name, pid, child, driver_alive)) = driver {
-        let alive =
-            !finished && (driver_alive || child.is_some_and(monitor_lock::pid_live_from_proc));
+    if let Some((name, pid, child, driver_alive, child_alive)) = driver {
+        let alive = !finished && (driver_alive || child_alive);
         write!(
             &mut state,
             "{{\"lock\":{},\"pid\":{pid},\"child\":{},\"alive\":{alive}}}",
@@ -860,7 +859,7 @@ fn sample_state_cost(run_dir: &Path, offset: u64, cost: &Cost) -> String {
         let age = event_age(
             run_dir,
             now,
-            driver.is_some_and(|(_, _, _, alive)| alive),
+            driver.is_some_and(|(_, _, _, alive, _)| alive),
             monitor.as_ref(),
             &metadata,
         );
@@ -991,7 +990,7 @@ fn driver_observation(run_dir: &Path) -> DriverObservation {
             .as_deref()
             .and_then(|bytes| parse_monitor(bytes).ok())
     } else {
-        driver.and_then(|(_, pid, _, _)| read_monitor(run_dir, pid))
+        driver.and_then(|(_, pid, _, _, _)| read_monitor(run_dir, pid))
     };
     DriverObservation {
         driver,
@@ -1062,7 +1061,7 @@ fn read_finished_state(run_dir: &Path) -> Option<(monitor_lock::DriverLock, Opti
     } else {
         Some(record["monitor"].as_str()?.as_bytes().to_vec())
     };
-    Some(((name, pid, child, false), monitor))
+    Some(((name, pid, child, false, false), monitor))
 }
 
 fn read_driver(run_dir: &Path) -> Option<monitor_lock::DriverLock> {
@@ -1125,7 +1124,7 @@ fn budget_records(
     run_dir: &Path,
     delivered: Option<&BudgetCursor>,
 ) -> (Vec<Value>, Option<BudgetCursor>) {
-    let Some((_, pid, _, _)) = read_driver(run_dir) else {
+    let Some((_, pid, _, _, _)) = read_driver(run_dir) else {
         return (Vec::new(), None);
     };
     let Some(monitor) = read_monitor(run_dir, pid) else {

@@ -3,13 +3,11 @@
 use std::fs;
 use std::path::Path;
 
-pub type DriverLock = (&'static str, u32, Option<u32>, bool);
+pub type DriverLock = (&'static str, u32, Option<u32>, bool, bool);
 
 pub use superloop_cli_common::bound_roots::AGY_LOCK_FILE;
 use superloop_cli_common::bound_roots::ProcessObservation;
-pub use superloop_cli_common::bound_roots::{
-    CLAUDE_LOCK_FILE, CODEX_LOCK_FILE, DRIVER_LOCK_FILES, parse_lock,
-};
+pub use superloop_cli_common::bound_roots::{CLAUDE_LOCK_FILE, CODEX_LOCK_FILE, DRIVER_LOCK_FILES};
 
 /// A read-only monitor treats uncertain process evidence as present.
 #[must_use]
@@ -31,9 +29,14 @@ pub fn select_driver_lock(run_dir: &Path, is_live: impl Fn(u32) -> bool) -> Opti
                 return None;
             }
             let modified = metadata.modified().ok()?;
-            let (pid, child) = parse_lock(&fs::read(path).ok()?)?;
-            let live = is_live(pid);
-            Some(((live, modified, name), (name, pid, child, live)))
+            let bytes = fs::read(path).ok()?;
+            let (driver, helper) = superloop_cli_common::bound_roots::lock_holders(&bytes)?;
+            let pid = driver.pid;
+            let child = helper.map(|entry| entry.pid);
+            let live = is_live(pid) && driver.matches_current();
+            let child_live =
+                helper.is_some_and(|entry| is_live(entry.pid) && entry.matches_current());
+            Some(((live, modified, name), (name, pid, child, live, child_live)))
         })
         .max_by_key(|(key, _)| *key)
         .map(|(_, selected)| selected)

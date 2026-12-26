@@ -504,10 +504,18 @@ impl ProcReader for LinuxProc {
 }
 
 fn producer_liveness(run_dir: &std::path::Path) -> LivenessEvidence {
-    let Some(driver_pid) = read_driver_pid(run_dir) else {
+    let Some((_, pid, _, live, _)) =
+        monitor_lock::select_driver_lock(run_dir, monitor_lock::pid_live_from_proc)
+    else {
         return LivenessEvidence::default();
     };
-    producer_liveness_with(driver_pid, &LinuxProc)
+    if !live {
+        return LivenessEvidence {
+            driver_pid: Some(pid),
+            ..LivenessEvidence::default()
+        };
+    }
+    producer_liveness_with(pid, &LinuxProc)
 }
 
 fn producer_liveness_with(reader_driver_pid: u32, reader: &impl ProcReader) -> LivenessEvidence {
@@ -583,9 +591,10 @@ fn producer_liveness_with(reader_driver_pid: u32, reader: &impl ProcReader) -> L
 /// back to the modification-time age and to no liveness evidence — the
 /// suspend-blind reading of a monitor capture exists to avoid. The first line
 /// is the driver in every lock shape a driver has ever written.
+#[cfg(test)]
 fn read_driver_pid(run_dir: &std::path::Path) -> Option<u32> {
     monitor_lock::select_driver_lock(run_dir, monitor_lock::pid_live_from_proc)
-        .map(|(_, pid, _, _)| pid)
+        .map(|(_, pid, _, _, _)| pid)
 }
 
 /// The monitor's published quiet interval and the boot reading it holds for.
@@ -602,7 +611,7 @@ struct MonitorSample {
 /// to real elapsed time and the watcher observes exactly as it did without any
 /// record at all.
 fn monitor_age(run_dir: &std::path::Path, reader: &impl ProcReader) -> Option<i128> {
-    let (_, driver_pid, _, live) =
+    let (_, driver_pid, _, live, _) =
         monitor_lock::select_driver_lock(run_dir, |pid| driver_is_live(pid, reader))?;
     if !live {
         return None;

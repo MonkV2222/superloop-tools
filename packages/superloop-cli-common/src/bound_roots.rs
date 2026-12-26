@@ -41,12 +41,66 @@ pub struct Scan {
     pub counts: Counts,
 }
 
-/// Parse the two-PID driver lock format used by lifecycle and clearance readers.
-pub fn parse_lock(bytes: &[u8]) -> Option<(u32, Option<u32>)> {
+/// A PID and its procfs start time in clock ticks since boot, when recorded.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LockPid {
+    pub pid: u32,
+    start: Option<u64>,
+}
+
+impl LockPid {
+    fn parse(line: &str) -> Option<Self> {
+        let (pid, start) = match line.split_once(':') {
+            Some((pid, ticks)) => (pid, Some(ticks.parse().ok()?)),
+            None => (line, None),
+        };
+        Some(Self {
+            pid: pid.parse().ok()?,
+            start,
+        })
+    }
+
+    /// Keep inconclusive evidence conservative and reject a proven PID reuse.
+    #[must_use]
+    pub fn observe(self, state: ProcessObservation) -> ProcessObservation {
+        match (self.start, state) {
+            (Some(expected), ProcessObservation::Alive { start_ticks })
+                if start_ticks != expected =>
+            {
+                ProcessObservation::Dead
+            }
+            (_, state) => state,
+        }
+    }
+
+    /// Check a stamped holder while retaining the legacy PID-only reading.
+    #[must_use]
+    pub fn matches_current(self) -> bool {
+        self.start.is_none()
+            || !matches!(
+                self.observe(pid_live_from_proc(self.pid)),
+                ProcessObservation::Dead
+            )
+    }
+}
+
+/// Read driver and optional child identities, including legacy bare PIDs.
+#[must_use]
+pub fn lock_holders(bytes: &[u8]) -> Option<(LockPid, Option<LockPid>)> {
     let mut lines = std::str::from_utf8(bytes).ok()?.lines();
-    let driver = lines.next()?.parse().ok()?;
-    let child = lines.next().map(str::parse).transpose().ok()?;
+    let driver = LockPid::parse(lines.next()?)?;
+    let child = match lines.next() {
+        Some(line) => Some(LockPid::parse(line)?),
+        None => None,
+    };
     lines.next().is_none().then_some((driver, child))
+}
+
+/// Extract numbers for reports and conservative PID-only recovery.
+#[must_use]
+pub fn parse_lock(bytes: &[u8]) -> Option<(u32, Option<u32>)> {
+    let (driver, child) = lock_holders(bytes)?;
+    Some((driver.pid, child.map(|holder| holder.pid)))
 }
 
 /// What one procfs process-state read establishes.
@@ -230,9 +284,12 @@ fn run_evidence(
             Ok(None) => {}
             Err(()) => failures.push(json!({"kind": "bound-roots-lock", "run": run})),
             Ok(Some((bytes, modified))) => {
-                if let Some((pid, child)) = parse_lock(&bytes) {
-                    let driver = pid_live_with(pid, reader);
-                    let child_state = child.map(|child| pid_live_with(child, reader));
+                if let Some((holder, helper)) = lock_holders(&bytes) {
+                    let pid = holder.pid;
+                    let child = helper.map(|entry| entry.pid);
+                    let driver = holder.observe(pid_live_with(pid, reader));
+                    let child_state =
+                        helper.map(|entry| entry.observe(pid_live_with(entry.pid, reader)));
                     for (pid, state) in [
                         (pid, Some(&driver)),
                         (child.unwrap_or(0), child_state.as_ref()),

@@ -10,6 +10,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Driver status and follow now check recorded process start ticks to distinguish a reused PID from a running step. Older locks retain PID-only evidence.
+
 - The installer contract now exercises a separate shape root on both passes of a staged map installation.
 
 - Codex dispatch now passes `--effort`. After a signal the driver keeps warnings in `stderr.txt` and reports the observed exit instead of treating a warning as the cause.

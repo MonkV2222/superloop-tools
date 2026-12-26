@@ -6506,7 +6506,7 @@ impl StepLock {
             .create_new(true)
             .open(&path)
             .and_then(|mut file| {
-                writeln!(file, "{}", std::process::id())?;
+                writeln!(file, "{}", lock_identity(std::process::id()))?;
                 file.sync_all()
             })
             .map_err(|_error| ())?;
@@ -6549,8 +6549,22 @@ impl StepLock {
     fn record_child(&self, child: u32) -> io::Result<()> {
         atomic_write(
             &self.path,
-            format!("{}\n{child}\n", std::process::id()).as_bytes(),
+            format!(
+                "{}\n{}\n",
+                lock_identity(std::process::id()),
+                lock_identity(child)
+            )
+            .as_bytes(),
         )
+    }
+}
+
+fn lock_identity(pid: u32) -> String {
+    use superloop_cli_common::bound_roots::{ProcessObservation, pid_live_from_proc};
+
+    match pid_live_from_proc(pid) {
+        ProcessObservation::Alive { start_ticks } => format!("{pid}:{start_ticks}"),
+        ProcessObservation::Dead | ProcessObservation::Unknown(_) => pid.to_string(),
     }
 }
 

@@ -371,6 +371,16 @@ impl ProcReader for FakeProc {
 /// ´test:unit:step-lock-discovery-accepts-either-driver-lock-name´
 #[test]
 fn step_lock_discovery_accepts_either_driver_lock_name() {
+    let directory = TestDir::new("reused-driver");
+    let pid = std::process::id();
+    directory.write(".codex-lane.lock", format!("{pid}:0\n").as_bytes());
+    let evidence = super::producer_liveness(directory.path());
+    assert_eq!(evidence.driver_pid, Some(pid));
+    assert!(!evidence.is_generating());
+    assert!(matches!(
+        super::monitor_lock::select_driver_lock(directory.path(), |_| true),
+        Some((_, _, _, false, _))
+    ));
     for (name, pid) in [(".codex-lane.lock", 101), (".claude-lane.lock", 202)] {
         let directory = TestDir::new("driver-lock");
         directory.write(name, format!("{pid}\n").as_bytes());
