@@ -106,13 +106,29 @@ fn bound_channel_accepts_real_waiter_refusal() {
     if !publication_tests::in_namespace() {
         return;
     }
-    let (_fixture, store, _client) = seed();
+    let (fixture, store, client) = seed();
+    fixture
+        .command(
+            &["triage", "alpha", "R"],
+            br#"[{"id":"R:aa","action":"adjudicate","treatment":"allow","reason":"fixture"}]"#,
+        )
+        .expect("publish the row before its real refusal");
     let effect = crate::door::waiter_refusal_fixture();
     assert_eq!(effect["exit_status"], 125);
     let record = store
         .record_effect("R:aa", effect)
         .expect("bound withdrawal from real refusal");
     assert_eq!(record.value()["effect"]["exit_status"], 125);
+    let id = common_id("alpha", "R:aa");
+    let imported = client
+        .call(
+            "--owner-rows",
+            "",
+            "alpha",
+            Some(&json!({"schema":1,"ids":[id]})),
+        )
+        .expect("imported real refusal");
+    assert_eq!(imported["rows"][0]["record"]["waiter_gone"], true);
 }
 
 /// ´test:unit:held-door-rows-supply-tokens-without-a-second-named-query´
