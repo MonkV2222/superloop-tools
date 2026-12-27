@@ -512,7 +512,12 @@ fn driver_liveness_refuses_a_zombie_and_an_unreadable_proc() {
         format!("quiet=30s wall=500s event_size=18 boot={now}s awake=500s\n").as_bytes(),
     );
     assert!(super::monitor_age(directory.path(), &sample("S", 77)).is_some());
-    for reader in [sample("Z", 77), sample("S", 78), FakeProc::default()] {
+    for reader in [
+        sample("Z", 77),
+        sample("S", 78),
+        FakeProc::with_stats(&[format!("11 (other) S 1 {} 77", "0 ".repeat(17)).as_bytes()]),
+        FakeProc::default(),
+    ] {
         assert!(super::monitor_age(directory.path(), &reader).is_none());
     }
 }

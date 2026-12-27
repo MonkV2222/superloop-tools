@@ -1147,6 +1147,18 @@ pub mod tests {
     use std::path::PathBuf;
     use std::process::Command;
 
+    // In particular, receive-pack must not start maintenance while we walk
+    // the object files to set their modes and take the fixture manifest.
+    fn fixture_git() -> Command {
+        let mut git = Command::new("/usr/bin/git");
+        git.env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["-c", "receive.autogc=false", "-c", "maintenance.auto=false"]);
+        git
+    }
+
     fn fixture_command(command: &mut Command) -> Vec<u8> {
         let output = command.output().expect("fixture command");
         assert!(
@@ -1184,7 +1196,8 @@ pub mod tests {
 
     #[allow(clippy::too_many_lines)]
     pub fn collected_preserved_fixture() -> (tempfile::TempDir, Plan, Settings, Value, PathBuf) {
-        let fixture = tempfile::TempDir::new_in("/tmp").expect("fixture");
+        let temp = std::env::var_os("TMPDIR").expect("exercise fixture requires TMPDIR");
+        let fixture = tempfile::tempdir_in(temp).expect("fixture");
         std::fs::set_permissions(fixture.path(), std::fs::Permissions::from_mode(0o700))
             .expect("fixture owner mode");
         let root = fixture.path().join("runs");
@@ -1195,21 +1208,12 @@ pub mod tests {
         std::fs::create_dir(preserved.join("inbox")).expect("inbox");
         std::fs::create_dir(preserved.join("outbox")).expect("outbox");
         let bare = sources.join("tools.git");
-        fixture_command(
-            Command::new("/usr/bin/git")
-                .args(["init", "-q", "--bare"])
-                .arg(&bare),
-        );
+        fixture_command(fixture_git().args(["init", "-q", "--bare"]).arg(&bare));
         let work = fixture.path().join("work");
-        fixture_command(Command::new("/usr/bin/git").args(["init", "-q"]).arg(&work));
+        fixture_command(fixture_git().args(["init", "-q"]).arg(&work));
         std::fs::write(work.join("note"), b"preserved commit\n").expect("note");
-        fixture_command(
-            Command::new("/usr/bin/git")
-                .arg("-C")
-                .arg(&work)
-                .args(["add", "note"]),
-        );
-        fixture_command(Command::new("/usr/bin/git").arg("-C").arg(&work).args([
+        fixture_command(fixture_git().arg("-C").arg(&work).args(["add", "note"]));
+        fixture_command(fixture_git().arg("-C").arg(&work).args([
             "-c",
             "user.name=Worker",
             "-c",
@@ -1222,14 +1226,14 @@ pub mod tests {
             "fixture",
         ]));
         let seed = String::from_utf8(fixture_command(
-            Command::new("/usr/bin/git")
+            fixture_git()
                 .arg("-C")
                 .arg(&work)
                 .args(["rev-parse", "HEAD"]),
         ))
         .expect("seed object");
         std::fs::write(work.join("note"), b"preserved lane commit\n").expect("lane note");
-        fixture_command(Command::new("/usr/bin/git").arg("-C").arg(&work).args([
+        fixture_command(fixture_git().arg("-C").arg(&work).args([
             "-c",
             "user.name=Worker",
             "-c",
@@ -1241,7 +1245,7 @@ pub mod tests {
             "lane",
         ]));
         fixture_command(
-            Command::new("/usr/bin/git")
+            fixture_git()
                 .arg("-C")
                 .arg(&work)
                 .arg("push")
@@ -1249,20 +1253,20 @@ pub mod tests {
                 .arg("HEAD:refs/heads/lane/R"),
         );
         fixture_command(
-            Command::new("/usr/bin/git")
+            fixture_git()
                 .arg("-C")
                 .arg(&work)
                 .arg("push")
                 .arg(&bare)
                 .arg(format!("{}:refs/seeds/tools", seed.trim())),
         );
-        fixture_command(Command::new("/usr/bin/git").arg("-C").arg(&bare).args([
+        fixture_command(fixture_git().arg("-C").arg(&bare).args([
             "symbolic-ref",
             "HEAD",
             "refs/heads/lane/R",
         ]));
         let object = String::from_utf8(fixture_command(
-            Command::new("/usr/bin/git")
+            fixture_git()
                 .arg("-C")
                 .arg(&work)
                 .args(["rev-parse", "HEAD"]),
@@ -1306,11 +1310,7 @@ pub mod tests {
         let (fixture, plan, settings, mut record, shipped) = collected_preserved_fixture();
         let snapshot = plan.driver_dir.join("preserved/1");
         let unborn = snapshot.join("sources/unborn.git");
-        fixture_command(
-            Command::new("/usr/bin/git")
-                .args(["init", "-q", "--bare"])
-                .arg(&unborn),
-        );
+        fixture_command(fixture_git().args(["init", "-q", "--bare"]).arg(&unborn));
         secure_fixture(settings.runs_root.as_deref().expect("runs root"));
         let mut files = Vec::new();
         fixture_manifest(&snapshot, &snapshot, &mut files);
@@ -1535,12 +1535,8 @@ pub mod tests {
         let (_fixture, plan, settings, mut record, _bare) = collected_preserved_fixture();
         let preserved = plan.driver_dir.join("preserved/1");
         let unborn = preserved.join("sources/unborn.git");
-        fixture_command(
-            Command::new("/usr/bin/git")
-                .args(["init", "-q", "--bare"])
-                .arg(&unborn),
-        );
-        fixture_command(Command::new("/usr/bin/git").arg("-C").arg(&unborn).args([
+        fixture_command(fixture_git().args(["init", "-q", "--bare"]).arg(&unborn));
+        fixture_command(fixture_git().arg("-C").arg(&unborn).args([
             "symbolic-ref",
             "HEAD",
             "refs/heads/lane/R",
@@ -1589,14 +1585,14 @@ pub mod tests {
         let (fixture, plan, settings, mut record, bare) = collected_preserved_fixture();
         let work = fixture.path().join("work");
         let tree = String::from_utf8(fixture_command(
-            Command::new("/usr/bin/git")
+            fixture_git()
                 .arg("-C")
                 .arg(&work)
                 .args(["rev-parse", "HEAD^{tree}"]),
         ))
         .expect("tree object");
         let foreign = String::from_utf8(fixture_command(
-            Command::new("/usr/bin/git")
+            fixture_git()
                 .arg("-C")
                 .arg(&work)
                 .args(["commit-tree", tree.trim(), "-m", "foreign"])
@@ -1607,7 +1603,7 @@ pub mod tests {
         ))
         .expect("foreign object");
         fixture_command(
-            Command::new("/usr/bin/git")
+            fixture_git()
                 .arg("-C")
                 .arg(&work)
                 .arg("push")
@@ -1615,7 +1611,7 @@ pub mod tests {
                 .arg(format!("{}:refs/heads/foreign", foreign.trim())),
         );
         fixture_command(
-            Command::new("/usr/bin/git")
+            fixture_git()
                 .arg("-C")
                 .arg(&work)
                 .arg("push")
