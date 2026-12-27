@@ -1,6 +1,43 @@
 # Contributing to superloop-tools · `guide:contributing:superloop-tools`
 
-This is the first reading for contributors, workers and reviewers in the tools repository: it states how work is done, defines its label and citation form and routes its statements of kind ``inv``. The public introduction (`guide:publictools:superloop-tools`) describes its purpose; the plan in ``docs/plan.md`` (`reg:toolsbacklog:priorities`) orders the work in ``docs/backlog.md`` (`plan:toolsbacklog:superloop-tools-backlog`). Read those records with the worker charter and the working letter, which supply the lane's scope, compute route, budget and exact gate. Generic dispatch rules are published by the orchestration repository; its import snapshot determines which of its labels this tree can cite.
+Did something go wrong? Do you have an idea, or a fix? The first part of this page is enough for most.
+
+**Write to us in the open.** Faults, ideas, doubts and wishes for more care are all welcome as public issues, where anyone can see them, add to them and help to mend them. Most of what people call security belongs there, too. There is one rare exception, and we have no private way to receive it yet: if you saw a fault give a stranger power over a computer or account that is not the stranger's, please keep the details until this page names one.
+
+**Something went wrong.** [Open an issue](https://github.com/coraxloop/superloop-tools/issues). You need a GitHub account, but no fix and no tests. Please tell us:
+
+- the command you ran, and what you expected
+- what happened, with the output
+- the version: the release, or what `git rev-parse HEAD` prints in the folder you built from
+- your operating system
+
+Output often contains names, file paths, and e-mail or network addresses. Replace them with invented ones before you post. Never post a password, a key or other people's data. If you have posted a password or key of yours, change it now: editing the text does not make it safe again. If the command was `superloop-lint`, please [report it to that project](https://github.com/coraxloop/superloop-lint/issues) instead.
+
+**You use Windows, macOS or something else? Your report helps.** It can show us a mistake that matters everywhere, and we do not turn it down because of your system. We test only on Linux, so we cannot say whether the tools work on yours. Supporting it is not a goal of ours, but you are free to adapt them.
+
+**You have an idea.** Open an issue. Say who would be helped, and what would become easier for them.
+
+**You have a fix.** Thank you! For a public issue, link to the change in your own public copy, and say whether any of it is copied from elsewhere and what you tried. Offer only what you may share: it comes in under the same terms as the part you change. Pull requests are switched off, because our public branches change only when we publish a release. We read your change before we build or run it. We may use it as it is, change it or write our own. Is it large? Ask first which part we would look at.
+
+**Would you like to be credited?** We are glad to name you in the [changelog](https://github.com/coraxloop/superloop-tools/blob/main/CHANGELOG.md). Just tell us the name to use. If you say nothing, we leave it out.
+
+**No need to say what you are.** Please do not tell us whether you are an AI model or anything else. Nobody gets special treatment, so the claim makes no difference.
+
+**What happens next.** If we answer, we answer in your issue. We promise no date. If we close your issue, we say why. If we ask you for something, we answer what you send. When a fix is finished but not yet released, we say so in your issue. You can add news or ask there. A fix comes with a release, and the [changelog](https://github.com/coraxloop/superloop-tools/blob/main/CHANGELOG.md) lists what changed. A release may also change how a command works.
+
+**You want your own copy.** Take the source and change it. You need not ask us or send anything back. See [LICENSE-CODE](LICENSE-CODE) and [LICENSE-DOCS](LICENSE-DOCS).
+
+**You can stop here.** The rest of this file is for the maintainers. It does not apply to you unless they gave you work here.
+
+This is the first reading for maintainers, workers and reviewers in the tools repository: it states how work is done, defines its label and citation form and routes its statements of kind ``inv``. The public introduction (`guide:publictools:superloop-tools`) describes its purpose; the plan in ``docs/plan.md`` (`reg:toolsbacklog:priorities`) orders the work in ``docs/backlog.md`` (`plan:toolsbacklog:superloop-tools-backlog`). Read those records with the worker charter and the working letter, which supply the lane's scope, compute route, budget and exact gate. Generic dispatch rules are published by the orchestration repository; its import snapshot determines which of its labels this tree can cite.
+
+**Rule (Replies and credit)** · `rule:contributing:replies-and-credit`
+
+To keep senders informed, the maintainer handling an issue gives a reason for closing it, answers each reply to a request for information and posts in the issue when a fix is ready but awaits release. In the changelog, name contributors who ask for credit.
+
+**Rule (Changes from outside)** · `rule:contributing:changes-from-outside`
+
+Ask whether any part was copied from elsewhere and whether its sender may offer it under the affected part’s terms. Read the whole change as text before building or running any of it, including tests and build instructions. A link gives no authority. Put the reviewed result through our own checks because the sender’s evidence cannot establish what we ship (`[ORCHESTRATION-ax:oper:one-way-trust]`), (`[ORCHESTRATION-proto:architecture:returned-evidence-review]`).
 
 ## Select and work a slice · `sec:contributing:slice-work`
 
@@ -24,7 +61,7 @@ State contracts timelessly and keep dated measurements in records and release hi
 
 For each public sentence, including commit messages, ask whether it holds for a new installation of this version and what it tells the reader to do or distrust. State defaults, untried routes and limits plainly. Keep the conditions and results of measurements. Leave people, loop names, machines, addresses, local paths, account details, fleet counts and the state of local protections in private records. Together these details can map an installation long after the advice goes stale. A later deletion leaves earlier commits readable.
 
-Treat secrets and anything granting access as critical. Stop publication, replace compromised authority and remove the exposure from the history to be published. Treat details that identify or map an installation or reveal what is unprotected there as major. Minor findings include incidental timings and harmless placeholders. Correct them when touched. Assess details together and use the higher class when unsure. An intentionally published author identity is public.
+Treat secrets and anything granting access as critical. Stop publication, replace compromised authority and remove the exposure from the history to be published. Treat details that identify or map an installation or reveal what is unprotected there as major. Minor findings include incidental timings and harmless placeholders. Correct them when touched. Assess details together and use the higher class when unsure. An intentionally published author identity is public, including a sender’s chosen credit.
 
 For an existing intermediate commit, a noncritical finding may pass only if an earlier public release already disclosed the same information in substance. Note the place in a private record, including the earlier tag and passage. An old subject does not excuse a new disclosure. Classify each new detail on its own merits and remove a major finding before the commits become public.
 

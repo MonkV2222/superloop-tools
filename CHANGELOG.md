@@ -68,6 +68,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - With `--lane` and `--log`, `driver-host` records the run and deadline before launching a detached host step. `superloop-lane waits` lists named host steps across restarts. Take an ended step with `seen` and remove it from the list with `close`. `superloop-lane wait` returns a batch for the loop, `later` renews a live check, and `waits LOOP --summary` gives the session its coverage line.
 
+- The [contributing guide](https://github.com/coraxloop/superloop-tools/blob/main/CONTRIBUTING.md) explains how to report a fault, suggest a change or offer a fix and what replies to expect.
 - The guide explains how to judge a change first needed on another system and how tools find files and programs without guessing their paths.
 
 - Library callers can look up an indexed approval by address without consuming it and record ordinary verdicts in a separate private stream.

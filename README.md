@@ -1,6 +1,8 @@
 # superloop-tools · `guide:publictools:superloop-tools`
 
-superloop-tools is tooling for running and auditing loops of collaborative engineering work. It provides worker lanes, doors that mediate command execution, sign-in homes, a repository linter, and a gate for checking changes before integration.
+Have a fault, an idea or a fix? [Start here](https://github.com/coraxloop/superloop-tools/blob/main/CONTRIBUTING.md). The [linter](https://github.com/coraxloop/superloop-lint) is a separate project.
+
+superloop-tools helps a team divide work, check the results and track what happened. A loop assigns tasks and reviews the results. Each worker gets a separate workspace called a lane. A door checks a request before a command runs. The tools also manage sign-ins and check changes before they are joined.
 
 **Axiom (Reasonable checks)** · `ax:publictools:reasonable-checks`
 
