@@ -278,7 +278,7 @@ fn parse_stall_seconds(value: &OsStr) -> Option<u64> {
     text.parse().ok()
 }
 
-fn read_report(run_dir: &std::path::Path) -> Result<Option<Vec<u8>>, WatchError> {
+pub(crate) fn read_report(run_dir: &std::path::Path) -> Result<Option<Vec<u8>>, WatchError> {
     let path = run_dir.join("run-report.txt");
     match fs::metadata(&path) {
         Ok(metadata) if metadata.is_file() => fs::read(path)
@@ -290,7 +290,7 @@ fn read_report(run_dir: &std::path::Path) -> Result<Option<Vec<u8>>, WatchError>
     }
 }
 
-fn classify_report(report: &[u8]) -> Result<Verdict, WatchError> {
+pub(crate) fn classify_report(report: &[u8]) -> Result<Verdict, WatchError> {
     let body = report
         .strip_suffix(b"\n")
         .ok_or(WatchError::ReportContract)?;

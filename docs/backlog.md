@@ -120,6 +120,12 @@ We stop here when a loop can find a wait or step by name and both readers can co
 
 **Record each launch by name**
 
+**Problem (Refusals without a step name)** · `prob:lanes:early-refusals-retain-the-step-name` **OPEN.** A refused continuation can report `lane=unknown`. The owner then needs a separate log for each step to tell which one was refused. Done when all three host drivers name the parsed step on early failures whenever they can establish it unambiguously.
+
+**Problem (Spurious parent loss after detachment)** · `prob:lanes:session-leader-recognises-intentional-detachment` **OPEN.** If the registering entry returns at the wrong moment, a detached step can report `cause=parent-loss` although nothing was lost. Done when a session leader with an intentionally departing owner entry preserves the real cause under either scheduling order and direct supervised runs retain the existing check.
+
+**Problem (A continuation can repeat its first step)** · `prob:lanes:driver-recognises-the-first-step-on-reuse` **OPEN.** A continuation that reuses the first step’s name can archive a success under the same name as live work. Done when the driver refuses the current name before archiving across all host and box forms, including the direct route.
+
 **Problem (After a restart I have no list of work still owed)** · `prob:watchers:launch-records-a-wait` **ACTIVE.** Named host launches record their wait, and `waits` lists it after a restart. Other launch forms leave no row. Done when launch confirms a durable wait by lane, worker and step or reports refusal, `waits` lists it with the deadline from launch and budget, `seen` takes an ending once and `close` retires resolved work. A pre-boot step without a report shows a local cut when launch is proven. Unknown effects remain visible.
 
 **Remember waits** · waits for launch records

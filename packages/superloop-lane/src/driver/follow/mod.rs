@@ -1131,6 +1131,18 @@ struct BudgetCursor {
     state: String,
 }
 
+// Waits inspect the same monitor publication without advancing a delivery cursor.
+pub(crate) fn wait_sample(run: &Path) -> Option<(bool, bool, Option<u64>)> {
+    let (_, pid, _, alive, worker) = read_driver(run)?;
+    let expiry = alive
+        .then(|| read_monitor(run, pid))
+        .flatten()
+        .and_then(|state| state.budget)
+        .and_then(|budget| budget.expiry)
+        .map(|event| event.wall);
+    Some((alive, worker, expiry))
+}
+
 fn budget_records(
     run_dir: &Path,
     delivered: Option<&BudgetCursor>,

@@ -218,6 +218,10 @@ A wrapper must not report a child's status as its own unless its command contrac
 
 ``superloop driver-host LOOP`` with ``--lane`` and ``--log`` writes one line on successful exec, ``recorded LANE WORKER STEP   deadline UTC``. The foreground status is zero at that point. Standard error names an entry refusal at status 2 or a runtime failure at status 1. Both subsequent driver streams go to the append file. A registration carries no completion status.
 
+`superloop-lane waits LOOP` publishes one plain text row per open or seen host step. An empty list says `alpha awaits nothing.` for alpha. Untaken refusals, failures, cuts and overdue or uncertain work precede untaken successes, then the remaining work. Each line names the lane, worker, step and evidence. Durations use seconds below one minute and nearest minutes thereafter. Deadlines use UTC calendar minutes. An indented path gives the message or refusal log. A damaged row gives the storage key for inspection. Listing exits zero even with failed results.
+
+`superloop-lane seen LOOP LANE WORKER STEP` returns `Taken: build ash mend, ok.` for the example identity and result. `superloop-lane close LOOP LANE WORKER STEP` returns `Closed.` after a receipt even if its evidence disappeared. Omit WORKER to use LANE twice. Repeats name the current place. An uncertain receipt needs `--confirm-uncertain` after manual inspection. A damaged record uses `seen LOOP KEY --confirm-uncertain` and then `close LOOP KEY`. Running work refuses. Usage and premature requests exit 2. Storage or output faults exit 1.
+
 ## Structured modes · `sec:output:structured-modes`
 
 This division fixes the `superloop-lane driver follow` capture tool's schema-two envelope and the single-object machine protocol ratified for structured consumers (`spec:output:machine-json-streams`). The owner-ratified entry-47 migration retires `feeder-stream`: its `DELTA`, `FINISHED`, and `LAST-MESSAGE` frames have no remaining mapped producer.

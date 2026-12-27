@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
@@ -484,5 +484,115 @@ impl Launch {
             self.wait.step,
             short_time(&self.wait.deadline)
         ))
+    }
+}
+
+/// A listing keeps damaged records separate from usable neighbours.
+pub struct Row {
+    /// Actual key on disk.
+    pub name: OsString,
+    /// Directory holding the record.
+    pub place: Place,
+    /// Decoded entry or local reason for doubt.
+    pub value: io::Result<Wait>,
+}
+
+impl Store {
+    fn read(&self, place: Place, name: &std::ffi::OsStr, owner: &str) -> io::Result<Wait> {
+        let file = File::options()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_NOCTTY)
+            .open(self.path.join(place.name()).join(name))?;
+        let meta = file.metadata()?;
+        if !meta.is_file()
+            || meta.len() > 65_536
+            || meta.uid() != nix::unistd::geteuid().as_raw()
+            || meta.mode() & 0o7777 != 0o600
+            || meta.nlink() != 1
+        {
+            return Err(invalid("need a private owner record"));
+        }
+        let wait: Wait = serde_json::from_reader(io::BufReader::new(file.take(65_536)))?;
+        let expected = key(&wait.lane, &wait.worker, &wait.step)?;
+        if !valid_boot_id(&wait.boot_id)
+            || wait.pid_space.is_empty()
+            || wait.loop_name != owner
+            || name != std::ffi::OsStr::new(&expected)
+            || !wait.log.is_absolute()
+            || !wait.run.is_absolute()
+            || wait.budget_seconds == 0
+            || wait.deadline <= wait.launch
+            || wait.deadline.millis().checked_sub(wait.launch.millis())
+                != wait.budget_seconds.checked_mul(1000)
+        {
+            return Err(invalid("wait record disagrees with its identity or budget"));
+        }
+        Ok(wait)
+    }
+
+    /// Take a coherent snapshot of the two visible directories under the lock.
+    ///
+    /// # Errors
+    /// Returns directory failures. Each unreadable record has its own row.
+    pub fn active(&self, owner: &str) -> io::Result<Vec<Row>> {
+        let mut rows = Vec::new();
+        for place in [Place::Open, Place::Seen] {
+            for entry in fs::read_dir(self.path.join(place.name()))? {
+                let name = entry?.file_name();
+                let value = self.read(place, &name, owner);
+                rows.push(Row { name, place, value });
+            }
+        }
+        Ok(rows)
+    }
+
+    /// Advance one named step, returning its current place on a repeat.
+    ///
+    /// # Errors
+    /// Refuses missing or invalid records, premature moves and failed persistence.
+    pub fn advance(
+        &self,
+        owner: &str,
+        name: &str,
+        target: Place,
+        confirm: impl FnOnce(io::Result<Wait>) -> io::Result<String>,
+    ) -> io::Result<String> {
+        if name.is_empty() || name.contains('/') || matches!(name, "." | "..") {
+            return Err(invalid("need a single record name"));
+        }
+        let here = self
+            .location(name)?
+            .ok_or_else(|| invalid("no wait for that step"))?;
+
+        let (expected, answer) = match target {
+            Place::Seen => (Place::Open, "Taken."),
+            Place::Done => (Place::Seen, "Closed."),
+            Place::Open => return Err(invalid("cannot reopen a step")),
+        };
+        if here == target || here == Place::Done {
+            return Ok(format!("Already {}.", here.name()));
+        }
+        if here != expected {
+            return Err(invalid(
+                "still open; take the result with seen before close",
+            ));
+        }
+        let answer = if target == Place::Seen {
+            confirm(self.read(here, name.as_ref(), owner))?
+        } else {
+            answer.to_owned()
+        };
+        let source = private_dir(&self.path.join(here.name()))?;
+        let destination = private_dir(&self.path.join(target.name()))?;
+        renameat2(
+            &source,
+            name,
+            &destination,
+            name,
+            RenameFlags::RENAME_NOREPLACE,
+        )?;
+        destination.sync_all()?;
+        source.sync_all()?;
+        Ok(answer)
     }
 }

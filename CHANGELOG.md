@@ -51,7 +51,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Worker SSH connections now detect a silent server after about two minutes. (``prob:homes:provisioned-node-stanza-carries-a-keepalive``)
 
-- Named continuations reject reused steps before registration. The host checks the effective directory even when `--step-letter-sha256` precedes it in the ordinary form.
+- Named continuations reject reused steps before registration. The host checks the effective directory even when `--step-letter-sha256` precedes it in the ordinary form. Owners can take an investigated uncertain result by explicit confirmation.
 
 - A door effect with output or input bytes, or with a child's exit status other than the door's refusal status 125, is no longer treated as an unperformed withdrawal when the lane imports it or publishes its effect.
 
@@ -62,7 +62,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - The design for “After an interruption I have to reconstruct what was running” (``open:lanes:wait-and-step-recovery-design``) is complete. The plan gives the implementation order.
 
-- Since 0.31.0, 64 work items entered the backlog and 290 left it. The ten chapters now group 303 remaining items by what can be settled together.
+- Since 0.31.0, 67 work items entered the backlog and 290 left it. The ten chapters now group 306 remaining items by what can be settled together.
+
+- ``superloop-lane waits`` lists named host steps across restarts. Take an ended step with ``seen`` and remove it from the list with ``close``.
 
 - With ``--lane`` and ``--log``, ``driver-host`` records the run and deadline before launching a detached host step.
 

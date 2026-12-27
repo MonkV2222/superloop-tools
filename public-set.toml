@@ -2851,6 +2851,9 @@ pattern = "packages/superloop-lane/src/vendor_proxy.rs"
 pattern = "packages/superloop-lane/src/worker_launch.rs"
 
 [[include.rows]]
+pattern = "packages/superloop-lane/src/waits.rs"
+
+[[include.rows]]
 pattern = "packages/superloop-lane/src/workspace_executor.rs"
 
 [[include.rows]]
@@ -3368,6 +3371,9 @@ pattern = "packages/superloop-lane/tests/placement_entry.rs"
 
 [[include.rows]]
 pattern = "packages/superloop-lane/tests/private_dispatch.rs"
+
+[[include.rows]]
+pattern = "packages/superloop-lane/tests/waits.rs"
 
 [[include.rows]]
 pattern = "packages/superloop-lane/tests/private_entry.rs"
