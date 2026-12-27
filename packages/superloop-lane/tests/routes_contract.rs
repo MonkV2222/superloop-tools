@@ -1168,6 +1168,22 @@ fn claude_home_move_refuses_occupied_live_and_foreign_homes() {
     assert!(String::from_utf8_lossy(&refused.stderr).contains("claude-home-destination-occupied"));
 }
 
+fn check_claude_overview(root: &tempfile::TempDir) {
+    let registry = root.path().join("registry.toml");
+    fs::write(&registry, "namespace = \"org.superloop-tools.loophome.registry\"\nversion = [1, 0, 0]\nloops = [{name=\"alpha\",uid=41001,launch=\"dev/alpha\"},{name=\"beta\",uid=41002,launch=\"dev/beta\"}]\n").expect("registry");
+    let survey = Command::new(env!("CARGO_BIN_EXE_superloop-lane"))
+        .env("HOME", root.path())
+        .env("ENTER_LOOP_REGISTRY", registry)
+        .args(["check-signin-home", "--backend", "claude", "--all"])
+        .output()
+        .expect("survey");
+    assert_eq!(survey.status.code(), Some(1), "{survey:?}");
+    let rows = String::from_utf8(survey.stdout).expect("rows");
+    assert!(rows.lines().any(|line| line == "alpha ready"), "{rows}");
+    assert!(rows.lines().any(|line| line.starts_with("beta ")));
+    assert!(!root.path().join(".config/loops/beta").exists());
+}
+
 /// # Panics
 /// Panics only if fixture setup or the preparation contract fails.
 /// ´test:integration:claude-home-preparation-retains-owner-settings-and-credential´
@@ -1177,6 +1193,7 @@ fn claude_home_preparation_retains_owner_settings_and_credential() {
     let root = claude_fixture();
     let home = root.path().join(".config/loops/alpha/claude");
     let plan = claude_apply(root.path(), &[]);
+    check_claude_overview(&root);
     assert_eq!(plan["report"]["sign_in"], "absent");
     assert!(plan["report"]["findings"].as_array().expect("findings").contains(&serde_json::json!({"name":"sandbox-disabled","field":"/sandbox/enabled","expected":true})));
     assert_eq!(

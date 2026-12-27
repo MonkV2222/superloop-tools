@@ -1116,10 +1116,36 @@ fn create(settings: &Settings) -> Result<String> {
     ))
 }
 
+// Use exactly the ordinary host driver's registry and selected owner home.
+// Boxed and custody dispatch select their execution homes separately.
+fn claude_overview() -> Result<(u8, String)> {
+    let owner = crate::caller_home().map_err(|error| error.to_string())?;
+    let path = loop_home::registry_path(std::env::var_os("ENTER_LOOP_REGISTRY").as_deref(), &owner);
+    let registry = loop_home::load_registry(&path).map_err(|error| error.message().to_owned())?;
+    let mut rows = Vec::new();
+    let mut status = 0;
+    for row in registry.rows(&owner) {
+        let name = row.name;
+        let home = claude_home(&owner, &name);
+        let result = match claude::require_exclusions(&home, &name) {
+            Ok(()) => "ready".to_owned(),
+            Err(error) => {
+                status = 1;
+                error.replace(['\n', '\r'], " ")
+            }
+        };
+        rows.push(format!("{name} {result}"));
+    }
+    Ok((status, rows.join("\n")))
+}
+
 /// Dispatch the sign-in preparation and inspection forms from the built lane binary.
 #[must_use]
 pub fn command(args: &[String], check: bool) -> u8 {
     let result = (|| {
+        if check && args == ["--backend", "claude", "--all"] {
+            return claude_overview();
+        }
         if args.windows(2).any(|pair| pair == ["--backend", "claude"]) {
             return claude::run(args, check).map(|out| (0, out));
         }
