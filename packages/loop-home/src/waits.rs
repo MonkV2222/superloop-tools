@@ -167,7 +167,7 @@ impl Store {
         let root = private_dir(&path).map_err(|error| {
             if error.kind() == io::ErrorKind::NotFound {
                 invalid(&format!(
-                    "{} has no waits folder; ask operations to provision the loop",
+                    "{0} has no waits folder; run superloop enter {0} -- /bin/true on the host",
                     record.name
                 ))
             } else {

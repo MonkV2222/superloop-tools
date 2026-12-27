@@ -355,7 +355,7 @@ fn a_wait_groups_two_and_replays_after_loss() {
     let opening = host.call(&["waits", "alpha", "--summary"]);
     assert_eq!(
         String::from_utf8_lossy(&opening.stdout),
-        "Host steps: 0 open, 0 need you, nobody waits. See: superloop-lane waits alpha. Then: superloop-lane wait alpha --bridge\n"
+        "Host steps: none open.\n"
     );
     let child = host
         .command(&["wait", "alpha", "--timeout", "15s"])
@@ -373,7 +373,7 @@ fn a_wait_groups_two_and_replays_after_loss() {
     let line = host.call(&["waits", "alpha", "--summary"]);
     assert_eq!(
         String::from_utf8_lossy(&line.stdout),
-        "Host steps: 2 open, 2 need you, nobody waits. See: superloop-lane waits alpha. Then: superloop-lane wait alpha --bridge\n"
+        "Host steps: 2 open, 2 need you, nobody waits. See: superloop-lane waits alpha. Then: superloop-lane wait alpha\n"
     );
     writeln!(
         std::io::stdout().lock(),
@@ -477,6 +477,7 @@ fn review_rows() {
         row["run"] = source.display().to_string().into();
         row["log"] = path.display().to_string().into();
         row["start_bytes"] = 0.into();
+        row["budget_seconds"] = 60.into();
         row["launch"] = "2001-01-01T00:00:00.000Z".into();
         row["deadline"] = "2001-01-01T00:01:00.000Z".into();
         row["driver"] = Value::Null;
@@ -524,6 +525,18 @@ fn review_rows() {
         fs::set_permissions(dest, fs::Permissions::from_mode(0o600)).expect("mode");
     }
     inspect_review_rows(&host, &run);
+    let gone = run.with_file_name("failed");
+    fs::remove_dir_all(&gone).expect("lost folder");
+    for (exit, status) in [(1, "FAILED"), (0, "ok")] {
+        let line = format!(
+            "RUN-REPORT lane=failed exit={exit} wall=2983s budget=60s verdict={status} dir={}\n",
+            gone.display()
+        );
+        fs::write(run.with_file_name("failed.out"), line).expect("matching report");
+        let list = host.list();
+        let wanted = format!("failed   {status}   50 min of 1 min   run folder is gone");
+        assert!(list.contains(&wanted), "{list}");
+    }
 }
 
 fn inspect_review_rows(host: &Host, run: &Path) {
@@ -620,6 +633,12 @@ fn check_deadline(host: &Host) {
 }
 
 fn bridge_answers_or_loses_coverage(host: &Host) {
+    let missing = host
+        .command(&["wait", "alpha", "--bridge", "--timeout", "1"])
+        .env("PATH", &host.waits)
+        .output()
+        .expect("missing bridge");
+    assert!(String::from_utf8_lossy(&missing.stdout).contains("flatpak-spawn"));
     let bin = host.waits.join("flatpak-spawn");
     superloop_test_support::publish_new(
         &bin,
@@ -727,7 +746,13 @@ fn check_visibility(host: &Host, run: &Path) {
     let mut row: Value = serde_json::from_slice(&bytes).expect("row");
     row["pid_space"] = "pid:[7]".into();
     fs::write(&path, row.to_string()).expect("different space");
-    assert!(host.list().contains("ask on the host"));
+    let listing = host.list();
+    assert!(listing.contains("ask on the host"));
+    let running = Path::new(env!("CARGO_BIN_EXE_superloop-lane"))
+        .canonicalize()
+        .expect("lane path");
+    let program = running.display();
+    assert!(listing.contains(&format!("--host '{program}' waits alpha")));
     let later = host.call(&["later", "alpha", "build", "ash", "live", "1m"]);
     assert!(
         String::from_utf8_lossy(&later.stderr).contains("flatpak-spawn"),
@@ -735,8 +760,10 @@ fn check_visibility(host: &Host, run: &Path) {
     );
     let summary = host.call(&["waits", "alpha", "--summary"]);
     assert!(String::from_utf8_lossy(&summary.stdout).contains("nobody waits"));
+    assert!(String::from_utf8_lossy(&summary.stdout).contains("1 out of view"));
     let quiet = host.call(&["wait", "alpha", "--timeout", "1"]);
-    assert_eq!(quiet.status.code(), Some(3), "{quiet:?}");
+    assert_eq!(quiet.status.code(), Some(2), "{quiet:?}");
+    assert!(String::from_utf8_lossy(&quiet.stderr).contains("--bridge"));
     host.change("seen", "live", false);
     assert!(
         !host
@@ -756,6 +783,34 @@ fn check_visibility(host: &Host, run: &Path) {
         String::from_utf8_lossy(&denied.stderr).contains("--host"),
         "{denied:?}"
     );
+    row["deferred"] = Value::Null;
+    row["postponements"] = 0.into();
+    row["first_due"] = Value::Null;
+    row["budget_seconds"] = 60.into();
+    row["launch"] = "2001-01-01T00:00:00.000Z".into();
+    row["deadline"] = "2001-01-01T00:01:00.000Z".into();
+    fs::write(&path, row.to_string()).expect("overdue in other space");
+    let due = host.call(&["waits", "alpha", "--summary"]);
+    assert!(
+        String::from_utf8_lossy(&due.stdout).contains("1 needs you, 1 out of view"),
+        "{due:?}"
+    );
+    host.change("seen", "live", false);
+    assert!(
+        host.call(&[
+            "seen",
+            "alpha",
+            "build",
+            "ash",
+            "live",
+            "--confirm-uncertain"
+        ])
+        .status
+        .success()
+    );
+    let taken = host.call(&["waits", "alpha", "--summary"]);
+    assert!(String::from_utf8_lossy(&taken.stdout).contains("taken, not closed"));
+    fs::rename(host.waits.join("seen/build.ash.live"), &path).expect("restore place");
     fs::write(path, bytes).expect("restore");
 }
 

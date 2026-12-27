@@ -76,7 +76,8 @@ pub fn wait_look(lane: &Path, owner: &str, bridge: bool) -> Result<Vec<u8>, Stri
         Command::new(lane)
     };
     command.args(["_wait-look", owner]);
-    bounded(command, lane, owner, Duration::from_secs(30), 1_048_576).map(|out| out.stdout)
+    let program = PathBuf::from(command.get_program());
+    bounded(command, &program, owner, Duration::from_secs(30), 1_048_576).map(|out| out.stdout)
 }
 
 fn bounded(

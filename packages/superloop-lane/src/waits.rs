@@ -47,7 +47,7 @@ fn field<'a>(line: &'a str, prefix: &str) -> Option<&'a str> {
     (!value.is_empty() && values.next().is_none()).then_some(value)
 }
 
-fn report(wait: &Wait, bytes: &[u8], early: bool) -> Option<Evidence> {
+fn report(wait: &Wait, bytes: &[u8], early: bool, missing: bool) -> Option<Evidence> {
     let verdict = classify_report(bytes).ok()?;
     let line =
         std::str::from_utf8(bytes.strip_suffix(b"\n")?.rsplit(|b| *b == b'\n').next()?).ok()?;
@@ -77,7 +77,7 @@ fn report(wait: &Wait, bytes: &[u8], early: bool) -> Option<Evidence> {
     let wall = field(line, "wall=")?.strip_suffix('s')?.parse().ok()?;
     let mut end = Evidence::state(word, true);
     end.wall = Some(wall);
-    if early || field(line, "refusal=").is_some() {
+    if early || !missing && field(line, "refusal=").is_some() {
         end.word = reason.map_or_else(
             || {
                 format!(
@@ -143,7 +143,7 @@ fn valid_dir(path: &Path) -> io::Result<bool> {
 
 // Read only the matching append interval. If the file contains two terminal
 // records we cannot know which writer owns either one.
-fn refusal(wait: &Wait) -> io::Result<Option<Evidence>> {
+fn log_evidence(wait: &Wait, present: bool) -> io::Result<Option<Evidence>> {
     let bytes = bytes(&wait.log, wait.start_bytes, 65_537)
         .map_err(|error| io::Error::other(format!("log: {error}")))?;
     let mut lines = bytes
@@ -155,7 +155,15 @@ fn refusal(wait: &Wait) -> io::Result<Option<Evidence>> {
     if lines.next().is_some() {
         return Err(io::Error::other("ambiguous driver log"));
     }
-    report(wait, line, true)
+    if !present && let Some(mut end) = report(wait, line, false, true) {
+        end.reason = Some(end.reason.map_or_else(
+            || "run folder is gone".to_owned(),
+            |why| format!("{why}   run folder is gone"),
+        ));
+        end.message = Some(wait.log.clone());
+        return Ok(Some(end));
+    }
+    report(wait, line, true, false)
         .map(Some)
         .ok_or_else(|| io::Error::other("unmatched driver evidence"))
 }
@@ -173,8 +181,8 @@ fn unsure(reason: &str) -> Evidence {
     Evidence::state(&format!("unknown   {reason}"), false)
 }
 
-fn missing_trace(wait: &Wait) -> Evidence {
-    match refusal(wait) {
+fn missing_trace(wait: &Wait, present: bool) -> Evidence {
+    match log_evidence(wait, present) {
         Ok(Some(observed)) => observed,
         Ok(None)
             if prior_boot(wait)
@@ -206,7 +214,7 @@ fn observe(wait: &Wait) -> Option<Evidence> {
     let source = if archived { &history } else { run };
     let report_bytes = optional(&source.join("run-report.txt")).ok()?;
     let result = if (matches || archived) && report_bytes.is_some() {
-        let mut end = report(wait, report_bytes.as_deref()?, false)?;
+        let mut end = report(wait, report_bytes.as_deref()?, false, false)?;
         let message = source.join("last-message.txt");
         if fs::symlink_metadata(&message).is_ok_and(|meta| meta.is_file()) {
             end.message = Some(message);
@@ -240,7 +248,7 @@ fn observe(wait: &Wait) -> Option<Evidence> {
     {
         unsure("report missing for recorded step")
     } else {
-        missing_trace(wait)
+        missing_trace(wait, exists)
     };
     let still_archived = valid_dir(&run.join("steps")).ok()? && valid_dir(&history).ok()?;
     if marker(run).ok()? != current || archived != still_archived || valid_dir(run).ok()? != exists
@@ -383,6 +391,9 @@ fn describe(wait: &Wait, place: Place, observation: &Evidence, now: &Instant) ->
     if place == Place::Seen {
         text.push_str("   seen");
     }
+    if !observation.ended || observation.word == "cut by a restart" {
+        let _dir = write!(text, "   run {}", wait.run.display());
+    }
     if let Some(message) = &observation.message {
         let _written = write!(text, "\n    {}", message.display());
     }
@@ -394,9 +405,6 @@ fn problem(error: impl std::fmt::Display) -> LaneError {
 }
 
 fn alert(wait: &Wait, result: &Evidence, now: &Instant) -> Option<&'static str> {
-    if result.word == WRONG_VIEW {
-        return None;
-    }
     if result.ended {
         return Some("ended");
     }
@@ -406,7 +414,7 @@ fn alert(wait: &Wait, result: &Evidence, now: &Instant) -> Option<&'static str> 
     if wait.deadline <= *now {
         return Some("deadline passed");
     }
-    if wait.deferred.as_ref() == Some(&result.word) {
+    if result.word == WRONG_VIEW || wait.deferred.as_ref() == Some(&result.word) {
         return None;
     }
     if result.word != "running" && result.word != "starting" {
@@ -432,6 +440,10 @@ fn interval(word: &str) -> Result<u64, LaneError> {
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Look {
     open: usize,
+    #[serde(default)]
+    hidden: usize,
+    #[serde(skip)]
+    taken: usize,
     due: Vec<String>,
     #[serde(skip)]
     other: Vec<String>,
@@ -443,7 +455,7 @@ fn scan(record: &LoopRecord, root: &Path, listing: bool) -> Result<Look, LaneErr
         .map_err(|e| {
             if e.kind() == io::ErrorKind::NotFound {
                 problem(format!(
-                    "{} has no waits folder; ask operations to provision the loop",
+                    "{0} has no waits folder; run superloop enter {0} -- /bin/true on the host",
                     record.name
                 ))
             } else {
@@ -456,6 +468,7 @@ fn scan(record: &LoopRecord, root: &Path, listing: bool) -> Result<Look, LaneErr
     let mut look = Look::default();
     for row in rows {
         if !listing && row.place == Place::Seen {
+            look.taken += 1;
             continue;
         }
         if row.place == Place::Open {
@@ -473,13 +486,14 @@ fn scan(record: &LoopRecord, root: &Path, listing: bool) -> Result<Look, LaneErr
         };
         let observed = evidence(&wait, root);
 
+        look.hidden += usize::from(observed.word == WRONG_VIEW && row.place == Place::Open);
         let decision = alert(&wait, &observed, &now);
         if !listing && decision.is_none() {
             continue;
         }
         let mut line = describe(&wait, row.place, &observed, &now);
         if let Some(reason) = decision
-            && matches!(reason, "clock uncertain" | "start uncertain")
+            && reason == "clock uncertain"
             && row.place == Place::Open
         {
             let _out = write!(line, "   {reason}");
@@ -530,11 +544,12 @@ fn clock(when: &Instant) -> String {
     loop_home::waits::short_time(when)[11..].to_owned()
 }
 
-fn coverage(record: &LoopRecord) -> Result<String, LaneError> {
+fn coverage(record: &LoopRecord, open: usize) -> Result<String, LaneError> {
     let file = Store::waiter(record).map_err(problem)?;
     match file.try_lock_shared() {
+        Ok(()) if open == 0 => Ok(String::new()),
         Ok(()) => Ok(format!(
-            "nobody waits. See: superloop-lane waits {}. Then: superloop-lane wait {} --bridge",
+            "nobody waits. See: superloop-lane waits {}. Then: superloop-lane wait {}",
             record.name, record.name
         )),
         Err(std::fs::TryLockError::WouldBlock) => {
@@ -575,13 +590,30 @@ fn summary(record: &LoopRecord, root: &Path) -> Result<String, LaneError> {
         return Err(problem(error));
     }
     let view = scan(record, root, false)?;
-    let cover = coverage(record)?;
-    let need = if view.due.len() == 1 { "needs" } else { "need" };
-    Ok(format!(
-        "Host steps: {} open, {} {need} you, {cover}\n",
-        view.open,
-        view.due.len()
-    ))
+    let cover = coverage(record, view.open)?;
+    let mut line = if view.open == 0 {
+        "Host steps: none open".to_owned()
+    } else {
+        let need = if view.due.len() == 1 { "needs" } else { "need" };
+        format!(
+            "Host steps: {} open, {} {need} you",
+            view.open,
+            view.due.len()
+        )
+    };
+    if view.hidden != 0 {
+        let _count = write!(line, ", {} out of view", view.hidden);
+    }
+    if view.taken != 0 {
+        let _receipts = write!(line, ", {} taken, not closed", view.taken);
+    }
+    if cover.is_empty() {
+        line.push('.');
+    } else {
+        let _status = write!(line, ", {cover}");
+    }
+    line.push('\n');
+    Ok(line)
 }
 
 struct Lease {
@@ -616,7 +648,7 @@ fn lease(record: &LoopRecord, limit: Duration) -> Result<Lease, LaneError> {
                     "wait",
                     format!(
                         "Somebody waits already: {}. Nothing to do.",
-                        coverage(record)?
+                        coverage(record, 1)?
                     ),
                 ));
             }
@@ -685,7 +717,12 @@ fn clock_shifted(previous: (Duration, u64), current: (Duration, u64)) -> bool {
 
 fn ask(binary: &Path, owner: &str, bridge: bool) -> Result<Look, String> {
     let bytes = loop_home::entry_listing::wait_look(binary, owner, bridge)?;
-    serde_json::from_slice(&bytes).map_err(|e| format!("invalid host answer: {e}"))
+    let view: Look =
+        serde_json::from_slice(&bytes).map_err(|e| format!("invalid host answer: {e}"))?;
+    if view.hidden > 0 {
+        return Err(WRONG_VIEW.to_owned());
+    }
+    Ok(view)
 }
 
 fn batch(owner: &str, rows: &[String], note: &str) -> String {
@@ -709,7 +746,7 @@ fn poll(record: &LoopRecord, args: &[String]) -> Result<(i32, String), LaneError
     loop {
         let start = uptime().map_err(problem)?;
         let answer = ask(&binary, owner, bridge).or_else(|error| {
-            if error.contains(WRONG_VIEW) {
+            if error == WRONG_VIEW {
                 Err(error)
             } else {
                 ask(&binary, owner, bridge)
@@ -719,7 +756,7 @@ fn poll(record: &LoopRecord, args: &[String]) -> Result<(i32, String), LaneError
             Ok(view) => view,
             Err(error) => {
                 let reason = error.replace(['\r', '\n'], " ");
-                if first.is_empty() && reason.contains(WRONG_VIEW) {
+                if first.is_empty() && !bridge && reason == WRONG_VIEW {
                     return Err(LaneError::input(
                         "wait",
                         format!("{WRONG_VIEW}; use --bridge"),
@@ -913,13 +950,14 @@ fn receipt(
     let result = match read {
         Ok(wait) => {
             let current = evidence(&wait, root);
-            if current.word == WRONG_VIEW {
+            let unseen = current.word == WRONG_VIEW;
+            if unseen && (!confirm || wait.deadline > Instant::now().map_err(io::Error::other)?) {
                 return Err(io::Error::other(format!(
                     "{WRONG_VIEW}; {}",
                     host_listing(&wait.loop_name)
                 )));
             }
-            if !current.ended && under_root(&wait, root) && !prior_boot(&wait) {
+            if !unseen && !current.ended && under_root(&wait, root) && !prior_boot(&wait) {
                 if starting(&wait) {
                     return Err(io::Error::other(format!(
                         "{step} is starting; ask again in {} s",
@@ -935,7 +973,10 @@ fn receipt(
                     || crate::driver::follow::wait_sample(&wait.run)
                         .is_some_and(|(active, _, _)| active)
                 {
-                    return Err(io::Error::other(format!("{step} is still running")));
+                    return Err(io::Error::other(format!(
+                        "a driver is still running in {}",
+                        wait.run.display()
+                    )));
                 }
             }
             if !current.ended && !confirm {
@@ -944,7 +985,9 @@ fn receipt(
                     wait.log.display()
                 )));
             }
-            if let Some(reason) = current.reason {
+            if unseen {
+                "unknown, unseen driver confirmed".to_owned()
+            } else if let Some(reason) = current.reason {
                 format!("{}   {reason}", current.word)
             } else {
                 current.word
