@@ -80,6 +80,7 @@ pkg_loop_home_rust = files(
   'src/runner/signals.rs',
   'src/tests/mod.rs',
   'src/verify.rs',
+  'src/waits.rs',
   'src/workers_settings.rs',
   'tests/door_entry.rs',
   'tests/driver_host.rs',
@@ -130,6 +131,7 @@ dependency_ledger += ['''
 {"kind":"call","site":"packages/loop-home/src/entry_listing.rs:\"/bin/true\"#1","caller":"loop-home","owner":"LOOPHOME","selector":"\"/bin/true\"","callee":"external:/bin/true","lookup":"configured-external","contract":"Successful no-effect process fixture"}
 {"kind":"call","site":"packages/loop-home/src/entry_listing.rs:\"/bin/true\"#2","caller":"loop-home","owner":"LOOPHOME","selector":"\"/bin/true\"","callee":"external:/bin/true","lookup":"configured-external","contract":"Successful no-effect process fixture"}
 {"kind":"call","site":"packages/loop-home/src/entry_listing.rs:& path#1","caller":"loop-home","owner":"LOOPHOME","selector":"& path","callee":"bin/superloop","lookup":"configured-external","setting":"entry(home)","contract":"Loop-selected ordinary shell inbox presence test with bounded capture, deadline and child-group cleanup"}
+{"kind":"call","site":"packages/loop-home/src/entry_listing.rs:& lane#1","caller":"loop-home","owner":"LOOPHOME","selector":"& lane","callee":"bin/superloop-lane","lookup":"configured-external","setting":"entry(home).with_file_name(\"superloop-lane\")","contract":"Collect one bounded host wait summary from the registered owner at session start"}
 {"kind":"delegated-call","identity":"loop-home-mail-presence-shell","caller":"loop-home","callee":"external:/bin/sh","selector":"/bin/sh","lookup":"public-command","execution_host":"entered loop identity","path":"packages/loop-home/src/entry_listing.rs","anchor":"\"/bin/sh\"","contract":"Observe only inbox entry presence through the ordinary loop entry with its five-second deadline"}
 ''']
 

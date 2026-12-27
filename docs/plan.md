@@ -8,7 +8,7 @@ After a restart you have to work out which steps were cut and which checks kept 
 
 **Protect work that’s already there.** Repairs are underway so a stopped worker really stops, a forgotten home can’t keep a sign-in unseen and an installation can’t overwrite the live tools by mistake. Allow several days alongside the release for these and a second round, including getting a sign-in back if its repair was interrupted.
 
-**Save the waits first.** Restarting the application or the host can end a wait. The design for waits and interrupted steps is complete, and work on the first part has begun. The tool will remember what the loop is waiting for and calculate the deadline from the launch time and budget. Allow three to four days for waits.
+**Save the waits first.** Restarting the application or the host can end a wait. Named launches record the step and calculate its deadline from the launch time and budget. Verify recovery across a restart before retiring watchers. Allow three to four days for waits.
 
 **Then pick up the step.** Name the lane and worker. Both the loop and the worker will see when the step was cut and the last thing the tool saw. They can rejoin a running check without starting it twice. Allow four to six days for recovery. In another two to three days the tool can supply the conversation, model and standard instructions. One roster will set the effort for each model, so a change takes one edit across every loop.
 

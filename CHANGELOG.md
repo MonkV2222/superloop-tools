@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
    - For door loops finish steps 1–4 of the lane guide’s **Door record and behavior deployment wave** before replacement.
 2. **Install together.** Pause dispatch and stop watchers. Run `superloop-install --map MAP --build-root BUILD --release-tag TAG --release-commit COMMIT`. Require `RUN-REPORT exit=0` and equal hashes from `sha256sum STAGE/bin/superloop-lane "$(command -v superloop-lane)"`. Restart persistent `superloop-lane driver follow RUN` and `superloop-lane driver status RUN` readers. One-shot readers need no action. An old reader can miss a live driver and prompt duplicate dispatch. Let running host steps finish under their original driver.
    - For each box run `superloop-lane install --pilot LOOP --dry-run`. A changed proxy can block launch immediately. Refresh the proxy alone or install the full generation at idle as in the lane guide. Require an unblocked preview with `changed=0`. For every door run `superloop-lane install-door LOOP --dry-run` and complete steps 5–10 of the wave before resuming.
+   - Install matching entry and lane binaries together. Before switching launch forms, use loop setup to provision the owner’s `waits` directory with mode 0700. Keep watchers for steps launched without `--lane`.
 3. **After installation** each loop checks its own Podman store at idle before reboot. In a fresh `superloop enter LOOP -- /bin/sh` follow **Existing Podman stores** in the loop-home guide. Require `runtime ready` before any move. Use **If reboot came first** for the boot-ID refusal. This step concerns local entries only. Skip compute node accounts.
 4. **Any time later**, run `superloop-lane prepare-signin-home --backend codex LOOP --reconcile --dry-run` for the SSH keepalive. Review both homes, then replace `--dry-run` with `--expect-digest HEX` using `digest`. Preview again after each apply and expect `changed` to reach zero. Replace managed `Key=value` with `Key value` if refused. Run `ssh -G -F "$HOME/.config/loops/LOOP/BACKEND/ssh_config" NODE-worker` for each managed alias with `BACKEND` set to `claude` and `codex`. Expect `serveraliveinterval 30` and `serveralivecountmax 4`. Review earlier wildcard stanzas if either differs.
 
@@ -34,7 +35,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - A retired home can keep a worker's sign-in unseen. A hidden projection used to read as `not-visible-to-caller`. Retirement measures worker sign-in entries by metadata through the container namespace when the owner cannot see them. Preview and application identify any retained projection. (``prob:lanes:retirement-sees-a-sign-in-projection-a-killed-helper-left``)
 
-- A finished round reads as a mistyped command. An unchanged watcher call gave `usage_error` and `invalid command-line arguments`. A watcher whose run directory has vanished now reports `run_missing` with exit 1. Invalid arguments and ordinary files still give usage errors. (``prob:watchers:worker-monitor-usage-error-after-a-finished-round``)
+- A watcher that previously gave `usage_error` and `invalid command-line arguments` for a vanished run directory now reports `run_missing` with exit 1. Invalid arguments and ordinary files still give usage errors. (``prob:watchers:worker-monitor-usage-error-after-a-finished-round``)
 
 - A dead driver can read as alive. Driver status, follow, resume and retirement check recorded process start ticks to distinguish a reused PID from a running step. Older locks retain PID-only evidence. (``prob:watchers:driver-follow-review-residuals``)
 
@@ -48,7 +49,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - For host Claude, the driver ends programs a step leaves in its process group, even after ordinary exit. If permission is denied or reaping reaches its three-second limit, the result stands and the report adds `cleanup=incomplete visible_pids=N`. Hold harvest and redispatch until the group named in `stderr.txt` is clear. Private entries have two seconds to forward termination. Helpers in the private client’s group can survive ordinary exit. Detached helpers and programs started in another container can survive.
 
-- My laptop slept, and a worker's ssh wait never came back. Worker SSH connections now detect a silent server after about two minutes. (``prob:homes:provisioned-node-stanza-carries-a-keepalive``)
+- Worker SSH connections now detect a silent server after about two minutes. (``prob:homes:provisioned-node-stanza-carries-a-keepalive``)
+
+- Named continuations reject reused steps before registration. The host checks the effective directory even when `--step-letter-sha256` precedes it in the ordinary form.
 
 - A door effect with output or input bytes, or with a child's exit status other than the door's refusal status 125, is no longer treated as an unperformed withdrawal when the lane imports it or publishes its effect.
 
@@ -56,8 +59,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - The guide explains how to judge a change first needed on another system and how tools find files and programs without guessing their paths.
 - Read the plan and backlog beside the installed changelog to see what comes next and find reported problems by the words on screen. Search the installed backlog decisions by an old label to see what happened to it.
-- The design for “After an interruption I have to reconstruct what was running” (``open:lanes:wait-and-step-recovery-design``) is complete. The plan gives the implementation order. The first launch record is in progress.
-- Since 0.31.0, 63 work items entered the backlog and 283 left it. The ten chapters now group 309 remaining items by what can be settled together.
+
+- The design for “After an interruption I have to reconstruct what was running” (``open:lanes:wait-and-step-recovery-design``) is complete. The plan gives the implementation order.
+
+- Since 0.31.0, 64 work items entered the backlog and 290 left it. The ten chapters now group 303 remaining items by what can be settled together.
+
+- With ``--lane`` and ``--log``, ``driver-host`` records the run and deadline before launching a detached host step.
 
 ## [0.33.0] - 2026-12-25
 

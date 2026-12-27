@@ -2668,6 +2668,7 @@ fn standard_roots_pin_all_table_rows() {
             Created,
         ),
         (".var/loops/alpha/runs", Owner, 0o711, Created),
+        (".var/loops/alpha/waits", Owner, 0o700, Created),
         (".config/loops", Owner, 0o700, Created),
         (".config/loops/alpha", Owner, 0o700, Created),
         (".config/loops/alpha/lanes", Owner, 0o700, Created),
@@ -2713,7 +2714,7 @@ fn standard_roots_pin_all_table_rows() {
         rows.iter()
             .filter(|row| matches!(row.ensure, Checked | Created))
             .count(),
-        29
+        30
     );
     assert!(!rows.iter().any(|row| row.path == home.join(".config")));
     crate::cache_migration::tests::exercise_migration_fixture();
@@ -2727,7 +2728,7 @@ fn standard_roots_pin_all_table_rows() {
 fn ensure_creates_all_required_rows_and_reports_in_order() {
     let (_directory, _home, rows, uid) = ensure_fixture("create");
     let (counts, report) = run_fixture(&rows, uid);
-    assert_eq!(counts.created, 27);
+    assert_eq!(counts.created, 28);
     assert_eq!(counts.corrected, 0);
     let mut expected = String::new();
     for row in rows.iter().filter(|row| row.ensure == EnsureClass::Created) {
@@ -2827,16 +2828,16 @@ fn complete_ensure_counts_one_open_and_stat_per_row() {
         .filter(|row| matches!(row.ensure, EnsureClass::Checked | EnsureClass::Created))
         .count()
         + 1;
-    assert_eq!(required, 30);
+    assert_eq!(required, 31);
     assert_eq!(syscall_counts(), (required, required));
-    for row in &rows[22..26] {
+    for row in &rows[23..27] {
         fs::create_dir(&row.path).expect("custody row");
         fs::set_permissions(&row.path, fs::Permissions::from_mode(row.mode)).expect("custody mode");
     }
     reset_syscall_counts();
     run_fixture(&rows, uid);
-    assert_eq!(rows.len() + 1, 34);
-    assert_eq!(syscall_counts(), (34, 34));
+    assert_eq!(rows.len() + 1, 35);
+    assert_eq!(syscall_counts(), (35, 35));
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -3514,8 +3515,8 @@ fn ensure_accepts_a_private_only_root_and_widens_it() {
 fn ensure_corrects_present_custody_and_never_creates_absent_custody() {
     let (_directory, _home, rows, uid) = ensure_fixture("custody-optional");
     run_fixture(&rows, uid);
-    assert!(!rows[22].path.exists());
-    for row in &rows[22..26] {
+    assert!(!rows[23].path.exists());
+    for row in &rows[23..27] {
         fs::create_dir(&row.path).expect("custody row");
         fs::set_permissions(&row.path, fs::Permissions::from_mode(0o755)).expect("custody drift");
     }
@@ -3523,7 +3524,7 @@ fn ensure_corrects_present_custody_and_never_creates_absent_custody() {
     assert_eq!(counts.created, 0);
     assert_eq!(counts.corrected, 4);
     let mut expected = String::new();
-    for row in &rows[22..26] {
+    for row in &rows[23..27] {
         writeln!(&mut expected, "corrected {} 0755 0700", row.path.display())
             .expect("format expected report");
     }

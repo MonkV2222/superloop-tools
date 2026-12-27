@@ -216,6 +216,8 @@ On every terminal path, the report's decimal `exit` value must equal the status 
 
 A wrapper must not report a child's status as its own unless its command contract declares that exact propagation. In particular, relaying another command's report as evidence never satisfies the wrapper's obligation to report its own status.
 
+``superloop driver-host LOOP`` with ``--lane`` and ``--log`` writes one line on successful exec, ``recorded LANE WORKER STEP   deadline UTC``. The foreground status is zero at that point. Standard error names an entry refusal at status 2 or a runtime failure at status 1. Both subsequent driver streams go to the append file. A registration carries no completion status.
+
 ## Structured modes · `sec:output:structured-modes`
 
 This division fixes the `superloop-lane driver follow` capture tool's schema-two envelope and the single-object machine protocol ratified for structured consumers (`spec:output:machine-json-streams`). The owner-ratified entry-47 migration retires `feeder-stream`: its `DELTA`, `FINISHED`, and `LAST-MESSAGE` frames have no remaining mapped producer.

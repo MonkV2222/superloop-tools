@@ -76,6 +76,10 @@ impl Instant {
         let elapsed = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|_| MailError::Invalid("UTC clock before epoch"))?;
+        Self::from_elapsed(elapsed)
+    }
+
+    pub(crate) fn from_elapsed(elapsed: std::time::Duration) -> Result<Self> {
         let mut days = elapsed.as_secs() / 86_400;
         let mut year = 1970;
         loop {
