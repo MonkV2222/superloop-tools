@@ -1647,13 +1647,9 @@ fn prompt_markers_use_an_unpredictable_per_prompt_nonce() {
 /// ´test:crate:linux-no-follow-numeric-constants-are-platform-guarded´
 #[test]
 fn linux_no_follow_numeric_constants_are_platform_guarded() {
-    let library = include_str!("../lib.rs");
-    let role = include_str!("../role.rs");
-    let rubric = include_str!("../rubric.rs");
-    assert!(library.contains("#[cfg(not(target_os = \"linux\"))]\ncompile_error!"));
-    assert!(role.contains("pub(crate) const OPEN_NO_FOLLOW"));
-    assert!(!rubric.contains("const OPEN_NO_FOLLOW"));
-    assert!(rubric.contains("#[cfg(target_os = \"linux\")]\nconst LOOP_ERROR"));
+    assert_eq!(crate::role::OPEN_NO_FOLLOW, nix::libc::O_NOFOLLOW);
+    assert_ne!(nix::libc::O_NOFOLLOW, 0);
+    assert_ne!(nix::libc::ELOOP, nix::libc::ENOENT);
 }
 
 /// ´test:crate:fixture-runner-environment-is-applied-to-the-child´

@@ -17,13 +17,17 @@ pub mod requests;
 pub mod review;
 #[cfg(target_os = "linux")]
 pub mod role;
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub mod rubric;
 #[cfg(target_os = "linux")]
 pub mod topology;
 
-#[cfg(not(target_os = "linux"))]
-compile_error!("permission-triage rubric loading requires Linux O_NOFOLLOW semantics");
+#[cfg(not(unix))]
+compile_error!("owner rubric loading requires a no-follow open with a known symlink error");
+
+// Role checks also depend on anchored descriptor paths and atomic registry replacement.
+#[cfg(all(unix, not(target_os = "linux")))]
+compile_error!("permission-triage requires verified /proc/self/fd, O_PATH and renameat2 support");
 
 pub use command_checks::{
     FastLane, HAS_MODEL_RUN_PATH, HYGIENE_RULES, HygieneRule, READ_ONLY_TABLE, ReadOnlyEntry,
