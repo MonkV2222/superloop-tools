@@ -286,9 +286,11 @@ impl Backend for ClaudeBackend {
     fn command(&self, config: &Config, run_dir: &Path) -> Result<Command, String> {
         if !self.private_custody && !config.pure() && std::env::var_os("LANE_RUN_DIR").is_none() {
             let home = self.home.as_deref().ok_or("claude-home-absent")?;
-            crate::signin_home::claude::require_exclusions(home).map_err(|reason| {
-                format!("claude-home-settings: {reason}; run prepare-signin-home --backend claude LOOP --reconcile --dry-run then replace --dry-run with --expect-digest HEX")
-            })?;
+            let name = self
+                .loop_name
+                .as_deref()
+                .ok_or("claude-home-unregistered-loop")?;
+            crate::signin_home::claude::require_exclusions(home, name)?;
             crate::signin_home::prepare_claude_charter(home)?;
         }
         if self.private_custody && !config.pure() {

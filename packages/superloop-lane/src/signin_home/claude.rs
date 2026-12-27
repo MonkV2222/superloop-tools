@@ -184,6 +184,12 @@ pub(super) fn rewrite_block(block: &[String], desired: &str) -> Result<String> {
             .first()
             .map(|word| word.to_ascii_lowercase())
             .unwrap_or_default();
+        if key
+            .split_once('=')
+            .is_some_and(|(option, _)| options.contains_key(option))
+        {
+            return Err("reconcile requires whitespace-separated node options".into());
+        }
         if let Some(desired) = options.get(&key) {
             if words.len() != 2 || !seen.insert(key) {
                 return Err("claude-home-ssh: duplicate or malformed option".into());
@@ -609,22 +615,22 @@ fn merge_rules(
     Ok(())
 }
 
-pub fn require_exclusions(home: &Path) -> Result<()> {
+pub fn require_exclusions(home: &Path, name: &str) -> Result<()> {
     let owner = crate::caller_home().map_err(|error| error.to_string())?;
-    let source = Directory::open(&owner, home, false)?
-        .read("settings.json")?
-        .ok_or("settings.json absent")?;
-    let name = home
-        .parent()
-        .and_then(Path::file_name)
-        .and_then(|item| item.to_str())
-        .ok_or("invalid loop home")?;
+    let directory = Directory::open(&owner, home, false)?;
+    directory.check_home()?;
+    let source = directory.read("settings.json")?;
     let expected = routes::render(&[], &owner, name);
     let rendered = expected
         .get("claude.owner-settings.json")
         .ok_or("Claude settings absent from renderer")?;
     let settings: Value = serde_json::from_str(rendered).map_err(|error| error.to_string())?;
-    validate_merged_settings(&source, &settings)
+    source
+        .ok_or_else(|| String::from("claude-home-settings: settings.json absent"))
+        .and_then(|bytes| validate_merged_settings(&bytes, &settings))
+        .map_err(|reason| {
+            format!("{reason}; run superloop-lane prepare-signin-home --backend claude {name} --reconcile --dry-run then replace --dry-run with --expect-digest HEX")
+        })
 }
 
 pub(super) fn narrowed_settings(before: Option<&[u8]>, rendered: &str) -> Result<Option<Vec<u8>>> {

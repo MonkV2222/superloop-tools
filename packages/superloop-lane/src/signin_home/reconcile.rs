@@ -315,21 +315,6 @@ fn codex_rewrite(text: &str, settings: &Settings) -> Result<String> {
             continue;
         };
         let desired = super::worker_stanza(settings, node)?;
-        let options = desired
-            .lines()
-            .skip(1)
-            .filter_map(|line| line.split_whitespace().next())
-            .map(str::to_ascii_lowercase)
-            .collect::<BTreeSet<_>>();
-        for line in &block[1..] {
-            if words(line)?
-                .first()
-                .and_then(|word| word.split_once('='))
-                .is_some_and(|(key, _)| options.contains(&key.to_ascii_lowercase()))
-            {
-                return Err("reconcile requires whitespace-separated node options".into());
-            }
-        }
         result.push_str(&super::claude::rewrite_block(block, &desired)?);
     }
     for node in &settings.nodes {
@@ -866,6 +851,8 @@ pub(super) mod tests {
     fn claude_reconcile_appends_the_pinned_render_stanza() {
         let settings = super::super::repair::tests::fixture(std::path::Path::new("/owner"));
         let owner = "Host personal\n  HostName personal.invalid\n";
+        let malformed = "Host node-worker\n  HostName=old\n";
+        assert!(rewrite(malformed, &["node"], &settings, false).is_err());
         let appended = rewrite(owner, &[], &settings, false).expect("Claude rewrite");
         assert_eq!(
             appended,

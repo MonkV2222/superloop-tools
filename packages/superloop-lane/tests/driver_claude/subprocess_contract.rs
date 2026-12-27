@@ -126,6 +126,24 @@ fn claude_launch_records_charter_observation_forms() {
         String::from_utf8_lossy(&refused.stdout).contains("prepare-signin-home"),
         "{refused:?}"
     );
+    let report = String::from_utf8_lossy(&refused.stdout);
+    assert!(!report.contains("claude-home-settings: claude-home-settings:"));
+    let _locked = nix::fcntl::Flock::lock(
+        fs::File::open(stale.config()).expect("home"),
+        nix::fcntl::FlockArg::LockExclusiveNonblock,
+    )
+    .expect("busy home");
+    let busy = stale.run(&[
+        OsStr::new("-t60"),
+        OsStr::new("-nbusy"),
+        OsStr::new("prompt"),
+    ]);
+    let reason = String::from_utf8_lossy(&busy.stdout);
+    assert!(
+        !busy.status.success() && reason.contains("claude-home-locked"),
+        "{busy:?}"
+    );
+    assert!(!reason.contains("prepare-signin-home"), "{busy:?}");
     let charter = fresh.config().join("CLAUDE.md");
     let result = fresh.run(&[
         OsStr::new("-t60"),
