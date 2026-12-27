@@ -1313,22 +1313,41 @@ pub(super) fn inspect_projection(
         Err(_) => return Err(refuse()),
     }
     crate::pinned::owner_executable(runtime, Uid::effective().as_raw())?;
-    // The marker distinguishes a successful empty search from a helper that
-    // never ran. Neither user-supplied names nor credential bytes enter stdout.
-    let marker = format!("*/{state}/{name}");
-    let folder = format!("*/{state}");
+    let argv = projection_search(home.to_str().ok_or_else(refuse)?, state, name);
+    let output = build::run_checked(
+        runtime,
+        argv,
+        &build::podman_environment(owner_home)?,
+        owner_home,
+        30,
+        "retire-projection",
+    )?;
+    projection_metadata(&output, name)
+}
+
+// Escape the literal root for find's -path. A leading wildcard would also
+// accept a checkout's own state directory at depth two. The home marker
+// distinguishes an empty search from a helper that never executed.
+fn projection_search(home: &str, state: &str, name: &str) -> Vec<String> {
+    let root = home
+        .replace('\\', "\\\\")
+        .replace('*', "\\*")
+        .replace('?', "\\?")
+        .replace('[', "\\[");
+    let folder = format!("{root}/{state}");
+    let marker = format!("{folder}/{name}");
     let argv = [
         "unshare",
         "/usr/bin/find",
         "-P",
-        home.to_str().ok_or_else(refuse)?,
+        home,
         "-maxdepth",
         "2",
         "(",
         "-type",
         "d",
         "-path",
-        home.to_str().ok_or_else(refuse)?,
+        &root,
         "-printf",
         "home\\n",
         ")",
@@ -1347,15 +1366,7 @@ pub(super) fn inspect_projection(
         "%y:%U:%m\\n",
         ")",
     ];
-    let output = build::run_checked(
-        runtime,
-        argv.map(str::to_owned).to_vec(),
-        &build::podman_environment(owner_home)?,
-        owner_home,
-        30,
-        "retire-projection",
-    )?;
-    projection_metadata(&output, name)
+    argv.map(str::to_owned).to_vec()
 }
 
 fn projection_metadata(output: &str, name: &str) -> Result<Value, LaneError> {
@@ -2337,6 +2348,14 @@ mod tests {
             super::projection_metadata("home\nstate:d\nl:1:777\n", "auth.json").expect("link")["regular"],
             false
         );
+        fs::create_dir_all(home.join("repo/.claude")).expect("nested state");
+        let argv = super::projection_search(home.to_str().expect("home"), ".claude", "token");
+        let probe = std::process::Command::new(&argv[1])
+            .args(&argv[2..])
+            .output()
+            .expect("nested search");
+        assert!(probe.status.success());
+        assert_eq!(probe.stdout, b"home\n");
         let runtime = fixture.path().join("container-runtime");
         fs::write(
             &runtime,
