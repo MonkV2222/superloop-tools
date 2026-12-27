@@ -28,7 +28,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Codex dispatch now passes `--effort`. After a stop signal the driver keeps warnings in `stderr.txt` and reports the observed exit instead of treating a warning as the cause. If the recorded exec help lacks `--effort`, run `build` again with the pinned client.
 
-- Before the next ordinary host Claude step, preview `prepare-signin-home --backend claude LOOP --reconcile --dry-run` and repeat with `--expect-digest HEX`. Missing forge or signing home exclusions now refuse dispatch. The file tool still has no explicit denial for sibling loop homes. Keep the existing policy that withholds access to those paths.
+- Before the next ordinary host Claude step, preview `prepare-signin-home --backend claude LOOP --reconcile --dry-run` and repeat with `--expect-digest HEX`. Missing forge or signing home exclusions now refuse dispatch. The file tool still has no explicit denial for sibling loop homes. Deny those paths in your own settings.
 
 - `superloop-install --destdir /` replaces live files without asking for a release. `superloop-install` refuses `--destdir /` and equivalent `DESTDIR` values with `live_destdir` before writing. Use a separate staging directory for a rehearsal. (``prob:build:install-primitive-follow-ups``)
 

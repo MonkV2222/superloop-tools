@@ -11,7 +11,7 @@ use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 const FEEDBACK_PREFIX: &str = "Stop hook feedback:";
-/// Bound the stop's transcript search to 16 MiB: on 2026-12-03 a busy session
+/// Bound the stop's transcript search to 16 MiB: a busy session
 /// measured about 4 MiB per hour, and the wakeup search spans 62 minutes.
 /// Exhaustion allows the stop with a person-visible notice because the turn or wakeup is unknown
 /// (´[TOOLS-prin:publictools:ceilings-have-a-stated-purpose]´).
