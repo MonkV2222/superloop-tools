@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+**Host Agy.** Use only trusted input. The client can still read its own renewable sign-in. Status and each turn now require an isolated view. A missing view refuses before the vendor starts. Check unprivileged namespace support and use a separate checkout with physical paths. See **Who can read the home?** in the Agy guide.
+
+**Compatibility:** Pure Agy start and resume refuse because they would copy renewable credentials. Host Agy requires ``/usr/bin/bwrap`` with descriptor mounts and unprivileged user namespaces. Check that ``/etc/resolv.conf`` resolves to a readable regular file under one of the system folders in the Agy guide. Configure one direct absolute executable named `agy` without arguments or links anywhere in its path. A linked parent also refuses. Use physical paths for the home, checkout and run, including on resume. A checkout below an account’s hidden folders refuses except within that loop’s own lane checkouts. The client sees system tools and configuration, the selected executable and resolver, the checkout, its registered home, the charter, settings and scratch. Other home tools and optional installations are absent. When starting Agy, Claude or Codex by hand, Ctrl-C reaches the driver, which stops the group on its next poll. The client runs without the owner’s controlling terminal. Closing the terminal or sending SIGQUIT also asks the driver to stop. A detached launch through ``setsid nohup`` keeps ignoring hangups. Killing the driver outright kills its direct client. Codex helpers still in its group now end when the client exits.
+
 ## [0.35.0] - 2026-12-28
 
 **From 0.34.1.** Keep `superloop-lint` at 0.34.0. Stage the verified signed release. Pause dispatch at idle. Finish any interrupted harvest with the old programs and back up saved runs as in step 1 before installing the matching lane and entry together.

@@ -195,6 +195,10 @@ fn runtime_environment(bytes: &[u8]) -> Result<Vec<(String, String)>, String> {
 }
 
 impl Backend for CodexBackend {
+    fn isolate_process_group(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> &'static str {
         "codex-lane"
     }

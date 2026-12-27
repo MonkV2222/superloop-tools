@@ -58,7 +58,9 @@ We can stop a worker, upgrade and clear old records once we’ve shown that no s
 
 **Protect credentials across all workers**
 
-**Problem (Workers can read other accounts’ credentials)** · `prob:lanes:codex-sandbox-masks-host-credential-directories` **OPEN.** A worker’s shell or file tool can read a neighbouring loop’s sign-in without effective exclusions. Claude file rules cover signing and forge stores but omit sibling loop homes. A blanket parent denial also hides the active home. A custom client path or a managed launch can avoid home preparation. Done when a single dispatch boundary protects other loops’ sign-ins, SSH material and custody, signing and forge stores for every launch, refuses a missing boundary and passes shell and file-tool probes with synthetic homes.
+**Problem (Check the Agy view without spending a turn)** · `prob:lanes:agy-view-probe` **OPEN.** Give the owner a version probe like Codex’s `--view-version`. Close when it verifies the installed client inside the view and refuses an unavailable view without sending a prompt.
+
+**Problem (Workers can read other accounts’ credentials)** · `prob:lanes:codex-sandbox-masks-host-credential-directories` **OPEN.** Keep renewal and other loops’ sign-ins outside every worker launch (``inv:superlooplane:worker-cannot-call-loop-entry``). Close when synthetic reads fail across login, renewal and resume and a worker cannot extend its own access.
 
 **Problem (A retirement preview could hide any read error as `not-visible-to-caller`)** · `prob:lanes:the-retirement-previews-hidden-home-arm-has-its-test-chapter` **OPEN.** Since 0.11.0 a permission denial reading a worker's sign-in projection reports `{"present":null,"visibility":"not-visible-to-caller"}`; no test shows that another error, such as a regular file where the state directory should be, still refuses, or that `--confirm-missing-lease` takes the same arm. Done when both cases are tested.
 

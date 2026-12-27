@@ -166,6 +166,11 @@ fn refused(path: &Path, reason: impl Into<String>) -> EnsureFailure {
     }
 }
 
+pub(crate) const REGISTRATIONS: &str = ".config/loops";
+pub(crate) const DURABLE: &str = ".var/loops";
+pub(crate) const CACHE: &str = ".cache/loops";
+pub(crate) const LANES: &str = "tmp/lanes";
+
 /// Derive the table rows in table order; absent custody rows remain optional.
 #[must_use]
 pub fn standard_roots(caller_home: &Path, name: &str) -> Vec<StandardRoot> {
@@ -174,12 +179,12 @@ pub fn standard_roots(caller_home: &Path, name: &str) -> Vec<StandardRoot> {
 
     let var = caller_home.join(".var");
     let cache = caller_home.join(".cache");
-    let durable = var.join("loops");
+    let durable = caller_home.join(DURABLE);
     let loop_home = durable.join(name);
     let private = loop_home.join("private");
-    let custody = caller_home.join(".config/loops");
+    let custody = caller_home.join(REGISTRATIONS);
     let custody_home = custody.join(name);
-    let cache_partition = cache.join("loops");
+    let cache_partition = caller_home.join(CACHE);
     let loop_cache = cache_partition.join(name);
     let rows = [
         (var, Owner, 0o711, Checked),
@@ -219,12 +224,12 @@ pub fn standard_roots(caller_home: &Path, name: &str) -> Vec<StandardRoot> {
         (loop_cache.join("cache"), Loop, 0o700, Created),
         (loop_cache.join("tmp"), Owner, 0o711, Created),
         (loop_cache.join("tmp/files"), Loop, 0o700, Created),
-        (loop_cache.join("tmp/lanes"), Owner, 0o700, Created),
+        (loop_cache.join(LANES), Owner, 0o700, Created),
         (loop_cache.join("tmp/session"), Owner, 0o700, Created),
     ];
     rows.into_iter()
         .map(|(path, owner, mode, ensure)| {
-            let acl = if path == loop_cache.join("tmp/lanes") {
+            let acl = if path == loop_cache.join(LANES) {
                 RootAclPolicy::LoopSearch
             } else if path == cache_partition || path.starts_with(&loop_cache) {
                 RootAclPolicy::Absent

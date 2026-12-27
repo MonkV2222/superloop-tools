@@ -763,6 +763,9 @@ pattern = "packages/loop-home/src/verify.rs"
 pattern = "packages/loop-home/src/waits.rs"
 
 [[include.rows]]
+pattern = "packages/loop-home/src/worker_view.rs"
+
+[[include.rows]]
 pattern = "packages/loop-home/src/workers_settings.rs"
 
 [[include.rows]]
@@ -2470,6 +2473,9 @@ pattern = "packages/superloop-lane/src/driver/agy/home.rs"
 pattern = "packages/superloop-lane/src/driver/agy/mod.rs"
 
 [[include.rows]]
+pattern = "packages/superloop-lane/src/driver/agy/view.rs"
+
+[[include.rows]]
 pattern = "packages/superloop-lane/src/driver/claude/README.md"
 
 [[include.rows]]
@@ -3425,6 +3431,9 @@ pattern = "packages/superloop-lane/tests/routes_contract.rs"
 
 [[include.rows]]
 pattern = "packages/superloop-lane/tests/signin_home_contract.rs"
+
+[[include.rows]]
+pattern = "packages/superloop-lane/tests/support/client_stop.rs"
 
 [[include.rows]]
 pattern = "packages/superloop-lane/tests/support/entry.rs"

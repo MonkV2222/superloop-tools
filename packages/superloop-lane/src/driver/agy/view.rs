@@ -1,0 +1,400 @@
+//! Construct each view anew. Only the checked shell may release the client.
+use std::fs::File;
+use std::io::{self, Read as _};
+use std::os::fd::AsRawFd as _;
+use std::os::unix::fs::MetadataExt as _;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
+
+use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
+
+// Only fixed system tools run before the last exec. Pass arbitrary paths as
+// positional parameters, never as shell source. The channel closes before the
+// client runs, so a client exit code cannot impersonate a verifier refusal.
+const CHECK: &str = r#"
+set -eu
+ready=$1
+( set -C; : > /worker-root-test ) 2>/dev/null && exit 125
+shift
+while [[ $1 == mount ]]; do
+    [[ $(/usr/bin/stat -Lc '%d:%i' -- "$2") == "$3" ]] || exit 125
+    shift 3
+done
+[[ $1 == resolver && -f /etc/resolv.conf && /etc/resolv.conf -ef $2 ]] || exit 125
+: < /etc/resolv.conf
+shift 2
+while [[ $1 == absent ]]; do
+    [[ ! -e $2 && ! -L $2 ]] || exit 125
+    shift 2
+done
+[[ $1 == client && -x $2 && /proc/self/root -ef /proc/1/root ]] || exit 125
+shift
+printf V >&"$ready"
+exec {ready}>&-
+exec /usr/bin/env -u PWD -u SHLVL -u _ "$@"
+"#;
+
+#[derive(Debug)]
+pub(super) struct Proof {
+    channel: UnixStream,
+    // Leave a real, private negative control in place up to the acknowledgement.
+    _outside: tempfile::NamedTempFile,
+}
+
+impl Proof {
+    pub(super) fn confirm(mut self) -> Result<(), String> {
+        let mut byte = [0];
+        self.channel.read_exact(&mut byte).map_err(|error| {
+            if matches!(
+                error.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+            ) {
+                unavailable("inside check did not answer within 5 s")
+            } else {
+                unavailable(format!("inside check including /etc/resolv.conf: {error}"))
+            }
+        })?;
+        if byte != *b"V" {
+            return Err(unavailable("inside check failed"));
+        }
+        Ok(())
+    }
+}
+
+fn unavailable(error: impl std::fmt::Display) -> String {
+    format!("agy-view-unavailable: {error}")
+}
+
+#[derive(Default)]
+struct Mounts {
+    files: Vec<File>,
+    checks: Vec<std::ffi::OsString>,
+}
+
+pub(super) fn physical(path: &Path) -> io::Result<File> {
+    let root = File::open("/")?;
+    let relative = path.strip_prefix("/").map_err(io::Error::other)?;
+    let how = OpenHow::new()
+        .flags(OFlag::O_PATH | OFlag::O_CLOEXEC)
+        .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS);
+    Ok(File::from(openat2(&root, relative, how)?))
+}
+
+impl Mounts {
+    fn pin(&mut self, command: &mut Command, path: &Path, writable: bool) -> io::Result<&File> {
+        let file = physical(path)
+            .map_err(|error| io::Error::other(format!("{}: {error}", path.display())))?;
+        let metadata = file.metadata()?;
+        if metadata.is_dir() != writable || (!writable && !metadata.is_file()) {
+            return Err(io::Error::other("wrong mount source type"));
+        }
+        command
+            .arg(if writable {
+                "--bind-fd"
+            } else {
+                "--ro-bind-fd"
+            })
+            .arg(file.as_raw_fd().to_string())
+            .arg(path);
+        self.checks.push("mount".into());
+        self.checks.push(path.into());
+        self.checks
+            .push(format!("{}:{}", metadata.dev(), metadata.ino()).into());
+        self.files.push(file);
+        self.files
+            .last()
+            .ok_or_else(|| io::Error::other("missing mount descriptor"))
+    }
+}
+
+// A bind alias keeps the source device and inode even though its pathname changes.
+pub(super) fn check_workspace(owner: &Path, cwd: &Path, checkout: &File) -> Result<(), String> {
+    let identity = |path: &Path| {
+        physical(path)
+            .and_then(|fd| fd.metadata())
+            .map(|meta| (meta.dev(), meta.ino()))
+    };
+    let mut denied = Vec::new();
+    for ancestor in owner.ancestors().filter(|path| path.parent().is_some()) {
+        denied.push(identity(ancestor).map_err(unavailable)?);
+    }
+    let mut hidden = loop_home::worker_view::HIDDEN
+        .iter()
+        .map(|(leaf, _)| owner.join(leaf))
+        .collect::<Vec<_>>();
+    for entry in std::fs::read_dir(owner).map_err(unavailable)? {
+        let entry = entry.map_err(unavailable)?;
+        if entry.file_name().as_encoded_bytes().starts_with(b".") {
+            hidden.push(entry.path());
+        }
+    }
+    for path in hidden {
+        if cwd.starts_with(&path) {
+            continue;
+        }
+        match identity(&path) {
+            Ok(id) => denied.push(id),
+            Err(error)
+                if error.raw_os_error() == Some(nix::libc::ELOOP)
+                    || matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound
+                            | io::ErrorKind::NotADirectory
+                            | io::ErrorKind::PermissionDenied
+                    ) => {}
+            Err(error) => return Err(unavailable(error)),
+        }
+    }
+    let mut directory = checkout.try_clone().map_err(unavailable)?;
+    for parent in cwd.ancestors() {
+        if owner.starts_with(parent) {
+            break;
+        }
+        let meta = directory.metadata().map_err(unavailable)?;
+        if denied.contains(&(meta.dev(), meta.ino())) {
+            return Err(unavailable(format!(
+                "checkout alias at {}",
+                parent.display()
+            )));
+        }
+        directory = File::from(
+            openat2(
+                &directory,
+                "..",
+                OpenHow::new().flags(OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC),
+            )
+            .map_err(unavailable)?,
+        );
+    }
+    Ok(())
+}
+
+fn empty_root() -> Command {
+    let mut command = Command::new("/usr/bin/bwrap");
+    command.args([
+        "--die-with-parent",
+        "--unshare-pid",
+        "--unshare-ipc",
+        "--unshare-uts",
+        "--ro-bind",
+        "/usr",
+        "/usr",
+        "--ro-bind",
+        "/etc",
+        "/etc",
+        "--symlink",
+        "usr/bin",
+        "/bin",
+        "--symlink",
+        "usr/lib",
+        "/lib",
+        "--symlink",
+        "usr/lib64",
+        "/lib64",
+        "--dev",
+        "/dev",
+        "--proc",
+        "/proc",
+        "--tmpfs",
+        "/tmp",
+        "--tmpfs",
+        "/run",
+    ]);
+    command
+}
+
+// The host resolver service socket stays outside. A readable resolver
+// file only helps when libc has a DNS route after the service lookup.
+fn check_hosts_policy(config: &str) -> Result<(), String> {
+    for line in config.lines() {
+        let Some((table, sources)) = line.split('#').next().unwrap_or_default().split_once(':')
+        else {
+            continue;
+        };
+        if table.trim() == "hosts" {
+            let mut services = sources.split_ascii_whitespace();
+            if services.clone().any(|word| word == "resolve") && !services.any(|word| word == "dns")
+            {
+                return Err(unavailable(
+                    "/etc/nsswitch.conf: hosts needs dns alongside resolve because the resolver service socket is outside the view",
+                ));
+            }
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn resolver(mounts: &mut Mounts, command: &mut Command) -> Result<(), String> {
+    match std::fs::read_to_string("/etc/nsswitch.conf") {
+        Ok(config) => check_hosts_policy(&config)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(unavailable(format!("/etc/nsswitch.conf: {error}"))),
+    }
+    let resolver = std::fs::canonicalize("/etc/resolv.conf")
+        .and_then(|path| {
+            if ![
+                "/etc",
+                "/run/systemd/resolve",
+                "/run/NetworkManager",
+                "/run/resolvconf",
+            ]
+            .iter()
+            .any(|base| path.starts_with(base))
+            {
+                return Err(io::Error::other("unexpected resolver location"));
+            }
+            mounts.pin(command, &path, false)?;
+            Ok(path)
+        })
+        .map_err(|error| unavailable(format!("/etc/resolv.conf: {error}")))?;
+    mounts.checks.push("resolver".into());
+    mounts.checks.push(resolver.into());
+    Ok(())
+}
+
+fn sibling_controls(command: &mut Command, selected: &Path) -> Result<(), String> {
+    let registered = selected
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(|| unavailable("missing registered root"))?;
+    let active = selected
+        .parent()
+        .ok_or_else(|| unavailable("missing registered parent"))?;
+    for entry in std::fs::read_dir(registered).map_err(unavailable)? {
+        let path = entry.map_err(unavailable)?.path();
+        if path != active {
+            command.arg("absent").arg(path);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn command(selected: &Path, cwd: &Path, run: &Path) -> Result<(Command, Proof), String> {
+    let owner = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| unavailable("missing account root"))?;
+    let plan = loop_home::worker_view::plan(&owner, selected, cwd, run).map_err(unavailable)?;
+    let vendor = lane_lifecycle::execution_settings::command("agy")?;
+    let program = Path::new(vendor.get_program());
+    if program.file_name().is_none_or(|name| name != "agy") || vendor.get_args().len() != 0 {
+        return Err(unavailable("configure a direct absolute agy executable"));
+    }
+    if !Path::new("/usr/bin/bwrap").is_file() {
+        return Err(unavailable("install bubblewrap with descriptor mounts"));
+    }
+    let mut command = empty_root();
+    super::isolated_environment(&mut command, selected, run)?;
+    for (key, value) in vendor.get_envs() {
+        if let Some(value) = value {
+            command.env(key, value);
+        }
+    }
+    let mut mounts = Mounts::default();
+    let checkout = mounts
+        .pin(&mut command, &plan.work, true)
+        .map_err(unavailable)?;
+    check_workspace(&owner, cwd, checkout)?;
+    for path in [&plan.client, &plan.scratch[0], &plan.scratch[1]] {
+        mounts
+            .pin(&mut command, path, true)
+            .map_err(|error| unavailable(format!("{}: {error}", path.display())))?;
+    }
+    let charter = crate::signin_home::charter(&owner, None).map_err(unavailable)?;
+    mounts
+        .pin(&mut command, &charter, false)
+        .map_err(unavailable)?;
+    mounts
+        .pin(&mut command, &run.join("agy-session-settings.json"), false)
+        .map_err(unavailable)?;
+    if !loop_home::worker_view::separate_program(&owner, program) {
+        return Err(unavailable(format!(
+            "select a separate installed agy executable: {}",
+            program.display()
+        )));
+    }
+    mounts
+        .pin(&mut command, program, false)
+        .map_err(unavailable)?;
+    let outside = tempfile::NamedTempFile::new_in(run).map_err(unavailable)?;
+    resolver(&mut mounts, &mut command)?;
+    let (parent, child) = UnixStream::pair().map_err(unavailable)?;
+    parent
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .map_err(unavailable)?;
+    command
+        .args(["--remount-ro", "/"])
+        .arg("--chdir")
+        .arg(cwd)
+        .args([
+            "--",
+            "/usr/bin/bash",
+            "--noprofile",
+            "--norc",
+            "-c",
+            CHECK,
+            "worker-view",
+        ])
+        .arg(child.as_raw_fd().to_string())
+        .args(mounts.checks);
+    sibling_controls(&mut command, selected)?;
+    for (leaf, _) in loop_home::worker_view::HIDDEN {
+        if !selected.starts_with(owner.join(leaf))
+            && !charter.starts_with(owner.join(leaf))
+            && !cwd.starts_with(owner.join(leaf))
+            && !run.starts_with(owner.join(leaf))
+            && !program.starts_with(owner.join(leaf))
+        {
+            command.arg("absent").arg(owner.join(leaf));
+        }
+    }
+    command
+        .arg("absent")
+        .arg(loop_home::registry_path(None, &owner))
+        .arg("absent")
+        .arg(outside.path())
+        .arg("absent")
+        .arg("/run/host")
+        .arg("absent")
+        .arg("/sysroot")
+        .arg("client")
+        .arg(program);
+    let mut pins: Vec<std::os::fd::OwnedFd> = mounts.files.into_iter().map(Into::into).collect();
+    pins.push(child.into());
+    loop_home::CommandDescriptors::inherit(pins)
+        .and_then(|descriptors| descriptors.configure(&mut command))
+        .map_err(unavailable)?;
+    Ok((
+        command,
+        Proof {
+            channel: parent,
+            _outside: outside,
+        },
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    /// ´claim:superlooplane:resolver-service-needs-a-direct-fallback´
+    /// ´test:unit:resolver-service-needs-a-direct-fallback´
+    #[test]
+    fn resolver_service_needs_a_direct_fallback() {
+        for row in [
+            "hosts: resolve",
+            "hosts: resolve # dns",
+            "hosts: files resolve [!UNAVAIL=return]",
+        ] {
+            assert!(super::check_hosts_policy(row).is_err());
+        }
+        for row in [
+            "hosts: files dns",
+            "hosts: files dns resolve",
+            "hosts: resolve [!UNAVAIL=return] dns",
+            "passwd: resolve",
+        ] {
+            assert!(super::check_hosts_policy(row).is_ok());
+        }
+    }
+}

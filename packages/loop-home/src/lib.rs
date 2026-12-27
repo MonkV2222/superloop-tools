@@ -26,6 +26,7 @@ pub mod registry;
 pub mod runner;
 pub mod verify;
 pub mod waits;
+pub mod worker_view;
 pub mod workers_settings;
 
 /// Version of the protected boxed driver-entry argument interface.

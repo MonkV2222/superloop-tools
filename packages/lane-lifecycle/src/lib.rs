@@ -196,8 +196,12 @@ fn monitor_file(run_dir: &Path) -> PathBuf {
 }
 
 /// Signals that ask the driver to stop, with the word the evidence records.
-const FORWARDED_SIGNALS: [(Signal, &str); 2] =
-    [(Signal::SIGTERM, "SIGTERM"), (Signal::SIGINT, "SIGINT")];
+const FORWARDED_SIGNALS: [(Signal, &str); 4] = [
+    (Signal::SIGTERM, "SIGTERM"),
+    (Signal::SIGINT, "SIGINT"),
+    (Signal::SIGHUP, "SIGHUP"),
+    (Signal::SIGQUIT, "SIGQUIT"),
+];
 
 static FORWARDED_SIGNAL: AtomicI32 = AtomicI32::new(0);
 static SIGNAL_WATCH: OnceLock<bool> = OnceLock::new();
@@ -270,6 +274,14 @@ pub trait Backend {
     ///
     /// Names the program or backend-specific configuration that refused.
     fn command(&self, config: &Config, run_dir: &Path) -> Result<Command, String>;
+
+    /// Wait for a mandatory inside check while group cleanup is armed.
+    ///
+    /// # Errors
+    /// Names a launch boundary that could not be established.
+    fn confirm_spawn(&self) -> Result<(), String> {
+        Ok(())
+    }
 
     /// True when authority selection must precede the host pool reading.
     fn pool_selection_required(&self) -> bool {
@@ -4331,7 +4343,7 @@ fn epoch_millis() -> Option<u64> {
 /// running and unsupervised: nothing else knows that process, so the step goes
 /// on producing with no monitor, no budget, and no report (measured: a
 /// `SIGTERM` to a lane driver ended the driver and left its `codex exec` child
-/// alive). Blocking the two signals and reading them from a thread that does
+/// alive). Blocking the stop signals and reading them from a thread that does
 /// nothing but record the arrival keeps the monitor loop the single place that
 /// stops a child, and it needs no signal handler, whose only safe act would be
 /// this same store. `std::process::Command` restores an empty mask in each
@@ -4343,10 +4355,23 @@ fn epoch_millis() -> Option<u64> {
 /// to run the step at all.
 fn install_termination_watch() -> bool {
     let mut watched = SigSet::empty();
+    let mut active = false;
     for (signal, _name) in FORWARDED_SIGNALS {
-        watched.add(signal);
+        // Linux sigwait can consume a blocked ignored signal. Preserve
+        // dispositions inherited from nohup and background shells.
+        #[allow(unsafe_code)]
+        let ignored = unsafe {
+            let mut action = std::mem::MaybeUninit::<libc::sigaction>::uninit();
+            // SAFETY: null requests a read only. Success initializes the output.
+            libc::sigaction(signal as i32, std::ptr::null(), action.as_mut_ptr()) == 0
+                && action.assume_init().sa_sigaction == libc::SIG_IGN
+        };
+        if !ignored {
+            watched.add(signal);
+            active = true;
+        }
     }
-    if watched.thread_block().is_err() {
+    if !active || watched.thread_block().is_err() {
         return false;
     }
     *SIGNAL_WATCH.get_or_init(|| {
@@ -4938,6 +4963,31 @@ fn context_record_line(context: ContextUse, turn: u64, event_end: u64, at: &str)
     )
 }
 
+/// Place a new driver child in a session without the owner's controlling tty.
+/// The session leader also leads the process group used by cancellation.
+#[allow(unsafe_code)]
+pub fn private_session(command: &mut Command) {
+    use std::os::unix::process::CommandExt as _;
+    // Both launch sites spawn synchronously on the supervising thread.
+    // Linux ties the death notification to that thread, even before exec.
+    let parent = nix::unistd::getpid();
+    // SAFETY: only async-signal-safe session, process and error operations
+    // and a direct Linux prctl with integer arguments run between fork and exec.
+    unsafe {
+        command.pre_exec(move || {
+            nix::unistd::setsid()?;
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // A death before registration has already reparented this child.
+            if nix::unistd::getppid() != parent {
+                return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+            }
+            Ok(())
+        });
+    }
+}
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn run_child(
     backend: &dyn Backend,
@@ -4983,8 +5033,7 @@ fn run_child(
             .map_err(|error| format!("step subreaper: {error}"))?;
     }
     if backend.isolate_process_group() {
-        use std::os::unix::process::CommandExt as _;
-        command.process_group(0);
+        private_session(&mut command);
     }
     if backend.boxed_runtime() {
         let attempt_end = run_dir.join(".attempt-end");
@@ -5016,6 +5065,7 @@ fn run_child(
         ))
         .spawn()
         .map_err(|error| format!("spawn {program}: {error}"))?;
+    drop(command);
     let mut group = ChildGroupGuard {
         diagnostics: &diagnostics,
         lock,
@@ -5032,6 +5082,7 @@ fn run_child(
     // one-line lock every earlier run wrote and recovery reads it as it always
     // did.
     let _ignored = lock.record_child(child.id());
+    backend.confirm_spawn()?;
     let mut monitor = BudgetMonitor::new(config.budget, start.monotonic, starting_size);
     let monitor_file = monitor_file(run_dir);
     let mut gateway_watch = config.gateway_lane().and_then(|lane| {
