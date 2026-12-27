@@ -298,7 +298,7 @@ fn driver_budget_kills_entered_client_through_both_relays() {
     }
     let survived = directory.path().join("client-survived");
     let script = format!(
-        "exec python3 -c 'import os, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); open(\"{}\", \"w\").write(str(os.getpid())); time.sleep(4); open(\"{}\", \"w\").write(\"survived\")'",
+        "exec python3 -c 'import os, signal, time; from pathlib import Path; signal.signal(signal.SIGTERM, signal.SIG_IGN); ready = Path(\"{}\"); pending = ready.with_suffix(\".tmp\"); pending.write_text(str(os.getpid())); pending.replace(ready); time.sleep(4); open(\"{}\", \"w\").write(\"survived\")'",
         ready.display(),
         survived.display()
     );
