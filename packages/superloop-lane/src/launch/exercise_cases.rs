@@ -1225,6 +1225,9 @@ pub mod tests {
                 .args(["init", "-q", "--bare", "--template="])
                 .arg(&bare),
         );
+        // The byte-audit case mutates this file. Supply it even on hosts
+        // without the distribution's sample repository template.
+        std::fs::write(bare.join("description"), b"fixture repository\n").expect("description");
         let work = fixture.path().join("work");
         fixture_command(fixture_git().args(["init", "-q", "--template="]).arg(&work));
         std::fs::write(work.join("note"), b"preserved commit\n").expect("note");
