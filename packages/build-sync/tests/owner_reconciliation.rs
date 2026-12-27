@@ -6,6 +6,7 @@
 //! | Test | Area | Claim |
 //! |------|------|-------|
 //! | [`the_repository_owner_surface_reconciles_in_both_directions`] | owners | The declared partition attributes every live path exactly once to the 34 manifest owners and the crateless repository owner, with the declared shape exclusions and imported owners added without partitions; its 62 crate-to-crate may-cite rows equal internal path dependencies, its eleven edges to imported owners are declaration-authoritative and reach no partition of this tree, thirteen edges reach the crateless repository owner, and no imported owner receives a manifest edge. |
+//! | [`conditional_tables_are_host_independent`] | owners | All dependency kinds contribute across target conditions. |
 
 //! Repository owner-partition and manifest-reach integration tests.
 
@@ -131,6 +132,49 @@ fn reconcile_partition(plan: &ExecutionPlan) -> BTreeMap<PathBuf, String> {
     owner_by_directory
 }
 
+fn dependency_tables(manifest: &toml::Table) -> impl Iterator<Item = &toml::Table> {
+    let targets = manifest
+        .get("target")
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flat_map(toml::Table::values)
+        .filter_map(toml::Value::as_table);
+    std::iter::once(manifest)
+        .chain(targets)
+        .flat_map(|section| {
+            DEPENDENCY_TABLES
+                .iter()
+                .filter_map(move |name| section.get(*name).and_then(toml::Value::as_table))
+        })
+}
+
+/// ´test:integration:conditional-tables-are-host-independent´
+#[test]
+fn conditional_tables_are_host_independent() {
+    let member: toml::Table = toml::from_str(
+        r#"
+        [dependencies]
+        common.workspace = true
+        [target.'cfg(unix)'.dev-dependencies]
+        helper = { path = "../helper" }
+        [target.'cfg(windows)'.build-dependencies]
+        builder.workspace = true
+        [target.wasm32-unknown-unknown.dependencies]
+        common.workspace = true
+        outside = "1"
+        "#,
+    )
+    .expect("member manifest");
+    let names: Vec<_> = dependency_tables(&member)
+        .flat_map(toml::Table::keys)
+        .map(String::as_str)
+        .collect();
+    assert_eq!(names.len(), 5);
+    for name in ["common", "helper", "builder", "outside"] {
+        assert!(names.contains(&name), "{name}");
+    }
+}
+
 fn manifest_reach(
     root: &Path,
     plan: &ExecutionPlan,
@@ -154,14 +198,7 @@ fn manifest_reach(
             .expect("source owner");
         let member_manifest = manifest(&root.join(package.directory()).join("Cargo.toml"));
 
-        for table_name in DEPENDENCY_TABLES {
-            let Some(dependencies) = member_manifest
-                .get(table_name)
-                .and_then(toml::Value::as_table)
-            else {
-                continue;
-            };
-
+        for dependencies in dependency_tables(&member_manifest) {
             for (dependency_name, dependency) in dependencies {
                 let Some(dependency) = dependency.as_table() else {
                     continue;
