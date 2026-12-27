@@ -43,7 +43,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - `superloop-install --destdir /` replaces live files without asking for a release. `superloop-install` refuses `--destdir /` and equivalent `DESTDIR` values with `live_destdir` before writing. Use a separate staging directory for a rehearsal. (``prob:build:install-primitive-follow-ups``)
 
-- For host Claude, the driver ends programs a step leaves in its process group, even after ordinary exit. It keeps the completed result and records `cleanup-incomplete` in `stderr.txt` if reaping exceeds three seconds. Private entries have two seconds to forward termination. Helpers in the private client’s group can survive ordinary exit. Detached helpers and programs started in another container can survive.
+- For host Claude, the driver ends programs a step leaves in its process group, even after ordinary exit. If permission is denied or reaping reaches its three-second limit, the result stands and the report adds `cleanup=incomplete visible_pids=N`. Hold harvest and redispatch until the group named in `stderr.txt` is clear. Private entries have two seconds to forward termination. Helpers in the private client’s group can survive ordinary exit. Detached helpers and programs started in another container can survive.
 
 - My laptop slept, and a worker's ssh wait never came back. Worker SSH connections now detect a silent server after about two minutes. (``prob:homes:provisioned-node-stanza-carries-a-keepalive``)
 
