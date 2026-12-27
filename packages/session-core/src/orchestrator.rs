@@ -1504,6 +1504,8 @@ pub fn run_in(
     output
 }
 
+// Audience refusal suppresses ordinary timing. Internal failures, including the
+// adapter panic record, still go to the required error channel.
 fn log_slow_run(state_dir: &Path, input: &SessionInput, start: Instant, elapsed: Duration) {
     if !input.refused_audience && elapsed > SLOW_RUN {
         let mut record = Map::from_iter([(

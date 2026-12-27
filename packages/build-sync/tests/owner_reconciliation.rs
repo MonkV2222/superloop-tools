@@ -173,6 +173,28 @@ fn conditional_tables_are_host_independent() {
     for name in ["common", "helper", "builder", "outside"] {
         assert!(names.contains(&name), "{name}");
     }
+    let workspace =
+        toml::from_str("builder = { path = 'packages/builder' }").expect("root entries");
+    let owners = BTreeMap::from([
+        (PathBuf::from("packages/helper"), "helper".to_owned()),
+        (PathBuf::from("packages/builder"), "builder".to_owned()),
+    ]);
+    let mut edges = BTreeSet::new();
+    add_member_edges(
+        &mut edges,
+        "consumer",
+        Path::new("packages/consumer"),
+        &member,
+        &workspace,
+        &owners,
+    );
+    assert_eq!(
+        edges,
+        BTreeSet::from([
+            ("consumer".to_owned(), "helper".to_owned()),
+            ("consumer".to_owned(), "builder".to_owned())
+        ])
+    );
 }
 
 fn manifest_reach(
@@ -198,44 +220,61 @@ fn manifest_reach(
             .expect("source owner");
         let member_manifest = manifest(&root.join(package.directory()).join("Cargo.toml"));
 
-        for dependencies in dependency_tables(&member_manifest) {
-            for (dependency_name, dependency) in dependencies {
-                let Some(dependency) = dependency.as_table() else {
-                    continue;
-                };
-                let inherited = dependency
-                    .get("workspace")
-                    .and_then(toml::Value::as_bool)
-                    .unwrap_or_default();
-                let declared_path = if inherited {
-                    workspace_dependencies
-                        .get(dependency_name)
-                        .and_then(toml::Value::as_table)
-                        .and_then(|entry| entry.get("path"))
-                        .and_then(toml::Value::as_str)
-                        .map(PathBuf::from)
-                } else {
-                    dependency
-                        .get("path")
-                        .and_then(toml::Value::as_str)
-                        .map(|path| package.directory().join(path))
-                };
-                let Some(target) = declared_path
-                    .as_deref()
-                    .map(normalize)
-                    .and_then(|path| internal_by_directory.get(&path))
-                else {
-                    continue;
-                };
+        add_member_edges(
+            &mut derived_reach,
+            source,
+            package.directory(),
+            &member_manifest,
+            workspace_dependencies,
+            &internal_by_directory,
+        );
+    }
+    derived_reach
+}
 
-                if source != target {
-                    derived_reach.insert((source.clone(), target.clone()));
-                }
+fn add_member_edges(
+    derived_reach: &mut BTreeSet<(String, String)>,
+    source: &str,
+    directory: &Path,
+    member: &toml::Table,
+    workspace: &toml::Table,
+    owners: &BTreeMap<PathBuf, String>,
+) {
+    for dependencies in dependency_tables(member) {
+        for (dependency_name, dependency) in dependencies {
+            let Some(dependency) = dependency.as_table() else {
+                continue;
+            };
+            let inherited = dependency
+                .get("workspace")
+                .and_then(toml::Value::as_bool)
+                .unwrap_or_default();
+            let declared_path = if inherited {
+                workspace
+                    .get(dependency_name)
+                    .and_then(toml::Value::as_table)
+                    .and_then(|entry| entry.get("path"))
+                    .and_then(toml::Value::as_str)
+                    .map(PathBuf::from)
+            } else {
+                dependency
+                    .get("path")
+                    .and_then(toml::Value::as_str)
+                    .map(|path| directory.join(path))
+            };
+            let Some(target) = declared_path
+                .as_deref()
+                .map(normalize)
+                .and_then(|path| owners.get(&path))
+            else {
+                continue;
+            };
+
+            if source != target.as_str() {
+                derived_reach.insert((source.to_owned(), target.clone()));
             }
         }
     }
-
-    derived_reach
 }
 
 /// The declared partition attributes every live path exactly once to the

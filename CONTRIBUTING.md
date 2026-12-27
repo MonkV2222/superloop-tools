@@ -14,6 +14,8 @@ Make each commit of an authorized step a named Conventional Commit with a body e
 
 ## Text, code and declarations · `sec:contributing:text-and-declarations`
 
+Give a byte-exact or CRLF fixture its own `-text` row in ``.gitattributes``.
+
 Before a refusal's next step is written or accepted, trace it for each reader through the refusing program. Can that reader take the step while the cause persists, and has it the standing to?
 
 State contracts timelessly and keep dated measurements in records and release history under (`rule:contributing:public-text-describes-no-installation`). Keep each prose paragraph on one physical line. Public fixtures and examples carry fictional values, never credentials or an estate's private identifiers. Compatibility readers, aliases and shims are defects under the repository's pre-1.0 policy (`sec:publictools:versioning`).
