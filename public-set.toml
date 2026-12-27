@@ -10,6 +10,9 @@ reason = "Private build resolution supplied beside the public source"
 reserved = true
 
 [[include.rows]]
+pattern = ".gitattributes"
+
+[[include.rows]]
 pattern = ".gitignore"
 
 [[include.rows]]
