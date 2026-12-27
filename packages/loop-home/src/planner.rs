@@ -174,6 +174,7 @@ pub fn entry_plan(
         term,
         lang,
         io,
+        false,
     )
 }
 
@@ -191,6 +192,7 @@ pub(crate) fn entry_plan_with_host_priority(
     term: &str,
     lang: &str,
     io: IoMode,
+    codex_renew: bool,
 ) -> EntryPlan {
     entry_plan_inner(
         record,
@@ -205,6 +207,7 @@ pub(crate) fn entry_plan_with_host_priority(
         io,
         false,
         true,
+        codex_renew,
     )
 }
 
@@ -233,6 +236,7 @@ pub(crate) fn verify_entry_plan(
         term,
         lang,
         IoMode::Capture,
+        false,
         false,
         false,
     )
@@ -265,6 +269,7 @@ pub(crate) fn driver_launch_plan(
         IoMode::Inherit,
         true,
         true,
+        false,
     )
 }
 
@@ -283,6 +288,7 @@ fn entry_plan_inner(
     io: IoMode,
     direct_argv: bool,
     ensure: bool,
+    codex_renew: bool,
 ) -> EntryPlan {
     let home = home_text(record);
     let custody_step = custody.map_or_else(String::new, |custody| {
@@ -443,10 +449,15 @@ fn entry_plan_inner(
     };
     let shell = if ensure { "sh" } else { "/bin/sh" };
     let watched = crate::runner::watched_literal();
+    let renew_grace = if codex_renew {
+        " --codex-renew-grace"
+    } else {
+        ""
+    };
     let stop_report = report_path.with_extension("signals").join("stop");
     let stop_argument = shell_word(&stop_report.to_string_lossy());
     let outer_script = format!(
-        "set -e\nh={}\n{}if [ -d \"$h/private\" ]; then h=\"$h/private\"; fi\nt=$({mktemp} -d /tmp/superloop.XXXXXX)\ncleanup() {{\n    {rm} -rf \"$t\"\n}}\ntrap cleanup EXIT\n{cat} /etc/passwd > \"$t/passwd\"\nprintf '%s\\n' {}\"$h\"{} >> \"$t/passwd\"\n{cat} /etc/group > \"$t/group\"\nprintf '%s\\n' {} >> \"$t/group\"\n{mkdir} -p \"$t/ssh_config.d\"\nset +e\nchild=\nsignal=\nforward() {{\n    signal=$1\n    interrupted=yes\n    if [ -n \"$child\" ]; then kill -s \"$signal\" \"$child\" 2>/dev/null || :; fi\n}}\ntrap 'forward TERM' TERM\ntrap 'forward INT' INT\ntrap 'forward HUP' HUP\ntrap 'forward QUIT' QUIT\nexec 9<&0\n{} _supervise-command {watched} {stop_argument} {unshare} -m {shell} -c {} {shell} \"$t\" \"$h\"{} <&9 9<&- &\nchild=$!\nexec 9<&-\nif [ -n \"$signal\" ]; then forward \"$signal\"; fi\nwhile :; do\n    interrupted=\n    wait \"$child\"\n    rc=$?\n    [ -n \"$interrupted\" ] || break\ndone\nset -e\n{rm} -rf \"$t\"\ntrap - EXIT\nexit \"$rc\"",
+        "set -e\nh={}\n{}if [ -d \"$h/private\" ]; then h=\"$h/private\"; fi\nt=$({mktemp} -d /tmp/superloop.XXXXXX)\ncleanup() {{\n    {rm} -rf \"$t\"\n}}\ntrap cleanup EXIT\n{cat} /etc/passwd > \"$t/passwd\"\nprintf '%s\\n' {}\"$h\"{} >> \"$t/passwd\"\n{cat} /etc/group > \"$t/group\"\nprintf '%s\\n' {} >> \"$t/group\"\n{mkdir} -p \"$t/ssh_config.d\"\nset +e\nchild=\nsignal=\nforward() {{\n    signal=$1\n    interrupted=yes\n    if [ -n \"$child\" ]; then kill -s \"$signal\" \"$child\" 2>/dev/null || :; fi\n}}\ntrap 'forward TERM' TERM\ntrap 'forward INT' INT\ntrap 'forward HUP' HUP\ntrap 'forward QUIT' QUIT\nexec 9<&0\n{} _supervise-command {watched} {stop_argument}{renew_grace} {unshare} -m {shell} -c {} {shell} \"$t\" \"$h\"{} <&9 9<&- &\nchild=$!\nexec 9<&-\nif [ -n \"$signal\" ]; then forward \"$signal\"; fi\nwhile :; do\n    interrupted=\n    wait \"$child\"\n    rc=$?\n    [ -n \"$interrupted\" ] || break\ndone\nset -e\n{rm} -rf \"$t\"\ntrap - EXIT\nexit \"$rc\"",
         shell_word(&home),
         ensure_line,
         single_literal(&passwd_prefix),
@@ -476,7 +487,15 @@ fn entry_plan_inner(
         inner_script,
         outer_script,
         command: if ensure {
-            CommandSpec::new("enter", argv, io)
+            CommandSpec::new(
+                if codex_renew {
+                    "enter-codex-renew"
+                } else {
+                    "enter"
+                },
+                argv,
+                io,
+            )
         } else {
             CommandSpec::new("verify-entry", argv, io)
         },

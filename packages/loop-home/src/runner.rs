@@ -195,6 +195,8 @@ impl Runner for ProcessRunner {
 }
 
 impl ProcessRunner {
+    // Keep signal relay and the spawned command in one operation.
+    #[allow(clippy::too_many_lines)]
     fn run_command(
         request: &CommandSpec,
         owner_report: Option<&Path>,
@@ -221,6 +223,16 @@ impl ProcessRunner {
             })
         } else {
             (owner_report, argv)
+        };
+        let renew_grace = request.label == "enter-codex-renew"
+            || (watched.is_some()
+                && argv
+                    .first()
+                    .is_some_and(|word| word == "--codex-renew-grace"));
+        let argv = if watched.is_some() && renew_grace && request.label != "enter-codex-renew" {
+            &argv[1..]
+        } else {
+            argv
         };
         let Some(program) = argv.first() else {
             return Err(RunError {
@@ -264,6 +276,7 @@ impl ProcessRunner {
                     let mut signals = signals::Signals::new(watched)?;
                     signals.stop_report = stop_report.map(Path::to_path_buf);
                     signals.relay = watched.is_some();
+                    signals.renew_grace = renew_grace;
                     signals.prepare(&mut command);
                     request.descriptors.configure(&mut command)?;
                     let mut child = command.spawn()?;
@@ -314,9 +327,64 @@ pub(crate) fn publication_error(error: &io::Error) -> crate::LoopError {
 mod descriptor_tests {
     use super::*;
     use nix::fcntl::{FcntlArg, FdFlag, fcntl};
-    use std::io::Write as _;
+    use std::io::{Read as _, Write as _};
     use std::os::fd::{AsFd as _, AsRawFd as _, OwnedFd};
     use std::os::unix::net::UnixStream;
+
+    /// # Panics
+    /// Panics if ordinary entry loses the private socket carried as stdin.
+    /// ´claim:loophome:ordinary-entry-carries-private-socket´
+    /// ´test:unit:ordinary-entry-carries-private-socket-on-stdin´
+    #[test]
+    fn ordinary_entry_carries_private_socket_on_stdin() {
+        let record = crate::LoopRecord {
+            name: "keeper".to_owned(),
+            uid: 41_002,
+            home: "/synthetic/keeper".into(),
+            launch: "/synthetic/launch".into(),
+            session: None,
+            door_floor: None,
+        };
+        let plan = crate::entry_plan(
+            &record,
+            Path::new("/synthetic/superloop"),
+            Path::new("/synthetic/owner"),
+            Path::new("/synthetic/report"),
+            None,
+            &[],
+            &[
+                "/bin/sh".to_owned(),
+                "-c".to_owned(),
+                "printf framed >&0".to_owned(),
+            ],
+            "dumb",
+            "C",
+            IoMode::Inherit,
+        );
+        assert_eq!(plan.command.io, IoMode::Inherit);
+        assert!(plan.outer_script.contains("exec 9<&0"));
+        assert!(plan.outer_script.contains("<&9 9<&-"));
+
+        let (mut owner, child) = UnixStream::pair().expect("private socket");
+        owner
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("socket bound");
+        let mut request = CommandSpec::new(
+            "entry-fixture",
+            vec![
+                "/bin/sh".to_owned(),
+                "-c".to_owned(),
+                "printf framed >&0".to_owned(),
+            ],
+            IoMode::Inherit,
+        );
+        request.descriptors = CommandDescriptors::default().with_input(child.into());
+        let result = ProcessRunner.run(&request).expect("entered command");
+        assert_eq!(result.status, 0);
+        let mut frame = [0; 6];
+        owner.read_exact(&mut frame).expect("private frame");
+        assert_eq!(&frame, b"framed");
+    }
 
     /// # Panics
     /// Panics if the descriptor fixture or its custody assertions fail.
