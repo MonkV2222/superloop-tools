@@ -163,9 +163,11 @@ fn question_digest(bytes: &[u8]) -> String {
     request_core::request_id(bytes)
 }
 
-/// Test-selectable sink over one helper-shaped byte transport. The installed
-/// hook constructs `RoutedJournal` directly and never selects this wrapper.
-/// Activation conditions: `prob:permissiontriage:activate-addressed-hook`.
+/// Test-selectable sink over one helper-shaped byte transport.
+///
+/// The installed hook constructs `RoutedJournal` directly and never selects
+/// this wrapper. Activation conditions are in
+/// (`[TOOLS-prob:permissiontriage:activate-addressed-hook]`).
 pub struct AddressedHookSink<F> {
     routed: RoutedJournal,
     transport: F,
@@ -222,7 +224,7 @@ fn operation_id(
     Ok(identity)
 }
 
-fn uncertain_note(may_have_used_approval: bool) -> &'static str {
+const fn uncertain_note(may_have_used_approval: bool) -> &'static str {
     if may_have_used_approval {
         "approval may have been used"
     } else {
@@ -488,7 +490,8 @@ fn refusal(error: Error) -> AddressedHookReply {
 ///
 /// The permission owner applies its existing addressed transitions. The
 /// installed helper argument router cannot reach this library entry.
-/// Activation conditions: `prob:permissiontriage:activate-addressed-hook`.
+/// Activation conditions are in
+/// (`[TOOLS-prob:permissiontriage:activate-addressed-hook]`).
 ///
 /// # Errors
 /// Every refusal is returned as a typed answer, including uncertain commit.
