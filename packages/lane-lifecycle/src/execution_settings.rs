@@ -1,6 +1,7 @@
 //! Executable selectors transported by the trusted entry to a driver.
 
 use std::fmt::Write as _;
+use std::io::Write as _;
 use std::path::Path;
 use std::process::Command;
 
@@ -121,6 +122,20 @@ impl Prepared {
         self.0.get_args().next().is_none()
     }
 
+    /// Identify an explicit staging selector in the protected vector.
+    #[must_use]
+    pub fn host_view(&self) -> bool {
+        self.0.get_args().any(|arg| arg == "--superloop-host-view")
+    }
+
+    /// Accept only the staging selector, never vendor overrides.
+    #[must_use]
+    pub fn view_only(&self) -> bool {
+        self.0
+            .get_args()
+            .eq([std::ffi::OsStr::new("--superloop-host-view")])
+    }
+
     /// Transport explicit assignments into the isolated launcher.
     pub fn copy_environment(&self, target: &mut Command) {
         for (key, value) in self.0.get_envs() {
@@ -134,13 +149,17 @@ impl Prepared {
     ///
     /// # Errors
     /// Returns the launch error before any protocol exchange.
-    pub fn spawn_probe(mut self) -> std::io::Result<std::process::Child> {
+    pub fn spawn_probe(mut self, capture: bool) -> std::io::Result<std::process::Child> {
         use std::process::Stdio;
 
         self.0
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped());
+            .stderr(if capture {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            });
         crate::private_session(&mut self.0);
         self.0.spawn()
     }
@@ -240,13 +259,14 @@ pub(crate) fn annotate(report: &mut Vec<u8>, evidence: &Value) {
     if report.last() == Some(&b'\n') {
         report.pop();
     }
-    report.extend_from_slice(
-        format!(
-            " backend_program={} settings={} settings_sha256={digest}\n",
-            token(program),
-            token(path)
-        )
-        .as_bytes(),
+    if let Some(route @ ("view" | "legacy")) = evidence["codex_route"].as_str() {
+        let _written = write!(report, " codex_route={route}");
+    }
+    let _written = writeln!(
+        report,
+        " backend_program={} settings={} settings_sha256={digest}",
+        token(program),
+        token(path)
     );
 }
 

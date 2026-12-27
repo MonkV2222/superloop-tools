@@ -342,19 +342,27 @@ impl Prepared {
         }
         let program = executable_snapshot(bytes)?;
         let companion = executable_snapshot(&host)?;
-        let environment = podman_environment(home)?;
         let probe =
             |file: &fs::File, args: Vec<String>, name| -> Result<(String, Value), LaneError> {
+                let outside = crate::driver::Outside::new().map_err(|_| {
+                    LaneError::input("codex-outside-private", "probe directory unavailable")
+                })?;
                 let mut spec = child(
                     Path::new(&format!("/proc/self/fd/{}", file.as_raw_fd())),
                     args,
-                    &environment,
-                    home,
+                    &outside.environment,
+                    &outside.cwd,
                     30,
                     name,
                 );
                 spec.inherited_fd = Some(file.as_raw_fd());
-                Ok((checked_output(&spec, None)?, spec.preview()))
+                let answer = checked_output(&spec, None)?;
+                let mut record = spec.preview();
+                record["cwd"] = json!("<private-checkout>");
+                for key in ["HOME", "CODEX_HOME", "GIT_CEILING_DIRECTORIES"] {
+                    record["environment"][key] = json!("<private-outside>");
+                }
+                Ok((answer, record))
             };
         let (version, version_check) = probe(&program, vec!["--version".into()], "codex-version")?;
         let words: Vec<_> = version.split_whitespace().collect();

@@ -74,6 +74,22 @@ fn session_roots(source: &str) -> Result<Vec<PathBuf>> {
         .collect()
 }
 
+pub(crate) fn host_client_mode(home: &Path) -> Result<()> {
+    repair::SelectedHome::hold(home)
+        .map(drop)
+        .map_err(|reason| reason.replace("bound-roots-config-", "codex-view-home-"))
+}
+
+pub(crate) fn reading_snapshot(home: &Path, name: &str) -> Result<String> {
+    repair::SelectedHome::hold(home)?.private_reading(name)
+}
+
+pub(crate) fn catalogue_snapshot(home: &Path) -> Result<String> {
+    repair::SelectedHome::hold(home)?
+        .read("models_cache.json")?
+        .ok_or_else(|| "codex-catalogue-absent".into())
+}
+
 pub(crate) fn codex_roots(home: &Path) -> Result<Vec<PathBuf>> {
     let held = repair::SelectedHome::hold(home)?;
     session_roots(&held.read("config.toml")?.unwrap_or_default())
@@ -1064,12 +1080,6 @@ fn stage_home(settings: &Settings) -> Result<StagedHome> {
     }
 }
 
-fn codex_probe_advice(home: &str, probe: &str) -> String {
-    format!(
-        "Owner: sign in once in the canonical mode-0700 root with CODEX_HOME={home} superloop-runtime exec -- login; prepare again to bind the lane home, then probe with the roster's explicit model and effort:\nCODEX_HOME={home} superloop-runtime exec -- exec -m MODEL --effort EFFORT -C {probe} --skip-git-repo-check -s read-only 'Reply with the single word OK.' < /dev/null"
-    )
-}
-
 fn create(settings: &Settings, enrolled: bool) -> Result<String> {
     let staged = stage_home(settings)?;
     nix::sys::stat::mkdirat(&staged.directory, "keys", nix::sys::stat::Mode::S_IRWXU)
@@ -1139,20 +1149,12 @@ fn create(settings: &Settings, enrolled: bool) -> Result<String> {
         nix::fcntl::RenameFlags::RENAME_NOREPLACE,
     )
     .map_err(|e| e.to_string())?;
-    let quoted_home = format!(
-        "'{}'",
-        crate::credential::sign_in_dir(&settings.owner, &settings.name)
-            .to_string_lossy()
-            .replace('\'', "'\\''")
-    );
-    let probe =
-        std::env::var_os("TMPDIR").map_or_else(|| settings.owner.join(".cache/tmp"), PathBuf::from);
-    let quoted_probe = format!("'{}'", probe.to_string_lossy().replace('\'', "'\\''"));
     if !enrolled {
         let _written = writeln!(
             std::io::stderr().lock(),
-            "{}",
-            codex_probe_advice(&quoted_home, &quoted_probe)
+            "Owner: run superloop-lane prepare-signin-home --backend codex {} --owner-call login, then prepare again to bind the lane home. Probe from the private owner workspace with the roster's explicit model and effort:\nsuperloop-lane prepare-signin-home --backend codex {} --owner-call probe MODEL EFFORT",
+            settings.name,
+            settings.name,
         );
     }
     Ok(format!(
@@ -1242,11 +1244,69 @@ fn claude_overview() -> Result<(u8, String)> {
     Ok((status, rows.join("\n")))
 }
 
+fn outside_call(name: &str, words: &[String]) -> Result<(u8, String)> {
+    loop_home::validate_name(name).map_err(|_| "codex-outside-name")?;
+    let owner = crate::caller_home().map_err(|_| "codex-outside-account")?;
+    let registry = loop_home::load_registry(&loop_home::registry_path(None, &owner))
+        .map_err(|_| "codex-outside-registry")?;
+    let _row = registry
+        .row(name, &owner)
+        .map_err(|_| "codex-outside-registration")?;
+    let custody = crate::credential::sign_in_dir(&owner, name);
+    let held =
+        claude_fs::Directory::open(&owner, &custody, false).map_err(|_| "codex-outside-custody")?;
+    held.check_home().map_err(|_| "codex-outside-mode")?;
+    for leaf in [
+        "config.toml",
+        "AGENTS.md",
+        "AGENTS.override.md",
+        ".codex",
+        "hooks.json",
+        "skills",
+        "rules",
+        "plugins",
+        "profiles",
+    ] {
+        if held.metadata(leaf)?.is_some() {
+            return Err("codex-outside-nonempty-settings".into());
+        }
+    }
+    if let Some(meta) = held.metadata("auth.json")?
+        && (meta["kind"] != nix::libc::S_IFREG
+            || meta["owner"] != nix::unistd::Uid::effective().as_raw()
+            || meta["mode"] != 0o600)
+    {
+        return Err("codex-outside-auth-custody".into());
+    }
+    crate::driver::owner_call(&owner, &custody, words)?;
+    Ok((0, String::new()))
+}
+
+fn refuse_override(home: &Path) -> Result<()> {
+    let override_path = home.join("AGENTS.override.md");
+    match fs::symlink_metadata(&override_path) {
+        Ok(_) => Err(format!(
+            "codex-charter-override: {}: remove before preparation",
+            override_path.display()
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("codex-charter-override: {error}")),
+    }
+}
+
 /// Dispatch the sign-in preparation and inspection forms from the built lane binary.
 #[must_use]
 #[allow(clippy::too_many_lines)] // Preparation and its reported outcome use one owned path.
 pub fn command(args: &[String], check: bool) -> u8 {
     let result = (|| {
+        if !check
+            && let [flag, backend, name, call, words @ ..] = args
+            && flag == "--backend"
+            && backend == "codex"
+            && call == "--owner-call"
+        {
+            return outside_call(name, words);
+        }
         if check && args == ["--backend", "claude", "--all"] {
             return claude_overview();
         }
@@ -1274,17 +1334,7 @@ pub fn command(args: &[String], check: bool) -> u8 {
                 Err(error) => return Err(error.message().to_owned()),
             };
         validate_charter(&settings.charter)?;
-        let override_path = settings.home.join("AGENTS.override.md");
-        match fs::symlink_metadata(&override_path) {
-            Ok(_) => {
-                return Err(format!(
-                    "codex-charter-override: {}: remove before preparation",
-                    override_path.display()
-                ));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("codex-charter-override: {error}")),
-        }
+        refuse_override(&settings.home)?;
         let expected = lane_home(&settings.owner, &settings.name);
         if settings.home != expected {
             return Err(format!(
@@ -1367,17 +1417,4 @@ pub(crate) fn claude_home(owner: &Path, name: &str) -> PathBuf {
 #[must_use]
 pub fn agy_home(owner: &Path, loop_name: &str) -> PathBuf {
     owner.join(".config/loops").join(loop_name).join("agy")
-}
-
-#[cfg(test)]
-mod tests {
-
-    /// The ordinary Codex probe retains the 0.34.0 effort flag.
-    /// ´test:unit:ordinary-codex-probe-keeps-effort-flag´
-    #[test]
-    fn ordinary_codex_probe_keeps_effort_flag() {
-        let line = super::codex_probe_advice("'/owner/codex'", "'/owner/tmp'");
-        assert!(line.contains("exec -m MODEL --effort EFFORT -C '/owner/tmp'"));
-        assert!(!line.contains("model_reasoning_effort"));
-    }
 }

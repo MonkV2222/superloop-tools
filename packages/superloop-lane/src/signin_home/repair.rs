@@ -139,6 +139,22 @@ impl SelectedHome {
         Ok(Self(home))
     }
 
+    pub(super) fn private_reading(&self, name: &str) -> Result<String> {
+        let file = leaf(&self.0, name)?.ok_or("codex-reading-absent")?;
+        let meta = file.metadata().map_err(|_| "codex-reading-stat")?;
+        if meta.uid() != super::owner_uid() || meta.mode() & 0o777 != 0o600 || meta.len() > 65_536 {
+            return Err("codex-reading-custody".into());
+        }
+        let mut bytes = Vec::new();
+        file.take(65_537)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "codex-reading-read")?;
+        if bytes.len() > 65_536 {
+            return Err("codex-reading-size".into());
+        }
+        String::from_utf8(bytes).map_err(|_| "codex-reading-encoding".into())
+    }
+
     pub(super) fn read(&self, name: &str) -> Result<Option<String>> {
         let result = leaf(&self.0, name).and_then(|file| file.map_or(Ok(None), bounded));
         result.map_err(|reason| match name {

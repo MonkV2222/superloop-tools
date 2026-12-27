@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 **Compatibility:** Ordinary host Codex starts now refuse listed writable roots covering the account, system paths, hidden or protected stores, the client home or another loop. Set `STAGE` to the absolute path of the new staged installation. Before replacing the installed program, run ``"$STAGE/bin/superloop-lane" check-signin-home --backend codex LOOP`` for each loop. Correct `bound-roots-config-RULE` before dispatch. Home checks return `actual` as null and may add `cleanup_roots`. Repair previews return null file bodies.
+**Host Codex trial.** Keep the existing wrapper and launch settings for ordinary work. To try the isolated route with a staged client, follow **Staged host view** in the Codex guide. Use a disposable standalone clone and fictional sign-in data. The trial grants writes from the dispatch alone. The client can still read its own sign-in and load commands from its settings. Check the report for ``codex_route=view`` on the trial and ``codex_route=legacy`` on ordinary host steps.
+
+**Owner calls.** Use ``superloop-lane prepare-signin-home --backend codex LOOP --owner-call status`` for the protected source. The login and probe instructions now use the same command with the installed runtime beside the driver. A settings file in the protected source stops the call. Review that file before retrying.
 
 **Host client launcher.** Host clients now start through one launcher. Existing Codex lane lists need no migration. Start and resume record every listed writable root, including older checkouts. Run ``superloop-lane check-signin-home --backend codex LOOP`` at any time. Optional `cleanup_roots` lists retained cache entries and missing lane paths for review. Check for live runs before editing the list.
 

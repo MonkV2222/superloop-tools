@@ -15,10 +15,21 @@ pub fn main(arguments: Vec<std::ffi::OsString>) -> ExitCode {
             ExitCode::FAILURE
         };
     }
+    if let [word] = arguments.as_slice()
+        && (word == "--view-version" || word == "--view-signin-status")
+    {
+        return match super::view::probe(word == "--view-signin-status") {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(reason) => {
+                let _written = writeln!(io::stderr().lock(), "{reason}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     install_panic_hook();
     let started = Instant::now();
-    let backend = CodexBackend;
-    match std::panic::catch_unwind(|| run_main(started, backend, arguments)) {
+    let backend = CodexBackend::default();
+    match std::panic::catch_unwind(|| run_main(started, &backend, arguments)) {
         Ok(exit) => exit,
         Err(_panic) => {
             let result = fallback_result(
@@ -37,7 +48,7 @@ pub fn main(arguments: Vec<std::ffi::OsString>) -> ExitCode {
 
 fn run_main(
     started: Instant,
-    backend: CodexBackend,
+    backend: &CodexBackend,
     arguments: Vec<std::ffi::OsString>,
 ) -> ExitCode {
     #[cfg(debug_assertions)]

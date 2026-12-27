@@ -1046,7 +1046,9 @@ fn configured_backend_preserves_arguments_and_report_evidence() {
     .expect("JSON evidence");
     assert_eq!(saved["settings"], evidence);
     assert_eq!(saved["program"], evidence["backend_argv"]["codex"][0]);
+    assert_eq!(saved["codex_route"], "legacy");
     let report = String::from_utf8_lossy(&result.stdout);
+    assert!(report.contains(" codex_route=legacy "));
     assert!(report.contains(" backend_program="));
     assert!(report.contains(" settings="));
     assert!(report.contains(" settings_sha256="));
@@ -1519,7 +1521,14 @@ fn without_settings(bytes: &[u8]) -> Vec<u8> {
             + fields.find(" settings_sha256=").expect("digest field")
             + " settings_sha256=".len()
             + digest.len();
-        result.drain(start..settings_end);
+        // The shell oracle predates the host route. Keep boxed reports route-free.
+        let route = b" codex_route=legacy";
+        let evidence_start = if result[..start].ends_with(route) {
+            start - route.len()
+        } else {
+            start
+        };
+        result.drain(evidence_start..settings_end);
     }
     result
 }
@@ -1686,10 +1695,10 @@ fn codex_fresh_launch_uses_lane_runs_root_and_reports_its_directory() {
     );
     assert_eq!(result.status.code(), Some(0));
     assert!(run_dir.is_dir());
-    assert!(
-        String::from_utf8_lossy(&result.stdout)
-            .contains(&format!(" dir={} backend_program=", run_dir.display()))
-    );
+    assert!(String::from_utf8_lossy(&result.stdout).contains(&format!(
+        " dir={} codex_route=legacy backend_program=",
+        run_dir.display()
+    )));
 }
 
 /// ´test:integration:copied-codex-driver-keeps-configured-root-and-selected-run-separate´
@@ -3111,7 +3120,7 @@ fn model_capacity_stops_at_the_fourth_attempt() {
     assert_eq!(
         report,
         format!(
-            "RUN-REPORT lane=lane exit=1 wall=420s budget=600s verdict=FAILED dir={} capacity_attempts=4 capacity_waits=60,120,240s cause=model-at-capacity backend_program={} settings={} settings_sha256={digest} model=fixture-model\n",
+            "RUN-REPORT lane=lane exit=1 wall=420s budget=600s verdict=FAILED dir={} capacity_attempts=4 capacity_waits=60,120,240s cause=model-at-capacity codex_route=legacy backend_program={} settings={} settings_sha256={digest} model=fixture-model\n",
             run_dir.display(),
             evidence["program"].as_str().expect("program"),
             evidence["settings"]["path"].as_str().expect("path")
@@ -4205,19 +4214,19 @@ fn two_codex_fresh_launches_in_one_second_own_separate_runs() {
     let first = harness.run(&[OsStr::new("-t"), OsStr::new("60"), OsStr::new("first")]);
     assert_eq!(first.status.code(), Some(0));
     assert!(first_dir.is_dir());
-    assert!(
-        String::from_utf8_lossy(&first.stdout)
-            .contains(&format!(" dir={} backend_program=", first_dir.display()))
-    );
+    assert!(String::from_utf8_lossy(&first.stdout).contains(&format!(
+        " dir={} codex_route=legacy backend_program=",
+        first_dir.display()
+    )));
     let prior = fs::read(first_dir.join("brief.txt")).expect("read first brief");
     assert_eq!(prior, b"first\n");
     let second = harness.run(&[OsStr::new("-t"), OsStr::new("60"), OsStr::new("second")]);
     assert_eq!(second.status.code(), Some(0));
     assert!(second_dir.is_dir());
-    assert!(
-        String::from_utf8_lossy(&second.stdout)
-            .contains(&format!(" dir={} backend_program=", second_dir.display()))
-    );
+    assert!(String::from_utf8_lossy(&second.stdout).contains(&format!(
+        " dir={} codex_route=legacy backend_program=",
+        second_dir.display()
+    )));
     assert_eq!(
         fs::read(first_dir.join("brief.txt")).expect("reread first brief"),
         prior

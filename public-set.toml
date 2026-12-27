@@ -2500,6 +2500,9 @@ pattern = "packages/superloop-lane/src/driver/codex/entry.rs"
 pattern = "packages/superloop-lane/src/driver/codex/mod.rs"
 
 [[include.rows]]
+pattern = "packages/superloop-lane/src/driver/codex/view.rs"
+
+[[include.rows]]
 pattern = "packages/superloop-lane/src/driver/follow/README.md"
 
 [[include.rows]]

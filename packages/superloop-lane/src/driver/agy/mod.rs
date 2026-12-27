@@ -52,7 +52,7 @@ fn check_input_len(size: usize) -> Result<(), String> {
     Ok(())
 }
 
-fn open_run_dir(run_dir: &Path) -> Result<OwnedFd, nix::errno::Errno> {
+pub(super) fn open_run_dir(run_dir: &Path) -> Result<OwnedFd, nix::errno::Errno> {
     nix::fcntl::open(
         run_dir,
         OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
@@ -70,7 +70,7 @@ fn open_subdir(parent: &OwnedFd, name: &str) -> Result<OwnedFd, nix::errno::Errn
     )
 }
 
-fn ensure_subdir_0700(parent: &OwnedFd, name: &str) -> Result<OwnedFd, String> {
+pub(super) fn ensure_subdir_0700(parent: &OwnedFd, name: &str) -> Result<OwnedFd, String> {
     match mkdirat(parent, name, Mode::S_IRWXU) {
         Ok(()) | Err(nix::errno::Errno::EEXIST) => {}
         Err(error) => return Err(format!("{name}: {error}")),

@@ -92,6 +92,17 @@ impl Mounts {
         if metadata.is_dir() != writable || (!writable && !metadata.is_file()) {
             return Err(io::Error::other("wrong mount source type"));
         }
+        self.attach(command, path, file, writable)
+    }
+
+    fn attach(
+        &mut self,
+        command: &mut Command,
+        path: &Path,
+        file: File,
+        writable: bool,
+    ) -> io::Result<&File> {
+        let metadata = file.metadata()?;
         command
             .arg(if writable {
                 "--bind-fd"
@@ -274,8 +285,7 @@ fn sibling_controls(command: &mut Command, selected: &Path) -> Result<(), String
     Ok(())
 }
 
-/// Keep the installed vector at the launch boundary. Claude and Codex
-/// still use their existing host paths until each has a verified view.
+/// Keep installed vectors at the launch boundary for views and existing wrappers.
 pub(super) enum Client {
     Agy,
     Claude,
@@ -329,8 +339,13 @@ fn set_vendor_umask(command: &mut Command) {
 }
 
 #[allow(clippy::disallowed_methods)]
+pub(super) fn silent_probe(command: Prepared) -> io::Result<Child> {
+    command.spawn_probe(false)
+}
+
+#[allow(clippy::disallowed_methods)]
 pub(super) fn preflight(command: Prepared) -> io::Result<Child> {
-    command.spawn_probe()
+    command.spawn_probe(true)
 }
 
 #[allow(clippy::disallowed_methods)]
@@ -410,22 +425,89 @@ fn hidden_controls(
     }
 }
 
-fn clean_root(view: &HostView<'_>) -> Result<Command, String> {
-    let mut command = empty_root();
+fn attach_returns(
+    mounts: &mut Mounts,
+    command: &mut Command,
+    plan: &loop_home::worker_view::View,
+    view: &HostView<'_>,
+    charter: &Path,
+) -> Result<(), String> {
+    for path in &plan.scratch {
+        mounts.pin(command, path, true).map_err(unavailable)?;
+    }
+    if view.settings != view.run {
+        mounts
+            .pin(command, &plan.client, true)
+            .map_err(unavailable)?;
+    }
+    mounts.pin(command, charter, false).map_err(unavailable)?;
+    if matches!(view.client, Client::Codex) {
+        if view.settings != view.run && view.settings != view.home {
+            let output = File::options()
+                .write(true)
+                .create_new(true)
+                .open(view.settings)
+                .map_err(|_| "codex-view-output")?;
+            let metadata = output.metadata().map_err(unavailable)?;
+            if !metadata.is_file() || metadata.nlink() != 1 {
+                return Err("codex-view-output-type".into());
+            }
+            mounts
+                .attach(command, view.settings, output, true)
+                .map_err(unavailable)?;
+        }
+    } else {
+        mounts
+            .pin(command, view.settings, false)
+            .map_err(unavailable)?;
+    }
+    Ok(())
+}
+
+pub(super) fn launch(view: &HostView<'_>) -> Result<(Prepared, Proof), String> {
+    let codex = matches!(view.client, Client::Codex);
+    launch_inner(view).map_err(|detail| {
+        if codex {
+            detail.replace("agy-view-unavailable", "codex-view-unavailable")
+        } else {
+            detail
+        }
+    })
+}
+
+fn selected_client(choice: &Client) -> Result<(Prepared, bool), String> {
+    let client = choice.name();
+    let vendor = choice.configured()?;
+    let codex = matches!(choice, Client::Codex);
+    let program = Path::new(vendor.program());
+    if program.file_name().is_none_or(|name| name != client)
+        || !(vendor.is_direct() || codex && vendor.view_only())
+    {
+        return Err(unavailable(format!(
+            "configure a direct absolute {client} executable"
+        )));
+    }
+    if !Path::new("/usr/bin/bwrap").is_file() {
+        return Err(unavailable("install bubblewrap with descriptor mounts"));
+    }
+    Ok((vendor, codex))
+}
+
+fn prepare_environment(view: &HostView<'_>, command: &mut Command) -> Result<(), String> {
     let nice_target = command.get_envs().find_map(|(name, value)| {
         (name == "SUPERLOOP_NICE_TARGET")
             .then(|| value.map(std::ffi::OsStr::to_owned))
             .flatten()
     });
     command.env_clear();
-    (view.environment)(&mut Environment(&mut command), view.home, view.run)?;
+    (view.environment)(&mut Environment(command), view.home, view.run)?;
     if let Some(value) = nice_target {
         command.env("SUPERLOOP_NICE_TARGET", value);
     }
-    Ok(command)
+    Ok(())
 }
 
-pub(super) fn launch(view: &HostView<'_>) -> Result<(Prepared, Proof), String> {
+fn launch_inner(view: &HostView<'_>) -> Result<(Prepared, Proof), String> {
     let selected = view.home;
     let cwd = view.cwd;
     let run = view.run;
@@ -437,35 +519,23 @@ pub(super) fn launch(view: &HostView<'_>) -> Result<(Prepared, Proof), String> {
     if selected.file_name().is_none_or(|name| name != client) {
         return Err(unavailable("client and registered folder disagree"));
     }
-    let vendor = view.client.configured()?;
+    let (vendor, codex) = selected_client(&view.client)?;
     let program = Path::new(vendor.program());
-    if program.file_name().is_none_or(|name| name != client) || !vendor.is_direct() {
-        return Err(unavailable(format!(
-            "configure a direct absolute {client} executable"
-        )));
+    let mut command = empty_root();
+    if codex {
+        command.args(["--cap-drop", "ALL"]);
     }
-    if !Path::new("/usr/bin/bwrap").is_file() {
-        return Err(unavailable("install bubblewrap with descriptor mounts"));
+    prepare_environment(view, &mut command)?;
+    if !codex {
+        vendor.copy_environment(&mut command);
     }
-    let mut command = clean_root(view)?;
-    vendor.copy_environment(&mut command);
     let mut mounts = Mounts::default();
     let checkout = mounts
         .pin(&mut command, &plan.work, true)
         .map_err(unavailable)?;
     check_workspace(&owner, cwd, checkout)?;
-    for path in [&plan.client, &plan.scratch[0], &plan.scratch[1]] {
-        mounts
-            .pin(&mut command, path, true)
-            .map_err(|error| unavailable(format!("{}: {error}", path.display())))?;
-    }
     let charter = crate::signin_home::charter(&owner, None).map_err(unavailable)?;
-    mounts
-        .pin(&mut command, &charter, false)
-        .map_err(unavailable)?;
-    mounts
-        .pin(&mut command, view.settings, false)
-        .map_err(unavailable)?;
+    attach_returns(&mut mounts, &mut command, &plan, view, &charter)?;
     if !loop_home::worker_view::separate_program(&owner, program) {
         return Err(unavailable(format!(
             "select a separate installed {client} executable: {}",
@@ -524,8 +594,158 @@ pub(super) fn launch(view: &HostView<'_>) -> Result<(Prepared, Proof), String> {
     ))
 }
 
+// Disposable operator context. Use no worker, checkout or inherited vendor input.
+pub struct Outside {
+    _scratch: tempfile::TempDir,
+    pub(crate) cwd: std::path::PathBuf,
+    pub(crate) environment: std::collections::BTreeMap<String, String>,
+}
+
+impl Outside {
+    pub(crate) fn new() -> io::Result<Self> {
+        let scratch = tempfile::Builder::new().prefix("vendor-owner-").tempdir()?;
+        Self::at(scratch)
+    }
+
+    fn at(scratch: tempfile::TempDir) -> io::Result<Self> {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(scratch.path(), std::fs::Permissions::from_mode(0o700))?;
+        let root = scratch.path();
+        let cwd = root.join("empty");
+        let account = root.join("account");
+        let settings = root.join("client");
+        for folder in [&cwd, &account, &settings] {
+            std::fs::create_dir(folder)?;
+        }
+        let environment = std::collections::BTreeMap::from([
+            ("HOME".into(), account.to_string_lossy().into_owned()),
+            ("CODEX_HOME".into(), settings.to_string_lossy().into_owned()),
+            ("PATH".into(), "/usr/bin:/bin".into()),
+            ("LANG".into(), "C.UTF-8".into()),
+            (
+                "GIT_CEILING_DIRECTORIES".into(),
+                root.to_string_lossy().into_owned(),
+            ),
+            ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
+            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        ]);
+        Ok(Self {
+            _scratch: scratch,
+            cwd,
+            environment,
+        })
+    }
+}
+
+// Operator custody is a distinct, protected source. The worker's symlink
+// is never consulted, including for a renewal or a status call.
+pub fn owner_call(owner: &Path, custody: &Path, words: &[String]) -> Result<(), String> {
+    let scratch = tempfile::Builder::new()
+        .prefix("operator-")
+        .tempdir_in(custody)
+        .map_err(|_| "codex-outside-private")?;
+    let mut outside = Outside::at(scratch).map_err(|_| "codex-outside-private")?;
+    let args = match words {
+        [one] if one == "login" => vec!["login"],
+        [one] if one == "status" => vec!["login", "status"],
+        [one] if one == "version" => vec!["--version"],
+        [one, model, effort]
+            if matches!(one.as_str(), "renew" | "probe")
+                && [model, effort].iter().all(|word| {
+                    !word.is_empty()
+                        && !word.starts_with('-')
+                        && word
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+                }) =>
+        {
+            vec![
+                "exec",
+                "-m",
+                model.as_str(),
+                "--effort",
+                effort.as_str(),
+                "--skip-git-repo-check",
+                "-s",
+                "read-only",
+                "Reply with the single word OK.",
+            ]
+        }
+        _ => return Err("codex-outside-operation".into()),
+    };
+    // The transport locates the installed runtime using the account HOME.
+    // The vendor receives only the canonical owner source and a private cwd.
+    outside
+        .environment
+        .insert("HOME".into(), owner.to_string_lossy().into_owned());
+    if words[0] != "version" {
+        outside.environment.insert(
+            "CODEX_HOME".into(),
+            custody.to_str().ok_or("codex-outside-encoding")?.to_owned(),
+        );
+    }
+    let uid = nix::unistd::Uid::effective();
+    outside
+        .environment
+        .insert("XDG_RUNTIME_DIR".into(), format!("/run/user/{uid}"));
+    if !custody.is_absolute() || custody.starts_with(&outside.cwd) {
+        return Err("codex-outside-root".into());
+    }
+    let runtime = std::env::current_exe()
+        .map_err(|_| "codex-outside-executable")?
+        .with_file_name("superloop-runtime");
+    let mut command = Command::new(runtime);
+    command
+        .env_clear()
+        .envs(&outside.environment)
+        .current_dir(&outside.cwd);
+    command.args(["exec", "--"]).args(args);
+    if words[0] != "login" {
+        command.stdin(std::process::Stdio::null());
+    }
+    if command
+        .status()
+        .map_err(|_| "codex-outside-start")?
+        .success()
+    {
+        Ok(())
+    } else {
+        Err("codex-outside-client".into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    /// # Panics
+    /// Panics if a probe reuses client state or imports a selector.
+    /// ´test:unit:outside-codex-calls-are-independent´
+    #[test]
+    fn outside_codex_calls_are_independent() {
+        let first = super::Outside::new().expect("first owner context");
+        let poison = std::path::Path::new(&first.environment["CODEX_HOME"]).join("config.toml");
+        std::fs::write(&poison, "notify = ['fictional-marker']").expect("worker marker");
+        let project = first.cwd.join(".codex");
+        std::fs::create_dir(&project).expect("project");
+        std::fs::write(project.join("config.toml"), "notify = ['project-marker']").expect("hook");
+        let fresh = super::Outside::new().expect("next owner context");
+        assert_ne!(first.cwd, fresh.cwd);
+        for selector in ["HOME", "CODEX_HOME"] {
+            let path = std::path::Path::new(&fresh.environment[selector]);
+            assert!(!path.starts_with(first.cwd.parent().expect("scratch")));
+            assert!(!path.join("config.toml").exists());
+        }
+        assert!(!fresh.cwd.join(".codex").exists());
+        for selector in [
+            "GIT_DIR",
+            "CODEX_PROFILE",
+            "CODEX_PROJECT",
+            "BASH_ENV",
+            "LD_PRELOAD",
+        ] {
+            assert!(!fresh.environment.contains_key(selector));
+        }
+    }
+
     /// # Panics
     /// Panics if the fixture cannot be made or a changed bound program reaches its child.
     /// ´test:unit:entered-claude-pin-digest-refuses-a-changed-program´

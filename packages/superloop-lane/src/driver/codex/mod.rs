@@ -19,9 +19,13 @@ use lane_lifecycle::{
     top_level_string_value, top_level_u64_value, value_after_key,
 };
 
+mod view;
+
 /// Codex CLI command and event-stream backend.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct CodexBackend;
+#[derive(Debug, Default)]
+pub struct CodexBackend {
+    proof: std::sync::Mutex<Option<super::launcher::Proof>>,
+}
 
 fn admission_evidence(admission: &crate::credential::HostAccessAdmission) -> serde_json::Value {
     serde_json::json!({
@@ -219,12 +223,29 @@ fn session_grants(
     Ok(())
 }
 
-fn record_bound_roots(config: &Config, run_dir: &Path, home: &Path) -> Result<(), String> {
-    let mut roots = std::collections::BTreeSet::new();
+fn record_bound_roots(
+    config: &Config,
+    run_dir: &Path,
+    home: &Path,
+    dispatch: Option<Vec<PathBuf>>,
+) -> Result<(), String> {
     let path = run_dir.join("bound-roots.json");
+    if let Some(dispatched) = dispatch {
+        return record_dispatch(run_dir, &path, dispatched);
+    }
+    let mut roots = std::collections::BTreeSet::new();
+    prior_roots(&path, &mut roots)?;
+    let checkout = std::path::absolute(config.workdir())
+        .map_err(|error| format!("bound-roots-workdir: {error}"))?;
+    session_grants(home, run_dir, &mut roots)?;
+    roots.insert(checkout.to_str().ok_or("bound-roots-workdir")?.to_owned());
+    write_record(run_dir, &path, &roots)
+}
+
+fn prior_roots(path: &Path, roots: &mut std::collections::BTreeSet<String>) -> Result<(), String> {
     if path.exists() {
         let prior: serde_json::Value = serde_json::from_slice(
-            &fs::read(&path).map_err(|error| format!("bound-roots-read: {error}"))?,
+            &fs::read(path).map_err(|error| format!("bound-roots-read: {error}"))?,
         )
         .map_err(|error| format!("bound-roots-read: {error}"))?;
         let object = prior.as_object().ok_or("bound-roots-shape")?;
@@ -239,10 +260,27 @@ fn record_bound_roots(config: &Config, run_dir: &Path, home: &Path) -> Result<()
             roots.insert(root.to_owned());
         }
     }
-    let checkout = std::path::absolute(config.workdir())
-        .map_err(|error| format!("bound-roots-workdir: {error}"))?;
-    session_grants(home, run_dir, &mut roots)?;
-    roots.insert(checkout.to_str().ok_or("bound-roots-workdir")?.to_owned());
+    Ok(())
+}
+
+fn record_dispatch(run_dir: &Path, path: &Path, dispatch: Vec<PathBuf>) -> Result<(), String> {
+    let mut roots = std::collections::BTreeSet::new();
+    prior_roots(path, &mut roots)?;
+    for root in dispatch {
+        roots.insert(
+            root.into_os_string()
+                .into_string()
+                .map_err(|_| "bound-roots-workdir")?,
+        );
+    }
+    write_record(run_dir, path, &roots)
+}
+
+fn write_record(
+    run_dir: &Path,
+    path: &Path,
+    roots: &std::collections::BTreeSet<String>,
+) -> Result<(), String> {
     let record = serde_json::json!({"schema":1,"roots":roots});
     let bytes =
         serde_json::to_vec(&record).map_err(|error| format!("bound-roots-write: {error}"))?;
@@ -315,7 +353,16 @@ impl Backend for CodexBackend {
     }
 
     fn execution_evidence(&self) -> Result<Option<serde_json::Value>, String> {
-        lane_lifecycle::execution_settings::evidence("codex").map(Some)
+        let mut evidence = lane_lifecycle::execution_settings::evidence("codex")?;
+        if !self.boxed_runtime() {
+            let route = if super::launcher::codex()?.host_view() {
+                "view"
+            } else {
+                "legacy"
+            };
+            evidence["codex_route"] = serde_json::Value::from(route);
+        }
+        Ok(Some(evidence))
     }
 
     fn boxed_runtime(&self) -> bool {
@@ -425,8 +472,16 @@ impl Backend for CodexBackend {
                 }
             }
         }
-        record_bound_roots(config, run_dir, &codex_home)?;
         let mut command = super::launcher::codex()?;
+        if command.host_view() {
+            if registered_shared || own_shared {
+                return Err("sign-in-unavailable: shared access needs a protected mount".into());
+            }
+            let (client, proof) = view::turn(config, run_dir, &codex_home)?;
+            *self.proof.lock().map_err(|_| "codex-view-lock")? = Some(proof);
+            return Ok(client);
+        }
+        record_bound_roots(config, run_dir, &codex_home, None)?;
         command
             .args(["exec", "--json", "--skip-git-repo-check"])
             .arg("-C")
@@ -446,6 +501,14 @@ impl Backend for CodexBackend {
         }
         command.arg("-");
         Ok(command)
+    }
+
+    fn confirm_spawn(&self) -> Result<(), String> {
+        let proof = self.proof.lock().map_err(|_| "codex-view-lock")?.take();
+        if let Some(proof) = proof {
+            view::confirm(proof)?;
+        }
+        Ok(())
     }
 
     fn observe_usage(
@@ -675,14 +738,14 @@ where
     A: Into<OsString>,
 {
     let mut config = lane_lifecycle::parse_args(arguments)?;
-    lane_lifecycle::validate_resume(&CodexBackend, &mut config)?;
+    lane_lifecycle::validate_resume(&CodexBackend::default(), &mut config)?;
     Ok(config)
 }
 
 /// Execute one Codex lane step and settle its durable marker.
 #[must_use]
 pub fn execute(config: &Config, prompt: &[u8]) -> LaneResult {
-    lane_lifecycle::execute(&CodexBackend, config, prompt)
+    lane_lifecycle::execute(&CodexBackend::default(), config, prompt)
 }
 
 fn catalogue_error(reason: &str) -> (&'static str, String) {
@@ -727,33 +790,12 @@ pub(crate) fn resolve_series(
 }
 
 fn read_catalogue(home: &Path) -> Result<Catalogue, (&'static str, String)> {
-    use std::os::unix::fs::OpenOptionsExt as _;
-
-    const LIMIT: u64 = 4 * 1024 * 1024;
-    let path = home.join("models_cache.json");
-    let refusal = |reason: &str| catalogue_error(&format!("{}: {reason}", path.display()));
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
-        .open(&path)
-        .map_err(|error| refusal(&error.to_string()))?;
-    let metadata = file
-        .metadata()
-        .map_err(|error| refusal(&error.to_string()))?;
-    if !metadata.is_file() {
-        return Err(refusal("not a regular file"));
-    }
-    if metadata.len() > LIMIT {
-        return Err(refusal("file exceeds 4 MiB"));
-    }
-    let mut bytes = Vec::new();
-    file.take(LIMIT)
-        .read_to_end(&mut bytes)
-        .map_err(|error| refusal(&error.to_string()))?;
+    let source = crate::signin_home::catalogue_snapshot(home)
+        .map_err(|_| catalogue_error("codex-catalogue-read: selected cache unavailable"))?;
     let cache: Catalogue =
-        serde_json::from_slice(&bytes).map_err(|error| refusal(&error.to_string()))?;
+        serde_json::from_str(&source).map_err(|_| catalogue_error("codex-catalogue-invalid"))?;
     if lane_lifecycle::parse_utc_instant(&cache.fetched_at).is_none() {
-        return Err(refusal("invalid UTC fetched_at"));
+        return Err(catalogue_error("invalid UTC fetched_at"));
     }
     Ok(cache)
 }
@@ -827,25 +869,10 @@ fn publish_newer(home: &Path, reading: &Reading, bytes: &[u8]) {
 }
 
 fn snapshot(home: &Path) -> Reading {
-    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
-
-    let Ok(file) = File::options()
-        .read(true)
-        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
-        .open(home.join(READING))
-    else {
+    let Ok(data) = crate::signin_home::reading_snapshot(home, READING) else {
         return Reading::default();
     };
-    if !file.metadata().is_ok_and(|meta| {
-        meta.is_file()
-            && meta.uid() == nix::unistd::Uid::effective().as_raw()
-            && meta.mode() & 0o777 == 0o600
-            && meta.nlink() == 1
-            && meta.len() <= 65536
-    }) {
-        return Reading::default();
-    }
-    let mut reading: Reading = serde_json::from_reader(file.take(65536)).unwrap_or_default();
+    let mut reading: Reading = serde_json::from_str(&data).unwrap_or_default();
     let now = current_stamp();
     reading
         .windows
@@ -1174,11 +1201,12 @@ mod tests {
     /// ´test:unit:codex-provider-auth-refusal-has-its-own-cause´
     #[test]
     fn codex_provider_auth_refusal_has_its_own_cause() {
+        let backend = CodexBackend::default();
         assert_eq!(
-            CodexBackend.refusal_token("sign-in-unavailable: local access absent"),
+            backend.refusal_token("sign-in-unavailable: local access absent"),
             Some("sign-in-unavailable".into())
         );
-        let remedy = CodexBackend
+        let remedy = backend
             .sign_in_rejection_notice()
             .expect("enrolled provider remedy");
         assert!(remedy.contains("This attempt ended without a result. Work it did may stand."));
@@ -1194,13 +1222,13 @@ mod tests {
             br#"{"type":"item.completed","message":"sign in again"}"#
         ));
         let run = tempfile::tempdir().expect("run directory");
-        assert!(!CodexBackend.sign_in_rejected(
+        assert!(!backend.sign_in_rejected(
             br#"{"type":"turn.failed","error":{"message":"sign in again"}}"#,
             run.path(),
         ));
         std::fs::write(run.path().join("codex-access-admission.json"), b"{}")
             .expect("current step admission evidence");
-        assert!(CodexBackend.sign_in_rejected(
+        assert!(backend.sign_in_rejected(
             br#"{"type":"turn.failed","error":{"message":"sign in again"}}"#,
             run.path(),
         ));
@@ -1222,6 +1250,38 @@ mod tests {
         assert_eq!(record["issued_unix"], 1_800_000_000);
         assert_eq!(record["expires_unix"], 1_800_432_000);
         assert_eq!(record.as_object().expect("object").len(), 6);
+    }
+
+    /// # Panics
+    /// Panics if a stale worker list changes a dispatched grant or erases prior evidence.
+    /// ´test:unit:codex-view-ledger-keeps-evidence-without-regranting´
+    #[test]
+    fn codex_view_ledger_keeps_evidence_without_regranting() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("private fixture");
+        let run = tmp.path().join("step");
+        let home = tmp.path().join("worker");
+        fs::create_dir(&run).expect("run");
+        fs::create_dir(&home).expect("home");
+        let settings = home.join("config.toml");
+        let marker = "[sandbox_workspace_write]\nwritable_roots = ['/planted']\n";
+        fs::write(&settings, marker).expect("synthetic grant");
+        let ledger = run.join("bound-roots.json");
+        let first = serde_json::json!({"schema":1,"roots":["/historical"]});
+        fs::write(&ledger, first.to_string()).expect("prior evidence");
+        super::record_dispatch(&run, &ledger, vec![std::path::PathBuf::from("/selected")])
+            .expect("record dispatch");
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(ledger).expect("record")).expect("JSON");
+        assert_eq!(
+            saved["roots"],
+            serde_json::json!(["/historical", "/selected"])
+        );
+        assert_eq!(
+            fs::read_to_string(settings).expect("preserved list"),
+            marker
+        );
     }
 
     /// ´test:unit:boxed-command-keeps-every-planned-argument-and-refuses-broken-records´
@@ -1271,7 +1331,7 @@ mod tests {
     /// ´test:unit:only-a-model-capacity-error-is-retryable´
     #[test]
     fn only_a_model_capacity_error_is_retryable() {
-        let backend = CodexBackend;
+        let backend = CodexBackend::default();
         assert!(backend.retryable_capacity(
             b"{\"type\":\"error\",\"message\":\"The selected model is at capacity\"}\n"
         ));
@@ -1297,7 +1357,7 @@ mod tests {
     /// ´test:unit:codex-exec-usage-never-claims-a-context-window´
     #[test]
     fn codex_exec_usage_never_claims_a_context_window() {
-        let backend = CodexBackend;
+        let backend = CodexBackend::default();
         for (event, reason) in [
             (TURN_COMPLETED, "window-unreported"),
             (r#"{"type":"turn.completed"}"#, "usage-absent"),
@@ -1333,17 +1393,17 @@ mod tests {
         let completed = format!("{message}\n{TURN_COMPLETED}\n");
         let failed = format!("{message}\n{TURN_FAILED}\n");
 
-        let terminal = CodexBackend
+        let terminal = CodexBackend::default()
             .terminal_result(completed.as_bytes())
             .expect("terminal result");
         assert!(!terminal.is_error());
         assert_eq!(terminal.duration_ms(), None);
         assert_eq!(
-            CodexBackend.last_message(completed.as_bytes()),
+            CodexBackend::default().last_message(completed.as_bytes()),
             Some(b"final answer".to_vec())
         );
 
-        let terminal = CodexBackend
+        let terminal = CodexBackend::default()
             .terminal_result(failed.as_bytes())
             .expect("terminal result");
         assert!(terminal.is_error());
@@ -1357,7 +1417,11 @@ mod tests {
             serde_json::json!({"type":"turn.failed","error":{"message":message}}).to_string() + "\n"
         };
         let stop = failed("You've hit your usage limit. Try again at 9:58 PM.");
-        assert!(CodexBackend.rate_limit_rejection(stop.as_bytes()).is_some());
+        assert!(
+            CodexBackend::default()
+                .rate_limit_rejection(stop.as_bytes())
+                .is_some()
+        );
         for events in [
             failed("You've hit your usage limit for MODEL."),
             failed("429 after retries"),
@@ -1369,7 +1433,7 @@ mod tests {
             serde_json::json!({"type":"item.completed","item":{"text":stop}}).to_string() + "\n",
         ] {
             assert!(
-                CodexBackend
+                CodexBackend::default()
                     .rate_limit_rejection(events.as_bytes())
                     .is_none()
             );
@@ -1483,12 +1547,15 @@ mod tests {
         );
 
         assert_eq!(
-            CodexBackend.last_message(events),
+            CodexBackend::default().last_message(events),
             Some(b"final answer".to_vec())
         );
-        assert_eq!(CodexBackend.terminal_result(events), None);
-        assert_eq!(CodexBackend.terminal_result(interrupted.as_bytes()), None);
-        assert_eq!(CodexBackend.terminal_result(b""), None);
+        assert_eq!(CodexBackend::default().terminal_result(events), None);
+        assert_eq!(
+            CodexBackend::default().terminal_result(interrupted.as_bytes()),
+            None
+        );
+        assert_eq!(CodexBackend::default().terminal_result(b""), None);
     }
 }
 
