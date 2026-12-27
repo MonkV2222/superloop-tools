@@ -12,6 +12,16 @@ This axiom concerns the selection of checks, not permission to disregard a requi
 
 These tools are well made and ergonomic in the practical sense: they are designed for the comfort and efficiency of whoever calls and operates them, when an operation goes wrong as much as when it goes right. A friction met in their use is therefore read as one of two things: a manufacturing defect, ground down where it is; or, more often, the symptom of an engineering or design question that was settled without its user's comfort and efficiency in mind, and then the repair goes to that question and to wherever else it was left unasked, not only to the place where the friction surfaced. A loop and its workers act through these tools all day, so an awkward tool is paid for at every use, and a user who cannot see, stop or recover an operation works around it.
 
+**Principle (A change is judged by what it improves)** · `prin:publictools:changes-are-judged-by-what-they-improve`
+
+A change is worth making when it makes the tools better, whichever system first showed the need. Running them on systems other than Linux is not a goal of ours, and we do not rule it out. Our checks run on Linux, so we claim nothing about other systems. Anyone may take the source and adapt it.
+
+**Principle (A place is looked up, not assumed)** · `prin:publictools:places-are-looked-up`
+
+A tool does not assume where a file or program is, not even where Linux usually keeps it. It asks whatever decides the place: a registry, a setting, an installation map or a stated rule. If nothing decides it, the tool says so and stops. A guessed place can be right on this machine and wrong on the next.
+
+**Practical test.** Change the location in the setting or map that decides it and see whether the caller follows the change or refuses (it uses the contract) or silently keeps using the old location (it guessed). A rule that pins a system program to a path or names `/proc` itself as the interface is also a contract.
+
 **Principle (Time is independent of what grows through use)** · `prin:publictools:time-independent-of-what-grows-through-use`
 
 An operation's time does not depend on a thing that grows through use, such as the number of sent messages, except that non-constant time actions are expected when they are reasonable and standard within the domain of the problem. Linear over small sets that administration changes is fine, as over the number of mailboxes or of superloops.

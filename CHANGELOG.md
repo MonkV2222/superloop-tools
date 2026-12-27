@@ -42,6 +42,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- The guide explains how to judge a change first needed on another system and how tools find files and programs without guessing their paths.
 - Read the plan and backlog beside the installed changelog to see what comes next and find reported problems by the words on screen. Search the installed backlog decisions by an old label to see what happened to it.
 - The design for “After an interruption I have to reconstruct what was running” (``open:lanes:wait-and-step-recovery-design``) is complete. The plan gives the implementation order. The first launch record is in progress.
 - Since 0.31.0, 63 work items entered the backlog and 283 left it. The ten chapters now group 309 remaining items by what can be settled together.
