@@ -26,6 +26,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - After an interrupted private Claude pool switch, the next authority selection that can take the switch exclusions settles the recorded switch before reading a sign-in. Compatibility: operators need not run `pool-reconcile` first. Wait out a live lease on `pool-reconcile-busy`. A `pool-reconcile` refusal still requires an operator to inspect the journal and resolve the named fault.
 
+- Harvest publishes agreement with the removal plan. After a refused comparison, checkpoint changed files and repeat the gate only if no agreement exists. With an earlier agreement, preserve the home and records and follow the lane guide before any new checkpoint.
+
+
 - The private directory stdin test now resolves ``/bin/sh`` so it can check descriptor inheritance on systems without dash. Closes ``prob:gates:fixtures-find-the-posix-shell-instead-of-assuming-dash``.
 
 - The private Claude entry also excludes the registered signing and forge directories from shell and file-tool reads.
