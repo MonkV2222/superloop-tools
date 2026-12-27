@@ -715,12 +715,14 @@ fn unmatched_homes(
     allocation: (u32, u32),
     known: &std::collections::BTreeSet<&str>,
     runtime: &Path,
-) -> Result<Vec<Value>, LaneError> {
+) -> Result<(Vec<Value>, usize), LaneError> {
     let root = owner_home.join(".cache/tmp");
     for component in [owner_home.join(".cache"), root.clone()] {
         match fs::symlink_metadata(component) {
             Ok(meta) if meta.is_dir() => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok((Vec::new(), 0));
+            }
             _ => {
                 return Err(LaneError::input(
                     "census-homes",
@@ -732,9 +734,10 @@ fn unmatched_homes(
     let inspect = |error: std::io::Error| LaneError::input("census-homes", error.to_string());
     let prefix = format!("lane-{loop_name}-");
     let mut homes = Vec::new();
+    let mut outside = 0;
     let entries = match fs::read_dir(&root) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(homes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((homes, outside)),
         Err(error) => return Err(inspect(error)),
     };
     for entry in entries {
@@ -766,6 +769,9 @@ fn unmatched_homes(
             continue;
         };
         if uid < allocation.0 || uid - allocation.0 >= allocation.1 {
+            // The same prefix can belong to a longer loop name. Count such
+            // matches without attributing them or inspecting their contents.
+            outside += 1;
             continue;
         }
         let bytes = home_bytes(owner_home, runtime, &path).ok();
@@ -789,7 +795,7 @@ fn unmatched_homes(
         homes.push(row);
     }
     homes.sort_by(|left, right| left["run"].as_str().cmp(&right["run"].as_str()));
-    Ok(homes)
+    Ok((homes, outside))
 }
 
 #[allow(clippy::too_many_lines)]
@@ -935,7 +941,7 @@ fn run_with(owner_home: &Path, loop_name: &str, migration: bool) -> Result<Value
         .chain(&retired)
         .filter_map(|row| row["run"].as_str())
         .collect();
-    let orphans = unmatched_homes(
+    let (orphans, outside) = unmatched_homes(
         owner_home,
         loop_name,
         (base, count),
@@ -943,6 +949,7 @@ fn run_with(owner_home: &Path, loop_name: &str, migration: bool) -> Result<Value
         Path::new("/usr/bin/podman"),
     )?;
     let mut result = json!({"schema":1,"command":"census","loop":loop_name,"unrecorded_homes":orphans,"admission":admission,"allocation":{"base":base,"count":count},"reservations":reservations,"retired_records":retired,"skipped_names":skipped_names,"reply_designation_readiness":designation_counts.report(),"wall_seconds":begun.elapsed().as_secs_f64()});
+    result["prefix_matches_outside_allocation"] = json!(outside);
     if migration {
         result["mail_migration"] = json!({"records":migration_rows,"unattributed_names":skipped_names,"activation_verified":false});
     }
@@ -968,7 +975,7 @@ mod tests {
         let runtime = fixture.path().join("runtime");
         fs::write(&runtime, b"#!/bin/sh\nshift\nif [ \"$1\" = /usr/bin/stat ]; then case $5 in *alpha-beta-R) echo 4000;; *) echo 3000;; esac; exit; fi\nexec \"$@\"\n").expect("fixture root");
         fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).expect("mode");
-        let rows = unmatched_homes(
+        let (rows, outside) = unmatched_homes(
             fixture.path(),
             "alpha",
             (3000, 2),
@@ -976,6 +983,7 @@ mod tests {
             &runtime,
         )
         .expect("orphan inventory");
+        assert_eq!(outside, 1);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0]["reason"], "home-link");
         let rows = &rows[1..];
