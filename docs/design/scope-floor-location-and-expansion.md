@@ -69,6 +69,8 @@ This closes the directory-flow class only inside the supported shell contract: e
 
 ## Expansion is a separate cut · `sec:scopefloor:expansion-rule`
 
+A script a shell reads from a pipe has three possible sources. Literal printf or echo text could be decoded and judged like a -c body. Judge a file by its path as sh FILE. Text generated or transformed between producer and shell has no consistent answer, so nothing is narrowed until a replay of each loop's piped-script commands through the production hook, counted by class, decides.
+
 The smaller directory cut leaves expansion under the landed non-erasing data-as-code treatment. It does not need per-program data certificates, and it gives up their usability benefit: quoted patterns in possible code may still be refused. Its safe fallback is not to pretend a regex slash establishes a path boundary.
 
 The following expansion cut needs segment provenance at every possible code level: active ``*``, ``?`` or ``[`` means unresolved filename expansion regardless of a closing bracket's position, an initial-member ``]``, or a following slash. Do not enumerate current directory entries in the hook. Quoting establishes a literal only at that shell level; an unknown consumer can treat that text as code at another level. Lexical fallback grants neither a data exemption nor expansion safety. This covers the bracket class structurally and honestly retains the sed/regex cost until the owner chooses a certified data workload.

@@ -227,6 +227,8 @@ Host node-a-worker
   GlobalKnownHostsFile /dev/null
   StrictHostKeyChecking yes
   UpdateHostKeys no
+  ServerAliveInterval 30
+  ServerAliveCountMax 4
 
 Host node-b-worker
   HostName 192.0.2.20
@@ -238,12 +240,14 @@ Host node-b-worker
   GlobalKnownHostsFile /dev/null
   StrictHostKeyChecking yes
   UpdateHostKeys no
+  ServerAliveInterval 30
+  ServerAliveCountMax 4
 
 EOF
 cmp -s "$HOME_DIR/ssh_config" "$TEST_ROOT/expected-ssh-config" || fail "ssh config differs from template of record"
 [[ $(tail -n 1 "$TEST_ROOT/create.out") == 'CODEX-HOME alpha READY' ]] || fail "ready marker"
 probe_root=${TMPDIR:-$FAKE_HOME/.cache/tmp}
-expect_line "$TEST_ROOT/create.err" "CODEX_HOME='$FAKE_HOME/.config/loops/alpha/lanes/codex' superloop-runtime exec -- exec -m MODEL -c model_reasoning_effort=EFFORT -C '$probe_root' --skip-git-repo-check -s read-only 'Reply with the single word OK.' < /dev/null" "owner probe"
+expect_line "$TEST_ROOT/create.err" "CODEX_HOME='$FAKE_HOME/.config/loops/alpha/lanes/codex' superloop-runtime exec -- exec -m MODEL --effort EFFORT -C '$probe_root' --skip-git-repo-check -s read-only 'Reply with the single word OK.' < /dev/null" "owner probe"
 pass "derived creation resolves symlinked key and matches templates" "$start"
 
 start=$(date +%s%N)
@@ -685,6 +689,20 @@ expect_line "$REPAIR_HOME/config.toml" 'model = "owner-model"' "repair owner con
 [[ $(stat -c '%i' "$FAKE_HOME/.config/loops/repair/lanes/keys/worker-key") == "$key_inode" ]] || fail "repair copied key instead of rename"
 [[ -L $REPAIR_HOME/AGENTS.md && -L $REPAIR_HOME/auth.json ]] || fail "repair links absent"
 repair_home --reconcile --dry-run > "$TEST_ROOT/repair-reconcile.out"
+# Repair owns only Codex. Its sibling still has a pre-keepalive worker stanza.
+python3 - "$TEST_ROOT/repair-reconcile.out" "$REPAIR_CLAUDE/ssh_config" <<'PY'
+import json, pathlib, sys
+preview = json.loads(pathlib.Path(sys.argv[1]).read_text())
+assert preview["changed"] == 1
+changed = [row for row in preview["plan"]["files"] if row["action"] != "unchanged"]
+assert [row["path"] for row in changed] == [sys.argv[2]]
+PY
+repair_home --reconcile --expect-digest "$(digest_from "$TEST_ROOT/repair-reconcile.out")" > "$TEST_ROOT/repair-reconcile-apply.out"
+for config in "$REPAIR_HOME/ssh_config" "$REPAIR_CLAUDE/ssh_config"; do
+  expect_line "$config" '  ServerAliveInterval 30' "reconciled worker interval"
+  expect_line "$config" '  ServerAliveCountMax 4' "reconciled worker count"
+done
+repair_home --reconcile --dry-run > "$TEST_ROOT/repair-reconcile.out"
 python3 -c 'import json, sys; assert json.load(open(sys.argv[1]))["changed"] == 0' "$TEST_ROOT/repair-reconcile.out" || fail "repaired home changed on reconcile"
 pass "legacy Codex repair digest lock rename preservation and reconcile" "$start"
 
@@ -793,6 +811,8 @@ for ssh_file in "$RECONCILE_HOME/ssh_config" "$RECONCILE_CLAUDE/ssh_config"; do
   expect_line "$ssh_file" '  HostName 198.51.100.90' "updated endpoint"
   expect_line "$ssh_file" 'Host node-b-worker' "new node alias"
   expect_line "$ssh_file" '  Port 2291' "new node port"
+  expect_line "$ssh_file" '  ServerAliveInterval 30' "worker keepalive interval"
+  expect_line "$ssh_file" '  ServerAliveCountMax 4' "worker keepalive limit"
 done
 [[ $(stat -c '%a' "$RECONCILE_HOME/ssh_config" "$RECONCILE_CLAUDE/ssh_config") == "$modes_before" ]] || fail "reconcile changed SSH modes"
 [[ $(cksum "$RECONCILE_HOME/config.toml" "$RECONCILE_HOME/auth.json" "$RECONCILE_CLAUDE/.credentials.json" "$RECONCILE_CLAUDE/projects/transcript") == "$protected_before" ]] || fail "adding nodes changed protected files"

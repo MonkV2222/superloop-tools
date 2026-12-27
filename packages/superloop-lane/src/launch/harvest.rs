@@ -1417,7 +1417,7 @@ fn verify_checkpoint_bares(
     Ok(())
 }
 
-/// Compare preserved objects, record agreement, re-measure outputs, then collect through descriptors.
+/// Compare objects and measure outputs, then publish agreement with the removal plan before deletion.
 ///
 /// # Errors
 ///
@@ -1533,14 +1533,6 @@ pub fn private_run(owner_home: &Path, request: &HarvestRequest) -> Result<Value,
             format!("prior collection disposition is {}", collection["state"]),
         ));
     }
-    if !request.dry_run && prior_agreement.is_none() {
-        let agreement_instant = instant()?;
-        record["harvest_agreement"] = json!({"checkpoint_index":index,"preserved_object":preserved_object,"gate_object":request.gate_object,"instant_unix_ns":agreement_instant});
-        checked_size(&record)?;
-        let agreement_token = checkpoint::random_token()?;
-        checkout::publish_record(&root_fd, &request.run, &record, &agreement_token)
-            .map_err(|error| LaneError::operation("harvest-record", error.line()))?;
-    }
     let home_name = plan
         .home
         .file_name()
@@ -1561,7 +1553,16 @@ pub fn private_run(owner_home: &Path, request: &HarvestRequest) -> Result<Value,
     let token = checkpoint::random_token()?;
     let parent_identity = descriptor_identity(&home_parent)?;
     let home_identity = descriptor_identity(&home_fd)?;
-    let mut pending = record.clone();
+    // Include the agreement in the size preview and the first durable removal plan.
+    let mut pending = record;
+    if prior_agreement.is_none() {
+        pending["harvest_agreement"] = json!({
+            "checkpoint_index": index,
+            "preserved_object": preserved_object,
+            "gate_object": request.gate_object,
+            "instant_unix_ns": removal_instant,
+        });
+    }
     pending["collection"] = json!({"checkpoint_index":index,"state":"removing","instant_unix_ns":removal_instant,"planned":removals,"writable_collected_first":writable_collected_first,"remaining":null,"refusal":null,"component":null,"token":token,"parent_identity":parent_identity,"home_identity":home_identity});
     let mut worst = pending.clone();
     worst["collection"]["state"] = json!("refused");
@@ -1576,8 +1577,13 @@ pub fn private_run(owner_home: &Path, request: &HarvestRequest) -> Result<Value,
     );
     checked_size(&worst)?;
     if request.dry_run {
+        let agreement = if prior_agreement.is_some() {
+            "would-keep"
+        } else {
+            "would-record"
+        };
         return Ok(
-            json!({"schema":1,"command":"harvest","loop":request.loop_name,"run":request.run,"dry_run":true,"checkpoint_index":index,"preserved_object":preserved_object,"gate_object":request.gate_object,"would_remove":removals,"writable_collected_first":writable_collected_first,"agreement":"would-record","changed":false}),
+            json!({"schema":1,"command":"harvest","loop":request.loop_name,"run":request.run,"dry_run":true,"checkpoint_index":index,"preserved_object":preserved_object,"gate_object":request.gate_object,"would_remove":removals,"writable_collected_first":writable_collected_first,"agreement":agreement,"changed":false}),
         );
     }
     publish_collection(&root_fd, &request.run, &pending, &token)?;
@@ -2110,9 +2116,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// ´test:unit:harvest-private-dry-run-verifies-unborn-copy´
-    #[test]
-    fn harvest_private_dry_run_verifies_unborn_copy() {
+    fn mixed_harvest_inputs() -> (tempfile::TempDir, Plan, Settings, Value) {
         let (fixture, mut plan, settings, mut record, _bare) =
             super::super::exercise::cases::tests::mixed_preserved_fixture();
         let owner = Uid::effective().as_raw();
@@ -2151,6 +2155,52 @@ pub(crate) mod tests {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
                 .expect("lock mode");
         }
+        (fixture, plan, settings, record)
+    }
+
+    /// ´test:unit:harvest-refusal-before-removal-leaves-no-agreement´
+    #[test]
+    fn harvest_refusal_before_removal_leaves_no_agreement() {
+        let (fixture, plan, settings, mut record) = mixed_harvest_inputs();
+        record["harvest_agreement"] = Value::Null;
+        record["collection"] = Value::Null;
+        let root = settings.runs_root.as_deref().expect("runs root");
+        let path = super::super::reservation_path(root, "R");
+        super::super::publish_reservation(&path, &record).expect("reservation");
+        let before = std::fs::read(&path).expect("original reservation");
+        std::fs::create_dir(&plan.home).expect("home");
+        std::fs::set_permissions(&plan.home, std::fs::Permissions::from_mode(0o750))
+            .expect("home mode");
+        let guard = plan.home.join(".matrix-guard");
+        std::fs::write(&guard, b"probe").expect("guard");
+        let request = HarvestRequest {
+            loop_name: "alpha".into(),
+            run: "R".into(),
+            gate_object: record["checkpoints"][0]["bares"][0]["object"]
+                .as_str()
+                .expect("shipped object")
+                .to_owned(),
+            dry_run: false,
+        };
+        PRIVATE_RUN_FIXTURE.with(|slot| {
+            *slot.borrow_mut() = Some((plan, settings));
+        });
+        let error = private_run(fixture.path(), &request).expect_err("unexpected guard");
+        assert_eq!(error.kind, "harvest-collection");
+        assert!(error.detail.contains(".matrix-guard"));
+        assert_eq!(
+            std::fs::read(path).expect("reservation after refusal"),
+            before
+        );
+        assert_eq!(std::fs::read(guard).expect("retained guard"), b"probe");
+    }
+
+    /// ´test:unit:harvest-private-dry-run-verifies-unborn-copy´
+    #[test]
+    fn harvest_private_dry_run_verifies_unborn_copy() {
+        let (fixture, plan, settings, record) = mixed_harvest_inputs();
+        let owner_home = fixture.path();
+        let root = settings.runs_root.as_deref().expect("runs root");
         super::super::publish_reservation(&super::super::reservation_path(root, "R"), &record)
             .expect("mixed reservation");
         let gate_object = record["checkpoints"][0]["bares"][0]["object"]

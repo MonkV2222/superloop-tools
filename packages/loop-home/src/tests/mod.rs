@@ -301,12 +301,11 @@ mount --bind "$t/passwd" /etc/passwd
 mount --bind "$t/group" /etc/group
 mount --bind "$t/ssh_config.d" /etc/ssh/ssh_config.d
 gpg_dir="$h"/.config/gpg-loops/alpha
-gpg_environment=
-if [ -d "$gpg_dir" ]; then gpg_environment="GNUPGHOME=$gpg_dir"; fi
+gpg_environment="GNUPGHOME=$gpg_dir"
 mail_group=$(/fixture/superloop _mail-group /caller alpha)
 group_option=--clear-groups
 if [ -n "$mail_group" ]; then group_option=--groups=$mail_group; fi
-exec setpriv --reuid=41001 --regid=41001 "$group_option" env -i HOME="$h" USER=alpha LOGNAME=alpha SHELL=/bin/bash PATH="$h/.local/bin:/usr/local/bin:/usr/bin:/bin:/fixture" TERM=vt100 LANG=C.UTF-8 TMPDIR=/caller/.cache/loops/alpha/tmp/files XDG_RUNTIME_DIR="$h/.run" XDG_CONFIG_HOME="$h/.config" XDG_CACHE_HOME=/caller/.cache/loops/alpha/cache XDG_DATA_HOME="$h/.local/share" XDG_STATE_HOME="$h/.local/state" ${HOST_NICENESS_CHAIN:+HOST_NICENESS_CHAIN=$HOST_NICENESS_CHAIN} ${gpg_environment:+"$gpg_environment"} printf ok"#;
+exec setpriv --reuid=41001 --regid=41001 "$group_option" env -i HOME="$h" USER=alpha LOGNAME=alpha SHELL=/bin/bash PATH="$h/.local/bin:/usr/local/bin:/usr/bin:/bin:/fixture" TERM=vt100 LANG=C.UTF-8 TMPDIR=/caller/.cache/loops/alpha/tmp/files XDG_RUNTIME_DIR=/dev/shm/superloop-41001 XDG_CONFIG_HOME="$h/.config" XDG_CACHE_HOME=/caller/.cache/loops/alpha/cache XDG_DATA_HOME="$h/.local/share" XDG_STATE_HOME="$h/.local/state" ${HOST_NICENESS_CHAIN:+HOST_NICENESS_CHAIN=$HOST_NICENESS_CHAIN} ${gpg_environment:+"$gpg_environment"} /bin/sh -c 'd=$XDG_RUNTIME_DIR; /usr/bin/mkdir -m 700 -- "$d" 2>/dev/null || :; if [ -L "$d" ] || [ ! -d "$d" ] || [ "$(LC_ALL=C /usr/bin/stat -c %u:%a:%F -- "$d")" != "$(/usr/bin/id -u):700:directory" ]; then echo superloop: runtime-directory-refused: ask the owner to check the boot-local path "$d" and its owner and mode 0700 >&2; exit 1; fi; for part in containers libpod; do origin=$HOME/.run/$part; if [ ! -L "$origin" ] && { [ -e "$origin.before-runtime" ] || [ -L "$origin.before-runtime" ]; }; then echo superloop: runtime-directory-refused: partial move at "$origin" with "$origin.before-runtime" saved, hold the store for review >&2; exit 1; fi; if [ -L "$HOME/.run/$part" ]; then child=$d/$part; if [ "$(/usr/bin/readlink -n -- "$HOME/.run/$part" && echo end)" != "${child}end" ]; then echo superloop: runtime-directory-refused: expected "$HOME/.run/$part" to point to "$child" >&2; exit 1; fi; /usr/bin/mkdir -m 700 -- "$child" 2>/dev/null || :; if [ -L "$child" ] || [ ! -d "$child" ]; then echo superloop: runtime-directory-refused: check the migrated store target "$child" >&2; exit 1; fi; fi; done; exec "$@"' runtime-entry printf ok"#;
     let expected_outer = r#"set -e
 h=/srv/alpha
 /fixture/superloop ensure-roots 41001 alpha /caller /fixture/report
@@ -341,12 +340,11 @@ mount --bind "$t/passwd" /etc/passwd
 mount --bind "$t/group" /etc/group
 mount --bind "$t/ssh_config.d" /etc/ssh/ssh_config.d
 gpg_dir="$h"/.config/gpg-loops/alpha
-gpg_environment=
-if [ -d "$gpg_dir" ]; then gpg_environment="GNUPGHOME=$gpg_dir"; fi
+gpg_environment="GNUPGHOME=$gpg_dir"
 mail_group=$(/fixture/superloop _mail-group /caller alpha)
 group_option=--clear-groups
 if [ -n "$mail_group" ]; then group_option=--groups=$mail_group; fi
-exec setpriv --reuid=41001 --regid=41001 "$group_option" env -i HOME="$h" USER=alpha LOGNAME=alpha SHELL=/bin/bash PATH="$h/.local/bin:/usr/local/bin:/usr/bin:/bin:/fixture" TERM=vt100 LANG=C.UTF-8 TMPDIR=/caller/.cache/loops/alpha/tmp/files XDG_RUNTIME_DIR="$h/.run" XDG_CONFIG_HOME="$h/.config" XDG_CACHE_HOME=/caller/.cache/loops/alpha/cache XDG_DATA_HOME="$h/.local/share" XDG_STATE_HOME="$h/.local/state" ${HOST_NICENESS_CHAIN:+HOST_NICENESS_CHAIN=$HOST_NICENESS_CHAIN} ${gpg_environment:+"$gpg_environment"} printf ok' sh "$t" "$h" <&9 9<&- &
+exec setpriv --reuid=41001 --regid=41001 "$group_option" env -i HOME="$h" USER=alpha LOGNAME=alpha SHELL=/bin/bash PATH="$h/.local/bin:/usr/local/bin:/usr/bin:/bin:/fixture" TERM=vt100 LANG=C.UTF-8 TMPDIR=/caller/.cache/loops/alpha/tmp/files XDG_RUNTIME_DIR=/dev/shm/superloop-41001 XDG_CONFIG_HOME="$h/.config" XDG_CACHE_HOME=/caller/.cache/loops/alpha/cache XDG_DATA_HOME="$h/.local/share" XDG_STATE_HOME="$h/.local/state" ${HOST_NICENESS_CHAIN:+HOST_NICENESS_CHAIN=$HOST_NICENESS_CHAIN} ${gpg_environment:+"$gpg_environment"} /bin/sh -c '\''d=$XDG_RUNTIME_DIR; /usr/bin/mkdir -m 700 -- "$d" 2>/dev/null || :; if [ -L "$d" ] || [ ! -d "$d" ] || [ "$(LC_ALL=C /usr/bin/stat -c %u:%a:%F -- "$d")" != "$(/usr/bin/id -u):700:directory" ]; then echo superloop: runtime-directory-refused: ask the owner to check the boot-local path "$d" and its owner and mode 0700 >&2; exit 1; fi; for part in containers libpod; do origin=$HOME/.run/$part; if [ ! -L "$origin" ] && { [ -e "$origin.before-runtime" ] || [ -L "$origin.before-runtime" ]; }; then echo superloop: runtime-directory-refused: partial move at "$origin" with "$origin.before-runtime" saved, hold the store for review >&2; exit 1; fi; if [ -L "$HOME/.run/$part" ]; then child=$d/$part; if [ "$(/usr/bin/readlink -n -- "$HOME/.run/$part" && echo end)" != "${child}end" ]; then echo superloop: runtime-directory-refused: expected "$HOME/.run/$part" to point to "$child" >&2; exit 1; fi; /usr/bin/mkdir -m 700 -- "$child" 2>/dev/null || :; if [ -L "$child" ] || [ ! -d "$child" ]; then echo superloop: runtime-directory-refused: check the migrated store target "$child" >&2; exit 1; fi; fi; done; exec "$@"'\'' runtime-entry printf ok' sh "$t" "$h" <&9 9<&- &
 child=$!
 exec 9<&-
 if [ -n "$signal" ]; then forward "$signal"; fi
@@ -475,7 +473,7 @@ mount --bind "$t/ssh_config.d" /etc/ssh/ssh_config.d
 mail_group=$(/fixture/superloop _mail-group /caller alpha)
 group_option=--clear-groups
 if [ -n "$mail_group" ]; then group_option=--groups=$mail_group; fi
-exec setpriv --reuid=41001 --regid=41001 "$group_option" env -i HOME="$h" USER=alpha LOGNAME=alpha SHELL=/bin/bash PATH="$h/.local/bin:/usr/local/bin:/usr/bin:/bin:/fixture" TERM=vt100 LANG=C.UTF-8 TMPDIR=/caller/.cache/loops/alpha/tmp/files XDG_RUNTIME_DIR="$h/.run" XDG_CONFIG_HOME="$h/.config" XDG_CACHE_HOME=/caller/.cache/loops/alpha/cache XDG_DATA_HOME="$h/.local/share" XDG_STATE_HOME="$h/.local/state" ${HOST_NICENESS_CHAIN:+HOST_NICENESS_CHAIN=$HOST_NICENESS_CHAIN} GNUPGHOME="$h/.config/custody/gpg" GH_CONFIG_DIR="$h/.config/custody/gh" /bin/sh -c 'if [ ! -x "$HOME/.config/custody" ]; then reason=forge-config-inaccessible; elif [ ! -e "$GH_CONFIG_DIR" ]; then reason=forge-config-absent; elif [ ! -d "$GH_CONFIG_DIR" ]; then reason=forge-config-not-directory; elif [ ! -r "$GH_CONFIG_DIR" ] || [ ! -w "$GH_CONFIG_DIR" ] || [ ! -x "$GH_CONFIG_DIR" ]; then reason=forge-config-inaccessible; else exec "$@"; fi; printf '\''superloop: %s: GH_CONFIG_DIR; run superloop provision LOOP\n'\'' "$reason" >&2; exit 1' forge-entry printf ok"#;
+exec setpriv --reuid=41001 --regid=41001 "$group_option" env -i HOME="$h" USER=alpha LOGNAME=alpha SHELL=/bin/bash PATH="$h/.local/bin:/usr/local/bin:/usr/bin:/bin:/fixture" TERM=vt100 LANG=C.UTF-8 TMPDIR=/caller/.cache/loops/alpha/tmp/files XDG_RUNTIME_DIR=/dev/shm/superloop-41001 XDG_CONFIG_HOME="$h/.config" XDG_CACHE_HOME=/caller/.cache/loops/alpha/cache XDG_DATA_HOME="$h/.local/share" XDG_STATE_HOME="$h/.local/state" ${HOST_NICENESS_CHAIN:+HOST_NICENESS_CHAIN=$HOST_NICENESS_CHAIN} GNUPGHOME="$h/.config/custody/gpg" GH_CONFIG_DIR="$h/.config/custody/gh" /bin/sh -c 'd=$XDG_RUNTIME_DIR; /usr/bin/mkdir -m 700 -- "$d" 2>/dev/null || :; if [ -L "$d" ] || [ ! -d "$d" ] || [ "$(LC_ALL=C /usr/bin/stat -c %u:%a:%F -- "$d")" != "$(/usr/bin/id -u):700:directory" ]; then echo superloop: runtime-directory-refused: ask the owner to check the boot-local path "$d" and its owner and mode 0700 >&2; exit 1; fi; for part in containers libpod; do origin=$HOME/.run/$part; if [ ! -L "$origin" ] && { [ -e "$origin.before-runtime" ] || [ -L "$origin.before-runtime" ]; }; then echo superloop: runtime-directory-refused: partial move at "$origin" with "$origin.before-runtime" saved, hold the store for review >&2; exit 1; fi; if [ -L "$HOME/.run/$part" ]; then child=$d/$part; if [ "$(/usr/bin/readlink -n -- "$HOME/.run/$part" && echo end)" != "${child}end" ]; then echo superloop: runtime-directory-refused: expected "$HOME/.run/$part" to point to "$child" >&2; exit 1; fi; /usr/bin/mkdir -m 700 -- "$child" 2>/dev/null || :; if [ -L "$child" ] || [ ! -d "$child" ]; then echo superloop: runtime-directory-refused: check the migrated store target "$child" >&2; exit 1; fi; fi; done; exec "$@"' runtime-entry /bin/sh -c 'if [ ! -x "$HOME/.config/custody" ]; then reason=forge-config-inaccessible; elif [ ! -e "$GH_CONFIG_DIR" ]; then reason=forge-config-absent; elif [ ! -d "$GH_CONFIG_DIR" ]; then reason=forge-config-not-directory; elif [ ! -r "$GH_CONFIG_DIR" ] || [ ! -w "$GH_CONFIG_DIR" ] || [ ! -x "$GH_CONFIG_DIR" ]; then reason=forge-config-inaccessible; else exec "$@"; fi; printf '\''superloop: %s: GH_CONFIG_DIR; run superloop provision LOOP\n'\'' "$reason" >&2; exit 1' forge-entry printf ok"#;
     assert_eq!(plan.inner_script, expected_inner);
     assert!(!plan.inner_script.contains("gpg_dir="));
     let baseline = entry_plan(
@@ -2670,6 +2668,7 @@ fn standard_roots_pin_all_table_rows() {
             Created,
         ),
         (".var/loops/alpha/runs", Owner, 0o711, Created),
+        (".var/loops/alpha/waits", Owner, 0o700, Created),
         (".config/loops", Owner, 0o700, Created),
         (".config/loops/alpha", Owner, 0o700, Created),
         (".config/loops/alpha/lanes", Owner, 0o700, Created),
@@ -2715,7 +2714,7 @@ fn standard_roots_pin_all_table_rows() {
         rows.iter()
             .filter(|row| matches!(row.ensure, Checked | Created))
             .count(),
-        29
+        30
     );
     assert!(!rows.iter().any(|row| row.path == home.join(".config")));
     crate::cache_migration::tests::exercise_migration_fixture();
@@ -2729,7 +2728,7 @@ fn standard_roots_pin_all_table_rows() {
 fn ensure_creates_all_required_rows_and_reports_in_order() {
     let (_directory, _home, rows, uid) = ensure_fixture("create");
     let (counts, report) = run_fixture(&rows, uid);
-    assert_eq!(counts.created, 27);
+    assert_eq!(counts.created, 28);
     assert_eq!(counts.corrected, 0);
     let mut expected = String::new();
     for row in rows.iter().filter(|row| row.ensure == EnsureClass::Created) {
@@ -2829,16 +2828,16 @@ fn complete_ensure_counts_one_open_and_stat_per_row() {
         .filter(|row| matches!(row.ensure, EnsureClass::Checked | EnsureClass::Created))
         .count()
         + 1;
-    assert_eq!(required, 30);
+    assert_eq!(required, 31);
     assert_eq!(syscall_counts(), (required, required));
-    for row in &rows[22..26] {
+    for row in &rows[23..27] {
         fs::create_dir(&row.path).expect("custody row");
         fs::set_permissions(&row.path, fs::Permissions::from_mode(row.mode)).expect("custody mode");
     }
     reset_syscall_counts();
     run_fixture(&rows, uid);
-    assert_eq!(rows.len() + 1, 34);
-    assert_eq!(syscall_counts(), (34, 34));
+    assert_eq!(rows.len() + 1, 35);
+    assert_eq!(syscall_counts(), (35, 35));
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -3516,8 +3515,8 @@ fn ensure_accepts_a_private_only_root_and_widens_it() {
 fn ensure_corrects_present_custody_and_never_creates_absent_custody() {
     let (_directory, _home, rows, uid) = ensure_fixture("custody-optional");
     run_fixture(&rows, uid);
-    assert!(!rows[22].path.exists());
-    for row in &rows[22..26] {
+    assert!(!rows[23].path.exists());
+    for row in &rows[23..27] {
         fs::create_dir(&row.path).expect("custody row");
         fs::set_permissions(&row.path, fs::Permissions::from_mode(0o755)).expect("custody drift");
     }
@@ -3525,7 +3524,7 @@ fn ensure_corrects_present_custody_and_never_creates_absent_custody() {
     assert_eq!(counts.created, 0);
     assert_eq!(counts.corrected, 4);
     let mut expected = String::new();
-    for row in &rows[22..26] {
+    for row in &rows[23..27] {
         writeln!(&mut expected, "corrected {} 0755 0700", row.path.display())
             .expect("format expected report");
     }

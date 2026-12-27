@@ -156,7 +156,7 @@ fn restore_loop(
     }
     let current_mode = Mode::parse(current["loop"]["mode"].as_str().unwrap_or_default())
         .ok_or_else(|| LaneError::input("exercise-door-agent", "current loop mode is invalid"))?;
-    if mode.domain() > current_mode.domain() {
+    if mode > current_mode {
         return Err(LaneError::input(
             "exercise-door-agent",
             "restoration would relax the current loop setting",
@@ -244,7 +244,7 @@ fn measure_into(
                     LaneError::input("exercise-door-agent", "baseline request id is absent")
                 })?;
             *stage = "loop-mode";
-            if mode.domain() > prior_mode.domain() {
+            if mode > prior_mode {
                 // A failed publication may still have replaced the durable file.
                 // Read the resulting setting during cleanup even on a write error.
                 loop_changed = true;

@@ -12,7 +12,8 @@ use redb::{
 use serde_json::Value;
 
 use super::{
-    Field, Key, KeyPrefix, KindSchemas, NestedSchemas, ReadOpened, Table, checked, key_handle,
+    ApprovalStep, ApprovalVisit, Field, Key, KeyPrefix, KindSchemas, NestedSchemas, ReadOpened,
+    Table, checked, key_handle,
 };
 use crate::{Error, Kind};
 
@@ -288,6 +289,127 @@ pub struct ReadScope<'a> {
 }
 
 impl ReadScope<'_> {
+    /// Visit approvals in key order in this unchanged read snapshot.
+    /// A reached damaged member or reference refuses instead of being skipped.
+    /// The immutable binding predicate is shared with the write selector;
+    /// each path keeps its own stored-versus-proposed fault classification.
+    ///
+    /// # Errors
+    /// Refuses a wrong prefix, damaged reached evidence, callback refusal or I/O.
+    #[allow(clippy::too_many_lines)] // Reached evidence and first-match walk share one snapshot.
+    pub fn select_approval(
+        &self,
+        prefix: &KeyPrefix,
+        kinds: &[Kind<'_>],
+        nested: &dyn NestedSchemas,
+        mut visit: impl FnMut(&ApprovalVisit) -> Result<ApprovalStep, Error>,
+    ) -> Result<Option<ApprovalVisit>, Error> {
+        if prefix.table() != Table::Approvals || prefix.field_count() != 9 {
+            return Err(unavailable("approval match prefix"));
+        }
+        let domains = KindSchemas::new(kinds, nested);
+        let (lower, upper) = prefix.bounds();
+        #[cfg(debug_assertions)]
+        super::test_trace::record(super::Access::Range {
+            table: Table::Approvals,
+            lower: lower.clone(),
+            upper: upper.clone(),
+        });
+        let table = match self.read.open_table(TableDefinition::<&[u8], &[u8]>::new(
+            Table::Approvals.name(),
+        )) {
+            Ok(table) => table,
+            Err(TableError::TableDoesNotExist(_)) => return Ok(None),
+            Err(error) => return Err(unavailable(error)),
+        };
+        let range = (
+            Bound::Included(lower.as_slice()),
+            Bound::Excluded(upper.as_slice()),
+        );
+        for entry in table.range(range).map_err(unavailable)? {
+            deadline(self.due, self.expired)?;
+            let (key_guard, value_guard) = entry.map_err(unavailable)?;
+            let encoded = key_guard.value();
+            #[cfg(debug_assertions)]
+            super::test_trace::record(super::Access::RangeEntry {
+                table: Table::Approvals,
+                key: encoded.to_vec(),
+                bytes: value_guard.value().len(),
+            });
+            let value = checked(
+                self.identity,
+                Table::Approvals,
+                encoded,
+                value_guard.value(),
+                &domains,
+            )?;
+            let key = Key::decode(Table::Approvals, encoded)?;
+            self.record_key(&key);
+            let evidence = |reference: &Value| -> Result<Value, Error> {
+                let id = reference["request_id"]
+                    .as_str()
+                    .ok_or_else(|| integrity(&key, "approval reference identity"))?;
+                let ordinal = reference["ordinal"]
+                    .as_u64()
+                    .ok_or_else(|| integrity(&key, "approval reference ordinal"))?;
+                let history_key = Key::new(
+                    Table::History,
+                    vec![Field::String(id.into()), Field::Unsigned(ordinal)],
+                )?;
+                let event = self
+                    .row(&history_key, &domains)?
+                    .ok_or_else(|| integrity(&history_key, "approval history absent"))?;
+                if event["journal"].is_null() {
+                    return Err(integrity(&history_key, "approval journal evidence absent"));
+                }
+                Ok(event)
+            };
+            let source = evidence(&value["source"])?;
+            let disposition = evidence(&value["disposition"])?;
+            let id = value["source"]["request_id"]
+                .as_str()
+                .ok_or_else(|| integrity(&key, "approval source identity"))?;
+            let ordinal = value["source"]["ordinal"]
+                .as_u64()
+                .ok_or_else(|| integrity(&key, "approval source ordinal"))?;
+            if ordinal != 0 {
+                return Err(integrity(&key, "approval source is not initial history"));
+            }
+            let correlation = domains
+                .permission_escalation(&source["journal"])?
+                .ok_or_else(|| integrity(&key, "approval source is not an escalation"))?;
+            let current_key = Key::new(Table::Requests, vec![Field::String(id.into())])?;
+            let current = self
+                .row(&current_key, &domains)?
+                .ok_or_else(|| integrity(&current_key, "escalation current row absent"))?;
+            let Some(Field::String(event_id)) = key.fields().last() else {
+                return Err(integrity(&key, "approval event identity absent"));
+            };
+            if !super::approval_binding_agrees(
+                id,
+                ordinal,
+                event_id,
+                &source,
+                &current,
+                &correlation,
+            ) {
+                return Err(integrity(&key, "approval escalation binding differs"));
+            }
+            let candidate = ApprovalVisit {
+                key,
+                value,
+                source,
+                disposition,
+                current,
+                correlation,
+            };
+            if visit(&candidate)? == ApprovalStep::Select {
+                return Ok(Some(candidate));
+            }
+        }
+        Ok(None)
+    }
+
     #[cfg(test)]
     fn record_key(&self, key: &Key) {
         self.accessed_keys.borrow_mut().push(key.clone());

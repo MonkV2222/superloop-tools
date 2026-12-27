@@ -27,7 +27,7 @@ fn digest(bytes: &[u8]) -> String {
     result
 }
 
-pub(super) fn convert_record(before: &Value) -> Result<RequestRecord, LaneError> {
+pub(super) fn convert_record(before: &Value) -> Result<DoorRecord, LaneError> {
     let mut row = before.clone();
     if row["schema"] == 3 {
         if !super::super::exact(&row, &super::super::RECORD_KEYS) {
@@ -85,7 +85,7 @@ pub(super) fn convert_record(before: &Value) -> Result<RequestRecord, LaneError>
     if row["effect"]["ending"].get("wall_clock").is_none() {
         row["effect"]["ending"]["wall_clock"] = json!("unobserved");
     }
-    RequestRecord::decode(row)
+    Ok(DoorRecord::decode(row)?)
 }
 
 fn convert(before: &Value, custody: &str) -> Result<Value, LaneError> {
@@ -652,7 +652,7 @@ mod tests {
             target
         );
         for row in file["requests"].as_array_mut().expect("rows") {
-            RequestRecord::decode(row.clone()).expect("valid target record");
+            DoorRecord::decode(row.clone()).expect("valid target record");
             row["schema"] = json!(4);
             row.as_object_mut()
                 .expect("row")
@@ -936,7 +936,7 @@ mod tests {
             "tree_clean":null,"tree_change_count":null,"discarded":null});
         row["effect"]["compute"]["wrapper_wall_seconds"] = json!(0.7);
         store
-            .file(RequestRecord::decode(row).expect("current compute"))
+            .file(DoorRecord::decode(row).expect("current compute"))
             .expect("file");
         let path = fixture.home.join("runs/.launch-R/door-requests.json");
         let mut before: Value =
@@ -992,7 +992,7 @@ mod tests {
         );
         judgement::apply(&mut record, &result, None, Some("historical-model"));
         store
-            .file(RequestRecord::decode(record).expect("current record"))
+            .file(DoorRecord::decode(record).expect("current record"))
             .expect("file");
         let path = fixture.home.join("runs/.launch-R/door-requests.json");
         let mut file: Value =

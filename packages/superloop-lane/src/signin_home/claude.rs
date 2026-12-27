@@ -22,8 +22,12 @@ pub(super) struct Options {
     pub reconcile: bool,
     pub nodes: Option<Vec<String>>,
     pub move_from: Option<PathBuf>,
+    pub pool_inventory: Option<PathBuf>,
+    pub pool_rollback_bound: Option<PathBuf>,
+    pub reopen: bool,
 }
 
+#[allow(clippy::too_many_lines)]
 fn options(args: &[String], check: bool) -> Result<Options> {
     if check {
         return Err("claude-home-arguments: use prepare-signin-home --dry-run".into());
@@ -34,12 +38,18 @@ fn options(args: &[String], check: bool) -> Result<Options> {
     let mut words = args.iter();
     while let Some(word) = words.next() {
         match word.as_str() {
-            "--reconcile" | "--dry-run" => {
+            "--reconcile" | "--dry-run" | "--reopen" => {
                 if !flags.insert(word.as_str()) {
                     return Err("claude-home-arguments: duplicate flag".into());
                 }
             }
-            "--backend" | "--nodes" | "--expect-digest" | "--move-from" | "--charter" => {
+            "--backend"
+            | "--nodes"
+            | "--expect-digest"
+            | "--move-from"
+            | "--pool-inventory"
+            | "--pool-rollback-bound"
+            | "--charter" => {
                 let value = words.next().ok_or("claude-home-arguments: missing value")?;
                 if values.insert(word.as_str(), value.clone()).is_some() {
                     return Err("claude-home-arguments: duplicate option".into());
@@ -83,6 +93,25 @@ fn options(args: &[String], check: bool) -> Result<Options> {
         .filter(|path| path.is_absolute())
         .ok_or("claude-home-arguments: absolute HOME required")?;
     let move_from = values.remove("--move-from").map(PathBuf::from);
+    let pool_inventory = values.remove("--pool-inventory").map(PathBuf::from);
+    let pool_rollback_bound = values.remove("--pool-rollback-bound").map(PathBuf::from);
+    if flags.contains("--reopen") && (pool_rollback_bound.is_none() || dry_run || digest.is_none())
+    {
+        return Err("claude-home-arguments: --reopen requires rollback and digest".into());
+    }
+    if pool_rollback_bound.is_some()
+        && (pool_inventory.is_some()
+            || move_from.is_some()
+            || nodes.is_some()
+            || flags.contains("--reconcile"))
+    {
+        return Err("claude-home-arguments: rollback excludes other modes".into());
+    }
+    if pool_inventory.is_some()
+        && (move_from.is_some() || nodes.is_some() || flags.contains("--reconcile"))
+    {
+        return Err("claude-home-arguments: pool import excludes move, reconcile and nodes".into());
+    }
     if move_from.is_some() && (nodes.is_some() || flags.contains("--reconcile")) {
         return Err("claude-home-arguments: move excludes reconcile and nodes".into());
     }
@@ -101,6 +130,9 @@ fn options(args: &[String], check: bool) -> Result<Options> {
         reconcile: flags.contains("--reconcile"),
         nodes,
         move_from,
+        pool_inventory,
+        pool_rollback_bound,
+        reopen: flags.contains("--reopen"),
     })
 }
 
@@ -152,6 +184,12 @@ pub(super) fn rewrite_block(block: &[String], desired: &str) -> Result<String> {
             .first()
             .map(|word| word.to_ascii_lowercase())
             .unwrap_or_default();
+        if key
+            .split_once('=')
+            .is_some_and(|(option, _)| options.contains_key(option))
+        {
+            return Err("reconcile requires whitespace-separated node options".into());
+        }
         if let Some(desired) = options.get(&key) {
             if words.len() != 2 || !seen.insert(key) {
                 return Err("claude-home-ssh: duplicate or malformed option".into());
@@ -266,10 +304,7 @@ fn findings(
     {
         findings.push(json!({"name":"sandbox-fallback-enabled","field":"/sandbox/failIfUnavailable","expected":true}));
     }
-    for pointer in [
-        "/sandbox/filesystem/denyRead",
-        "/sandbox/filesystem/allowRead",
-    ] {
+    for pointer in RULE_LISTS {
         let required = expected
             .pointer(pointer)
             .and_then(Value::as_array)
@@ -498,9 +533,20 @@ fn append_json_member(
     bytes.splice(at..at, entry.bytes());
 }
 
-fn validate_merged_settings(bytes: &[u8], narrowing: &Value) -> Result<()> {
+fn validate_merged_settings(bytes: &[u8], expected: &Value) -> Result<()> {
     let merged: Value =
         serde_json::from_slice(bytes).map_err(|_| "claude-home-settings: merged JSON invalid")?;
+    let deny = merged["permissions"]["deny"]
+        .as_array()
+        .ok_or("claude-home-settings: permissions.deny array required")?;
+    if !expected["permissions"]["deny"]
+        .as_array()
+        .ok_or("claude-home-settings: rendered deny")?
+        .iter()
+        .all(|rule| deny.contains(rule))
+    {
+        return Err("claude-home-settings: missing file exclusions".into());
+    }
     if merged["sandbox"]["enabled"] != true || merged["sandbox"]["failIfUnavailable"] != true {
         return Err("claude-home-settings: sandbox must be enabled and fail if unavailable".into());
     }
@@ -508,7 +554,7 @@ fn validate_merged_settings(bytes: &[u8], narrowing: &Value) -> Result<()> {
         let present = merged["sandbox"]["filesystem"][field]
             .as_array()
             .ok_or("claude-home-settings: merged entries invalid")?;
-        if !narrowing[field]
+        if !expected["sandbox"]["filesystem"][field]
             .as_array()
             .ok_or("claude-home-settings: rendered entries")?
             .iter()
@@ -520,8 +566,118 @@ fn validate_merged_settings(bytes: &[u8], narrowing: &Value) -> Result<()> {
     Ok(())
 }
 
-#[allow(clippy::too_many_lines)]
-fn narrowed_settings(before: Option<&[u8]>, rendered: &str) -> Result<Option<Vec<u8>>> {
+fn merge_rules(
+    bytes: &mut Vec<u8>,
+    object: std::ops::Range<usize>,
+    current: &Value,
+    expected: &Value,
+    field: &str,
+) -> Result<()> {
+    let required = expected[field]
+        .as_array()
+        .ok_or("claude-home-settings: rendered entries")?;
+    let present = current.get(field);
+    if let Some(present) = present {
+        let present = present
+            .as_array()
+            .ok_or("claude-home-settings: permissions.deny and file rules must be arrays")?;
+        let missing = required
+            .iter()
+            .filter(|entry| !present.contains(entry))
+            .collect::<Vec<_>>();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let array =
+            json_member(bytes, object, field)?.ok_or("claude-home-settings: field absent")?;
+        let mut at = array.end - 1;
+        while bytes[at - 1].is_ascii_whitespace() {
+            at -= 1;
+        }
+        let populated = bytes[array.start + 1..at]
+            .iter()
+            .any(|byte| !byte.is_ascii_whitespace());
+        let mut additions = String::new();
+        for (index, entry) in missing.iter().enumerate() {
+            if populated || index > 0 {
+                additions.push(',');
+            }
+            write!(additions, "{entry}").map_err(|error| error.to_string())?;
+        }
+        bytes.splice(at..at, additions.bytes());
+    } else {
+        append_json_member(bytes, object, field, &expected[field]);
+    }
+    Ok(())
+}
+
+const RULE_LISTS: [&str; 3] = [
+    "/permissions/deny",
+    "/sandbox/filesystem/denyRead",
+    "/sandbox/filesystem/allowRead",
+];
+
+fn rule_changes(before: Option<&[u8]>, after: Option<&[u8]>) -> Result<Value> {
+    let parse =
+        |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).map_err(|error| error.to_string());
+    let current = before.map(parse).transpose()?.unwrap_or(Value::Null);
+    let next = after.map(parse).transpose()?;
+    let mut lists = json!({});
+    let mut added = 0;
+    let mut removed = 0;
+    for pointer in RULE_LISTS {
+        let old = current
+            .pointer(pointer)
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
+        let Some(rules) = &next else {
+            lists[pointer] = json!({"added":0,"removed":0,"entries":[]});
+            continue;
+        };
+        let new = rules
+            .pointer(pointer)
+            .and_then(Value::as_array)
+            .ok_or("claude-home-settings: missing rule list")?;
+        let missing = old
+            .iter()
+            .zip(new)
+            .filter(|(left, right)| left != right)
+            .count()
+            + old.len().saturating_sub(new.len());
+        removed += missing;
+        if missing != 0 {
+            return Err(format!(
+                "claude-home-settings: would replace existing rules in {pointer}"
+            ));
+        }
+        let extra = &new[old.len()..];
+        lists[pointer] = json!({"added":extra.len(),"removed":missing, "entries":extra});
+        added += extra.len();
+    }
+    Ok(json!({"added":added,"removed":removed,"lists":lists}))
+}
+
+pub fn require_exclusions(home: &Path, name: &str) -> Result<()> {
+    let owner = crate::caller_home().map_err(|error| error.to_string())?;
+    let directory = Directory::open(&owner, home, false)?;
+    directory.check_home()?;
+    let source = directory.read("settings.json")?;
+    let expected = routes::render(&[], &owner, name);
+    let rendered = expected
+        .get("claude.owner-settings.json")
+        .ok_or("Claude settings absent from renderer")?;
+    let settings: Value = serde_json::from_str(rendered).map_err(|error| error.to_string())?;
+    source
+        .ok_or_else(|| String::from("claude-home-settings: settings.json absent"))
+        .and_then(|bytes| validate_merged_settings(&bytes, &settings))
+        .map_err(|reason| {
+            let program = std::env::current_exe()
+                .map_or_else(|_| "STAGE/bin/superloop-lane".to_owned(), |path| routes::shell_word(&path.to_string_lossy()));
+            format!("{reason}; run {program} prepare-signin-home --backend claude {name} --reconcile --dry-run then replace --dry-run with --expect-digest HEX")
+        })
+}
+
+pub(super) fn narrowed_settings(before: Option<&[u8]>, rendered: &str) -> Result<Option<Vec<u8>>> {
     let expected: Value = serde_json::from_str(rendered).map_err(|error| error.to_string())?;
     let Some(before) = before else {
         return Ok(Some(rendered.as_bytes().to_vec()));
@@ -532,6 +688,27 @@ fn narrowed_settings(before: Option<&[u8]>, rendered: &str) -> Result<Option<Vec
     if !current.is_object() {
         return Err("claude-home-settings: object required".into());
     }
+    let start = bytes
+        .iter()
+        .position(|byte| !byte.is_ascii_whitespace())
+        .ok_or("claude-home-settings: empty")?;
+    let root = start..json_value_end(&bytes, start)?;
+    let permissions = &expected["permissions"];
+    if let Some(object) = json_member(&bytes, root.clone(), "permissions")? {
+        if !current["permissions"].is_object() {
+            return Err("claude-home-settings: permissions object required".into());
+        }
+        merge_rules(
+            &mut bytes,
+            object,
+            &current["permissions"],
+            permissions,
+            "deny",
+        )?;
+    } else {
+        let rules = json!({"deny":permissions["deny"]});
+        append_json_member(&mut bytes, root, "permissions", &rules);
+    }
     let narrowing = &expected["sandbox"]["filesystem"];
     if current.get("sandbox").is_none() {
         let start = bytes
@@ -540,6 +717,7 @@ fn narrowed_settings(before: Option<&[u8]>, rendered: &str) -> Result<Option<Vec
             .ok_or("claude-home-settings: empty")?;
         let end = json_value_end(&bytes, start)?;
         append_json_member(&mut bytes, start..end, "sandbox", &expected["sandbox"]);
+        validate_merged_settings(&bytes, &expected)?;
         return Ok(Some(bytes));
     }
     if !current["sandbox"].is_object() {
@@ -576,53 +754,22 @@ fn narrowed_settings(before: Option<&[u8]>, rendered: &str) -> Result<Option<Vec
         let filesystem = json_member(&bytes, sandbox.clone(), "filesystem")?;
         let Some(filesystem) = filesystem else {
             append_json_member(&mut bytes, sandbox, "filesystem", narrowing);
+            validate_merged_settings(&bytes, &expected)?;
             return Ok(Some(bytes));
         };
         if !current["sandbox"]["filesystem"].is_object() {
             return Err("claude-home-settings: filesystem object required".into());
         }
-        let required = narrowing[field]
-            .as_array()
-            .ok_or("claude-home-settings: rendered entries")?;
-        let present = current["sandbox"]["filesystem"].get(field);
-        if let Some(present) = present {
-            let present = present
-                .as_array()
-                .ok_or("claude-home-settings: filesystem entries must be arrays")?;
-            let missing = required
-                .iter()
-                .filter(|entry| !present.contains(entry))
-                .collect::<Vec<_>>();
-            if missing.is_empty() {
-                continue;
-            }
-            let array = json_member(&bytes, filesystem, field)?
-                .ok_or("claude-home-settings: field absent")?;
-            let mut at = array.end - 1;
-            while bytes[at - 1].is_ascii_whitespace() {
-                at -= 1;
-            }
-            let populated = bytes[array.start + 1..at]
-                .iter()
-                .any(|byte| !byte.is_ascii_whitespace());
-            let mut additions = String::new();
-            for (index, entry) in missing.iter().enumerate() {
-                if populated || index > 0 {
-                    additions.push(',');
-                }
-                write!(additions, "{entry}").map_err(|error| error.to_string())?;
-            }
-            bytes.splice(at..at, additions.bytes());
-        } else {
-            append_json_member(&mut bytes, filesystem, field, &narrowing[field]);
-        }
+        merge_rules(
+            &mut bytes,
+            filesystem,
+            &current["sandbox"]["filesystem"],
+            narrowing,
+            field,
+        )?;
     }
-    if bytes == before {
-        Ok(None)
-    } else {
-        validate_merged_settings(&bytes, narrowing)?;
-        Ok(Some(bytes))
-    }
+    validate_merged_settings(&bytes, &expected)?;
+    Ok((bytes != before).then_some(bytes))
 }
 
 fn apply_plan(
@@ -681,6 +828,12 @@ fn refuse_mismatched_copy(home: Option<&Directory>, charter: &Path) -> Result<()
 #[allow(clippy::too_many_lines)]
 pub(super) fn run(args: &[String], check: bool) -> Result<String> {
     let options = options(args, check)?;
+    if let Some(inventory) = &options.pool_inventory {
+        return super::claude_pool_import::run(&options, inventory);
+    }
+    if let Some(bound) = &options.pool_rollback_bound {
+        return super::claude_pool_import::rollback_run(&options, bound);
+    }
     if let Some(source) = &options.move_from {
         return super::claude_move::run(&options, source);
     }
@@ -759,6 +912,10 @@ pub(super) fn run(args: &[String], check: bool) -> Result<String> {
         .flatten()
         .map(|meta| meta["kind"].clone());
     let mut plan = json!({"charter":options.charter,"charter_link_change":charter_link_change,"charter_kind":charter_kind,"loop":options.name,"home":options.home,"identity":home.as_ref().map(Directory::identity).transpose()?,"create":!exists,"files":changes,"settings_digest":settings.as_ref().map(|bytes| digest(bytes))});
+    plan["rules"] = rule_changes(
+        settings.as_deref(),
+        files.get("settings.json").map(Vec::as_slice),
+    )?;
     let preview_digest = observed_plan_digest(&mut plan, &rows);
     plan["file_digests"] = json!(changes);
     plan["files"] = json!(file_previews(&options.home, &files, &before)?);

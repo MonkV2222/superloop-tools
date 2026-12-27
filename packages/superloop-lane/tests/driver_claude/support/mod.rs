@@ -143,7 +143,24 @@ impl Harness {
         let tools = root.join("bin");
         fs::create_dir_all(&worktree).expect("create synthetic worktree");
         fs::create_dir_all(&home).expect("create synthetic home");
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).expect("owner mode");
         fs::create_dir_all(&config).expect("create synthetic Claude config");
+        let roots = [
+            "~/.config/gh-loops",
+            "~/.config/gpg-loops",
+            "~/.gnupg",
+            "~/.claude-pure",
+        ];
+        let rules = roots.map(|path| format!("Read({path}/**)"));
+        fs::write(config.join("settings.json"), serde_json::json!({
+            "permissions":{"deny":rules},
+            "sandbox":{"enabled":true,"failIfUnavailable":true,"filesystem":{"denyRead":["~/.config/loops",roots[0],roots[1],roots[2],roots[3]],"allowRead":["~/.config/loops/alpha/claude"]}}
+        }).to_string()).expect("owner exclusions");
+        fs::set_permissions(
+            config.join("settings.json"),
+            fs::Permissions::from_mode(0o600),
+        )
+        .expect("settings mode");
         fs::set_permissions(&config, fs::Permissions::from_mode(0o700))
             .expect("protect Claude config");
         let publication = home.join(".local/share/orchestration-instance/docs/tools");
@@ -321,7 +338,7 @@ impl Harness {
         fs::create_dir_all(&run_dir).expect("create resume run directory");
         fs::write(
             run_dir.join("events.jsonl"),
-            format!("{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"{session}\"}}\n"),
+            format!("{{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"fixture-claude\",\"session_id\":\"{session}\"}}\n"),
         )
         .expect("seed prior events");
         fs::write(run_dir.join("last-message.txt"), b"first").expect("seed prior message");

@@ -1,4 +1,5 @@
 use std::env;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Read as _, Write as _};
 use std::time::Instant;
 
@@ -7,7 +8,38 @@ use crate::{
     execute_non_hook_invocation, last_resort_deny,
 };
 
+/// Execute the prepared addressed hook route through the existing sink.
+///
+/// Only explicit library callers can reach it; installed `execute` still
+/// constructs `RoutedJournal` directly. Activation conditions are in
+/// (`[TOOLS-prob:permissiontriage:activate-addressed-hook]`).
+#[must_use]
+pub fn execute_addressed_invocation<F>(
+    mode: Mode,
+    arguments: &[OsString],
+    hook_input: Result<&[u8], HookInputError>,
+    nesting_token: Option<&OsStr>,
+    started: &Instant,
+    routed: crate::journal::RoutedJournal,
+    transport: F,
+) -> InvocationOutput
+where
+    F: FnMut(&[u8], Instant, usize) -> Result<Vec<u8>, crate::journal::HookTransportError>,
+{
+    let mut sink = crate::journal::AddressedHookSink::new(routed, transport);
+    execute_invocation(
+        mode,
+        arguments,
+        hook_input,
+        nesting_token,
+        started,
+        &mut sink,
+    )
+}
+
 /// Run the bounded permission hook command with the current process streams.
+/// Changing its installed route requires
+/// (`[TOOLS-prob:permissiontriage:activate-addressed-hook]`).
 #[must_use]
 pub fn execute() -> u8 {
     let started = Instant::now();

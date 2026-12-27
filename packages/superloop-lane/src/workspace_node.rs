@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 /// An eight MiB frame accommodates the one MiB envelope after JSON byte encoding.
 pub const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 /// The legacy door's aggregate child-output ceiling.
-pub const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+pub use execute_command::door_record::MAX_OUTPUT_BYTES;
 const OUTPUT_CHUNK: usize = 8192;
 const CONTROL_SILENCE: Duration = Duration::from_secs(120);
 const START_WAIT: Duration = Duration::from_secs(10);

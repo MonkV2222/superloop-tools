@@ -53,7 +53,12 @@ fn directory_at(parent: &impl std::os::fd::AsFd, name: &Path) -> Result<OwnedFd>
             .flags(OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC)
             .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS),
     )
-    .map_err(|error| format!("claude-home-path: {}: {error}", name.display()))
+    .map_err(|error| match error {
+        nix::errno::Errno::ENOENT => {
+            format!("claude-home-path: absent component {}", name.display())
+        }
+        _ => format!("claude-home-path: {}: {error}", name.display()),
+    })
 }
 
 fn protected(fd: &impl std::os::fd::AsFd, exact: bool) -> Result<()> {

@@ -35,20 +35,67 @@ fn entry(home: &Path) -> PathBuf {
 /// Returns a named failure when the entry cannot run or complete its listing.
 pub fn run(home: &Path, loop_name: &str, inbox: &Path) -> Result<Output, String> {
     let path = entry(home);
-    let started = Instant::now();
+
     // Inherit the hook's cwd. A distinct process group contains the entry chain.
-    let mut child = Command::new(&path)
+    let mut command = Command::new(&path);
+    command
         .args(["enter", loop_name, "--", "/bin/sh", "-c",
             "[ -d \"$1\" ] && [ -r \"$1\" ] && [ -x \"$1\" ] || { printf 'unavailable\\n'; exit; }; for entry in \"$1\"/* \"$1\"/.[!.]* \"$1\"/..?*; do if [ -e \"$entry\" ] || [ -L \"$entry\" ]; then printf '1\\n'; exit; fi; done",
             "mail-notice"])
-        .arg(inbox)
+        .arg(inbox);
+    bounded(command, &path, loop_name, DEADLINE, 8192)
+}
+
+/// Start the sibling host-list command under the existing bounded reader.
+///
+/// # Errors
+/// Returns entry, timeout and capture failures for the adapter's unknown line.
+pub fn wait_summary(home: &Path, loop_name: &str) -> Result<Output, String> {
+    let lane = entry(home).with_file_name("superloop-lane");
+    let mut command = Command::new(&lane);
+    command.args(["waits", loop_name, "--summary"]);
+    bounded(command, &lane, loop_name, DEADLINE, 8192)
+}
+
+/// Ask once on the host. A fresh process gives each look independent evidence.
+///
+/// # Errors
+/// Returns the launch, exit, time or output failure of this look.
+pub fn wait_look(lane: &Path, owner: &str, bridge: bool) -> Result<Vec<u8>, String> {
+    let mut command = if bridge {
+        let mut portal = Command::new("flatpak-spawn");
+        portal.arg("--host");
+        if let Some(registry) = env::var_os("ENTER_LOOP_REGISTRY") {
+            let mut assignment = std::ffi::OsString::from("--env=ENTER_LOOP_REGISTRY=");
+            assignment.push(registry);
+            portal.arg(assignment);
+        }
+        portal.arg(lane);
+        portal
+    } else {
+        Command::new(lane)
+    };
+    command.args(["_wait-look", owner]);
+    let program = PathBuf::from(command.get_program());
+    bounded(command, &program, owner, Duration::from_secs(30), 1_048_576).map(|out| out.stdout)
+}
+
+fn bounded(
+    mut command: Command,
+    path: &Path,
+    loop_name: &str,
+    limit: Duration,
+    cap: usize,
+) -> Result<Output, String> {
+    let started = Instant::now();
+    let mut child = command
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| format!("entry unavailable: {}: {error}", path.display()))?;
-    let result = collect(&mut child, started);
+    let result = collect(&mut child, started, limit, cap);
     if result.is_err() {
         let _killed = killpg(Pid::from_raw(child.id().cast_signed()), Signal::SIGKILL);
         let _reaped = child.wait();
@@ -65,7 +112,12 @@ pub fn run(home: &Path, loop_name: &str, inbox: &Path) -> Result<Output, String>
     Ok(output)
 }
 
-fn collect(child: &mut Child, started: Instant) -> Result<Output, String> {
+fn collect(
+    child: &mut Child,
+    started: Instant,
+    limit: Duration,
+    cap: usize,
+) -> Result<Output, String> {
     let mut stdout = child.stdout.take().ok_or("listing stdout unavailable")?;
     let mut stderr = child.stderr.take().ok_or("listing stderr unavailable")?;
     for result in [
@@ -79,12 +131,16 @@ fn collect(child: &mut Child, started: Instant) -> Result<Output, String> {
     let mut out_done = false;
     let mut err_done = false;
     loop {
-        if started.elapsed() >= DEADLINE {
-            return Err("listing timed out after 5 s".to_owned());
+        if started.elapsed() >= limit {
+            return Err(if limit == DEADLINE {
+                "listing timed out after 5 s".into()
+            } else {
+                format!("host did not answer in {} s", limit.as_secs())
+            });
         }
         let previous = out.len() + err.len();
-        out_done |= read_chunk(&mut stdout, &mut out)?;
-        err_done |= read_chunk(&mut stderr, &mut err)?;
+        out_done |= read_chunk(&mut stdout, &mut out, cap)?;
+        err_done |= read_chunk(&mut stderr, &mut err, 8192)?;
         if out_done && err_done {
             if let Some(status) = child
                 .try_wait()
@@ -103,12 +159,12 @@ fn collect(child: &mut Child, started: Instant) -> Result<Output, String> {
     }
 }
 
-fn read_chunk(reader: &mut impl Read, bytes: &mut Vec<u8>) -> Result<bool, String> {
+fn read_chunk(reader: &mut impl Read, bytes: &mut Vec<u8>, cap: usize) -> Result<bool, String> {
     let mut buffer = [0; 8192];
     match reader.read(&mut buffer) {
         Ok(0) => Ok(true),
         Ok(size) => {
-            if bytes.len() + size > 8192 {
+            if bytes.len() + size > cap {
                 return Err("inbox presence output exceeds its bound".into());
             }
             bytes.extend_from_slice(&buffer[..size]);
@@ -142,7 +198,8 @@ mod tests {
                 command.stdout(Stdio::piped());
             }
             let mut child = command.spawn().expect("child");
-            let error = collect(&mut child, Instant::now()).expect_err("missing pipe");
+            let error =
+                collect(&mut child, Instant::now(), DEADLINE, 8192).expect_err("missing pipe");
             child.wait().expect("reap child");
             assert_eq!(
                 error,
@@ -167,9 +224,9 @@ mod tests {
         }
         let mut bytes = Vec::new();
         for kind in [io::ErrorKind::WouldBlock, io::ErrorKind::Interrupted] {
-            assert!(!read_chunk(&mut FailedRead(kind), &mut bytes).expect("retry"));
+            assert!(!read_chunk(&mut FailedRead(kind), &mut bytes, 8192).expect("retry"));
         }
-        let error = read_chunk(&mut FailedRead(io::ErrorKind::BrokenPipe), &mut bytes)
+        let error = read_chunk(&mut FailedRead(io::ErrorKind::BrokenPipe), &mut bytes, 8192)
             .expect_err("pipe failure");
         assert_eq!(error, "listing pipe failed: fixture pipe");
         assert_eq!(bytes, [] as [u8; 0]);
@@ -185,7 +242,8 @@ mod tests {
             .spawn()
             .expect("child");
         waitpid(Pid::from_raw(child.id().cast_signed()), None).expect("external reap");
-        let error = collect(&mut child, Instant::now()).expect_err("already reaped");
+        let error =
+            collect(&mut child, Instant::now(), DEADLINE, 8192).expect_err("already reaped");
         assert!(error.starts_with("listing wait failed:"));
     }
 }

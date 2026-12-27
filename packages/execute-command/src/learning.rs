@@ -139,7 +139,7 @@ pub struct DoorSummaryTargets {
 }
 
 /// Exact one-request counters in the serial shape summary.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize)]
 pub struct ShapeCounts {
     pub requests: u64,
     pub would_allow: u64,
@@ -546,6 +546,10 @@ fn one_record(
         shape: shape_key,
         counts,
     };
+    // Shape counts are independent of the mode setting. Class and run
+    // unresolved-correction counts are not: a future mode-setting writer must
+    // reconcile existing corrections when it changes the setting, rather than
+    // subtracting an old request under the new setting alone.
     let summary = DoorSummaryContribution {
         targets: DoorSummaryTargets {
             run: value.run.to_owned(),

@@ -224,6 +224,39 @@ fn prompt_history_ignores_empty_and_nonstring_identities() {
     }
 }
 
+/// ´test:unit:slow-runs-respect-audience-refusal´
+#[test]
+fn slow_runs_respect_audience_refusal() {
+    let state = std::env::temp_dir().join(format!("slow-run-{}", std::process::id()));
+    let log = state.join("orchestrator.log");
+    let start = Instant::now();
+    let accepted = SessionInput::default();
+    let refused = SessionInput {
+        refused_audience: true,
+        ..SessionInput::default()
+    };
+    let observe = |input, millis| {
+        super::log_slow_run(
+            &state,
+            input,
+            start,
+            std::time::Duration::from_millis(millis),
+        );
+    };
+
+    // The reference logs slow refusals, but even creating the directory leaks state.
+    observe(&refused, 250);
+    observe(&refused, 251);
+    observe(&accepted, 250);
+    assert!(!state.exists());
+    observe(&accepted, 251);
+    let before = std::fs::read_to_string(&log).expect("slow log");
+    assert!(before.contains("slow_run"));
+    observe(&refused, 251);
+    assert_eq!(std::fs::read_to_string(log).expect("existing log"), before);
+    std::fs::remove_dir_all(state).expect("cleanup");
+}
+
 /// ´test:unit:orchestrator-explicit-state-directory-records-panic´
 #[test]
 fn orchestrator_explicit_state_directory_records_panic() {

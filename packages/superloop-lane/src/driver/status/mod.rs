@@ -104,6 +104,8 @@ pub enum WatchError {
     ReportContract,
     /// The event-source identity or metadata could not be inspected.
     EventSource,
+    /// A valid invocation named a run that has disappeared.
+    RunMissing,
     /// The event source could not be read completely.
     EventRead,
     /// Agent-text evidence or the terminal report could not be published.
@@ -121,6 +123,7 @@ impl WatchError {
             Self::ReportContract => {
                 b"superloop-lane: report_contract_failure: completion report is invalid\n"
             }
+            Self::RunMissing => b"superloop-lane: run_missing: run directory is absent\n",
             Self::EventSource => {
                 b"superloop-lane: event_source_failure: event source inspection failed\n"
             }
@@ -143,7 +146,7 @@ impl std::error::Error for WatchError {}
 
 /// Parse watcher arguments, excluding the program name.
 ///
-/// The run directory must already be a directory, and an explicit threshold must be one nonnegative decimal integer.
+/// Run-directory access is checked during observation, and an explicit threshold must be one nonnegative decimal integer.
 #[must_use]
 pub fn parse_args<I, A>(args: I) -> Option<Config>
 where
@@ -156,7 +159,11 @@ where
         Some(value) => parse_stall_seconds(&value)?,
         None => DEFAULT_STALL_SECONDS,
     };
-    if arguments.next().is_some() || !run_dir.is_dir() {
+    if arguments.next().is_some()
+        || run_dir.as_os_str().is_empty()
+        || run_dir.as_os_str().as_encoded_bytes().starts_with(b"-")
+        || fs::metadata(&run_dir).is_ok_and(|metadata| !metadata.is_dir())
+    {
         return None;
     }
     Some(Config {
@@ -173,6 +180,13 @@ where
 ///
 /// Returns a stable [`WatchError`] when producer evidence cannot be inspected, read, or classified; no run-directory state is written on any path.
 pub fn observe(config: &Config, now: SystemTime) -> Result<Observation, WatchError> {
+    if let Err(error) = fs::metadata(&config.run_dir) {
+        return Err(if error.kind() == io::ErrorKind::NotFound {
+            WatchError::RunMissing
+        } else {
+            WatchError::EventSource
+        });
+    }
     if let Some(report) = read_report(&config.run_dir)? {
         let verdict = classify_report(&report)?;
         return Ok(Observation {
@@ -264,7 +278,7 @@ fn parse_stall_seconds(value: &OsStr) -> Option<u64> {
     text.parse().ok()
 }
 
-fn read_report(run_dir: &std::path::Path) -> Result<Option<Vec<u8>>, WatchError> {
+pub(crate) fn read_report(run_dir: &std::path::Path) -> Result<Option<Vec<u8>>, WatchError> {
     let path = run_dir.join("run-report.txt");
     match fs::metadata(&path) {
         Ok(metadata) if metadata.is_file() => fs::read(path)
@@ -276,7 +290,7 @@ fn read_report(run_dir: &std::path::Path) -> Result<Option<Vec<u8>>, WatchError>
     }
 }
 
-fn classify_report(report: &[u8]) -> Result<Verdict, WatchError> {
+pub(crate) fn classify_report(report: &[u8]) -> Result<Verdict, WatchError> {
     let body = report
         .strip_suffix(b"\n")
         .ok_or(WatchError::ReportContract)?;
@@ -323,7 +337,7 @@ fn classify_report(report: &[u8]) -> Result<Verdict, WatchError> {
 /// The lane verdicts that report a failed step at runtime-failure status 1.
 ///
 /// Each names a way a step ended without completing: the monitor killed it,
-/// the provider refused its dispatch, or its driver died and a later step
+/// the provider stopped it at a usage limit, or its driver died and a later step
 /// settled the record. A watcher that met one of these and answered with a
 /// contract error would report a broken producer where the lane in fact
 /// reported a failure precisely, which hides the very outcome an operator is
@@ -504,10 +518,16 @@ impl ProcReader for LinuxProc {
 }
 
 fn producer_liveness(run_dir: &std::path::Path) -> LivenessEvidence {
-    let Some(driver_pid) = read_driver_pid(run_dir) else {
+    let Some((_, pid, _, live, _)) = monitor_lock::select_driver_lock(run_dir) else {
         return LivenessEvidence::default();
     };
-    producer_liveness_with(driver_pid, &LinuxProc)
+    if !live {
+        return LivenessEvidence {
+            driver_pid: Some(pid),
+            ..LivenessEvidence::default()
+        };
+    }
+    producer_liveness_with(pid, &LinuxProc)
 }
 
 fn producer_liveness_with(reader_driver_pid: u32, reader: &impl ProcReader) -> LivenessEvidence {
@@ -583,9 +603,9 @@ fn producer_liveness_with(reader_driver_pid: u32, reader: &impl ProcReader) -> L
 /// back to the modification-time age and to no liveness evidence — the
 /// suspend-blind reading of a monitor capture exists to avoid. The first line
 /// is the driver in every lock shape a driver has ever written.
+#[cfg(test)]
 fn read_driver_pid(run_dir: &std::path::Path) -> Option<u32> {
-    monitor_lock::select_driver_lock(run_dir, monitor_lock::pid_live_from_proc)
-        .map(|(_, pid, _, _)| pid)
+    monitor_lock::select_driver_lock(run_dir).map(|(_, pid, _, _, _)| pid)
 }
 
 /// The monitor's published quiet interval and the boot reading it holds for.
@@ -602,8 +622,21 @@ struct MonitorSample {
 /// to real elapsed time and the watcher observes exactly as it did without any
 /// record at all.
 fn monitor_age(run_dir: &std::path::Path, reader: &impl ProcReader) -> Option<i128> {
-    let (_, driver_pid, _, live) =
-        monitor_lock::select_driver_lock(run_dir, |pid| driver_is_live(pid, reader))?;
+    let records = reader.stat_records()?;
+    let (_, driver_pid, _, live, _) = monitor_lock::select_observed_lock(run_dir, |holder| {
+        use superloop_cli_common::bound_roots::{ProcessObservation, pid_live_with};
+        let Some((record, stat)) = records.iter().find_map(|row| {
+            let stat = parse_process_stat(row)?;
+            (stat.pid == holder.pid).then_some((row, stat))
+        }) else {
+            return false;
+        };
+        live_process(holder.pid, &[stat])
+            && !matches!(
+                holder.observe(pid_live_with(holder.pid, &|_| Ok(record.clone()))),
+                ProcessObservation::Dead
+            )
+    })?;
     if !live {
         return None;
     }
@@ -678,17 +711,6 @@ fn parse_boot_seconds(uptime: &str) -> Option<u64> {
         return None;
     }
     whole.parse().ok()
-}
-
-fn driver_is_live(driver_pid: u32, reader: &impl ProcReader) -> bool {
-    let Some(records) = reader.stat_records() else {
-        return false;
-    };
-    let process_stats: Vec<_> = records
-        .iter()
-        .filter_map(|record| parse_process_stat(record))
-        .collect();
-    live_process(driver_pid, &process_stats)
 }
 
 fn live_process(pid: u32, stats: &[ProcessStat]) -> bool {
@@ -841,6 +863,7 @@ fn write_report<W: Write>(
 }
 
 mod entry;
+pub use entry::{codex_pool_state, pool_state};
 
 pub(super) use entry::main as command;
 

@@ -5,6 +5,7 @@ use execute_command::rubric::DoorInput;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+pub(crate) use execute_command::door_record::valid_runner_fields;
 use serde_json::{Value, json};
 
 /// Time reserved for termination, reaping and private-directory removal.
@@ -13,10 +14,10 @@ pub mod usage;
 pub const CLEANUP_RESERVE: Duration = Duration::from_secs(2);
 
 /// Maximum UTF-8 bytes of a recorded stderr tail, including its cut marker.
-pub(crate) const STDERR_TAIL_BYTES: usize = 4096;
+pub(crate) use execute_command::door_record::STDERR_TAIL_BYTES;
 
 /// Maximum UTF-8 bytes of the runner's first stderr line.
-pub(crate) const STDERR_FIRST_LINE_BYTES: usize = 1024;
+pub(crate) use execute_command::door_record::STDERR_FIRST_LINE_BYTES;
 
 /// Observed process termination, distinct from an unobserved exit.
 #[derive(Clone, Debug)]
@@ -59,44 +60,6 @@ impl RunnerExit {
                     .map(Self::Signal)
             })
     }
-}
-
-/// Validate runner diagnostics, including the first stderr line; absence means unrecorded.
-pub(crate) fn valid_runner_fields(value: &Value) -> bool {
-    let exit = &value["agent_runner_exit"];
-    let valid_exit = exit.is_null()
-        || exit.as_object().is_some_and(|object| {
-            object.len() == 1
-                && (object
-                    .get("code")
-                    .and_then(Value::as_u64)
-                    .is_some_and(|n| n <= 255)
-                    || object
-                        .get("signal")
-                        .and_then(Value::as_u64)
-                        .is_some_and(|n| (1..=64).contains(&n)))
-        });
-    valid_exit
-        && if value["agent_status"].is_string() {
-            value.get("agent_runner_first_line").is_none_or(|line| {
-                line.as_str().is_some_and(|line| {
-                    line.len() <= STDERR_FIRST_LINE_BYTES
-                        && !line.contains(['\n', '\r'])
-                        && (value["agent_status"] != "verdict" || line.is_empty())
-                })
-            })
-        } else {
-            value.get("agent_runner_first_line").is_none()
-        }
-        && value.get("agent_runner_stderr_tail").is_none_or(|tail| {
-            matches!(
-                value["agent_status"].as_str(),
-                Some("failure" | "timeout" | "invalid-output")
-            ) && tail
-                .as_str()
-                .is_some_and(|text| text.len() <= STDERR_TAIL_BYTES)
-        })
-        && (value["agent_status"] != "verdict" || exit.is_null() || exit == &json!({"code":0}))
 }
 
 #[derive(Default)]
@@ -1945,7 +1908,7 @@ assert os.listdir(os.getcwd()) == []
 assert os.stat(os.getcwd()).st_mode & 0o777 == 0o700
 assert os.environ['HOME'] != os.path.dirname(os.path.dirname(os.path.realpath(os.environ['CODEX_HOME'] + '/auth.json')))
 assert sys.argv[sys.argv.index('-s') + 1] == 'read-only'
-assert 'model_reasoning_effort=high' in sys.argv
+assert sys.argv[sys.argv.index('--effort') + 1] == 'high'
 assert 'shell_tool' in sys.argv and 'plugins' in sys.argv
 assert 'mcp_servers={}' in sys.argv and 'project_doc_max_bytes=0' in sys.argv
 with open(os.environ['CODEX_HOME'] + '/config.toml', 'rb') as file: config = tomllib.load(file)
@@ -2127,7 +2090,7 @@ print(json.dumps({'type':'response.completed','response':{'model':'observed-mode
             crate::requests::tests::waiting("R", "1a", 3000, crate::requests::Mode::Audit)
                 .into_value();
         crate::requests::judgement::apply(&mut record, &result, None, None);
-        let record = crate::requests::RequestRecord::decode(record)
+        let record = crate::requests::DoorRecord::decode(record)
             .expect("recorded runner result")
             .into_value();
         [record, result.exercise_observation(FIXTURE_HANG_MS, None)]
@@ -2272,7 +2235,7 @@ sys.exit(7)
                 crate::requests::tests::waiting("R", "1a", 3000, crate::requests::Mode::Audit)
                     .into_value();
             crate::requests::judgement::apply(&mut record, &result, None, None);
-            let record = crate::requests::RequestRecord::decode(record)
+            let record = crate::requests::DoorRecord::decode(record)
                 .expect("persisted spawn evidence")
                 .into_value();
             assert_eq!(

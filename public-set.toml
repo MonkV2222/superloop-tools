@@ -10,6 +10,9 @@ reason = "Private build resolution supplied beside the public source"
 reserved = true
 
 [[include.rows]]
+pattern = ".gitattributes"
+
+[[include.rows]]
 pattern = ".gitignore"
 
 [[include.rows]]
@@ -52,6 +55,9 @@ pattern = "CHANGELOG.md"
 pattern = "CONTRIBUTING.md"
 
 [[include.rows]]
+pattern = "SECURITY.md"
+
+[[include.rows]]
 pattern = "Cargo.toml"
 
 [[include.rows]]
@@ -65,6 +71,9 @@ pattern = "README.md"
 
 [[include.rows]]
 pattern = "ci/test_docstring_carrier.py"
+
+[[include.rows]]
+pattern = "docs/backlog-dispositions.md"
 
 [[include.rows]]
 pattern = "docs/backlog.md"
@@ -89,6 +98,9 @@ pattern = "docs/design/shared-library-publication.md"
 
 [[include.rows]]
 pattern = "docs/meson.build"
+
+[[include.rows]]
+pattern = "docs/plan.md"
 
 [[include.rows]]
 pattern = "docs/public-pack-provenance.toml"
@@ -310,6 +322,15 @@ pattern = "packages/execute-command/src/checks/hygiene.rs"
 pattern = "packages/execute-command/src/checks/hygiene_parity.rs"
 
 [[include.rows]]
+pattern = "packages/execute-command/src/door_record.rs"
+
+[[include.rows]]
+pattern = "packages/execute-command/src/door_record/judgement.rs"
+
+[[include.rows]]
+pattern = "packages/execute-command/src/door_record/tests.rs"
+
+[[include.rows]]
 pattern = "packages/execute-command/src/escalation.rs"
 
 [[include.rows]]
@@ -467,6 +488,9 @@ pattern = "packages/lane-lifecycle/src/execution_settings.rs"
 
 [[include.rows]]
 pattern = "packages/lane-lifecycle/src/lib.rs"
+
+[[include.rows]]
+pattern = "packages/lane-lifecycle/src/model_selection.rs"
 
 [[include.rows]]
 pattern = "packages/lane-lifecycle/src/monitor_lock.rs"
@@ -721,6 +745,9 @@ pattern = "packages/loop-home/src/tests/mod.rs"
 pattern = "packages/loop-home/src/verify.rs"
 
 [[include.rows]]
+pattern = "packages/loop-home/src/waits.rs"
+
+[[include.rows]]
 pattern = "packages/loop-home/src/workers_settings.rs"
 
 [[include.rows]]
@@ -790,7 +817,13 @@ pattern = "packages/permission-triage/src/hook_entry.rs"
 pattern = "packages/permission-triage/src/journal.rs"
 
 [[include.rows]]
+pattern = "packages/permission-triage/src/journal/addressed_hook.rs"
+
+[[include.rows]]
 pattern = "packages/permission-triage/src/journal/owner.rs"
+
+[[include.rows]]
+pattern = "packages/permission-triage/src/journal/owner/contribution.rs"
 
 [[include.rows]]
 pattern = "packages/permission-triage/src/journal/owner/service.rs"
@@ -974,6 +1007,9 @@ pattern = "packages/request-core/src/serial/read.rs"
 
 [[include.rows]]
 pattern = "packages/request-core/src/serial/schema.rs"
+
+[[include.rows]]
+pattern = "packages/request-core/src/serial/test_trace.rs"
 
 [[include.rows]]
 pattern = "packages/request-core/src/transaction.rs"
@@ -2317,6 +2353,9 @@ pattern = "packages/superloop-lane/src/creation_entry.rs"
 pattern = "packages/superloop-lane/src/credential.rs"
 
 [[include.rows]]
+pattern = "packages/superloop-lane/src/credential/pool_placement.rs"
+
+[[include.rows]]
 pattern = "packages/superloop-lane/src/credential/tests/transaction.rs"
 
 [[include.rows]]
@@ -2773,6 +2812,9 @@ pattern = "packages/superloop-lane/src/signin_home/claude_fs.rs"
 pattern = "packages/superloop-lane/src/signin_home/claude_move.rs"
 
 [[include.rows]]
+pattern = "packages/superloop-lane/src/signin_home/claude_pool_import.rs"
+
+[[include.rows]]
 pattern = "packages/superloop-lane/src/signin_home/claude_rewrite.rs"
 
 [[include.rows]]
@@ -2818,6 +2860,9 @@ pattern = "packages/superloop-lane/src/vendor_proxy.rs"
 pattern = "packages/superloop-lane/src/worker_launch.rs"
 
 [[include.rows]]
+pattern = "packages/superloop-lane/src/waits.rs"
+
+[[include.rows]]
 pattern = "packages/superloop-lane/src/workspace_executor.rs"
 
 [[include.rows]]
@@ -2834,6 +2879,15 @@ pattern = "packages/superloop-lane/tests/bound_roots_contract.rs"
 
 [[include.rows]]
 pattern = "packages/superloop-lane/tests/census_entry.rs"
+
+[[include.rows]]
+pattern = "packages/superloop-lane/tests/claude_pool_import_mapped.sh"
+
+[[include.rows]]
+pattern = "packages/superloop-lane/tests/claude_pool_mapped.rs"
+
+[[include.rows]]
+pattern = "packages/superloop-lane/tests/claude_pool_rollback_mapped.sh"
 
 [[include.rows]]
 pattern = "packages/superloop-lane/tests/command_persistence.rs"
@@ -3326,6 +3380,9 @@ pattern = "packages/superloop-lane/tests/placement_entry.rs"
 
 [[include.rows]]
 pattern = "packages/superloop-lane/tests/private_dispatch.rs"
+
+[[include.rows]]
+pattern = "packages/superloop-lane/tests/waits.rs"
 
 [[include.rows]]
 pattern = "packages/superloop-lane/tests/private_entry.rs"

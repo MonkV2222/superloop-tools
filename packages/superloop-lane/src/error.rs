@@ -38,6 +38,13 @@ impl LaneError {
     }
 }
 
+impl From<execute_command::door_record::RecordError> for LaneError {
+    fn from(error: execute_command::door_record::RecordError) -> Self {
+        let (kind, detail) = error.into_parts();
+        Self::input(kind.name(), detail)
+    }
+}
+
 impl fmt::Display for LaneError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.line())

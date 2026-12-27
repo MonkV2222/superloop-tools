@@ -102,6 +102,9 @@ impl Fixture {
             fs::create_dir(&path).expect("vendor home");
             fs::set_permissions(path, Permissions::from_mode(0o700)).expect("vendor home mode");
         }
+        let waits = home.join(".var/loops/alpha/waits");
+        fs::create_dir_all(&waits).expect("provision waits");
+        fs::set_permissions(&waits, Permissions::from_mode(0o700)).expect("owner waits");
         let runs = home.join("runs");
         fs::create_dir(&runs).expect("runs root");
         let registry = home.join("registry.toml");
@@ -119,7 +122,7 @@ impl Fixture {
         let agy = home.join("host-agy");
         superloop_test_support::publish_new(
             &driver,
-            b"#!/bin/sh\nprintf 'called\\n' > \"$INVOCATION_MARKER\"\nprintf '%s\\n' \"$@\" > \"$ARGV_LOG\"\nprintf '%s\\n' \"$LANE_SETTINGS_EVIDENCE\" > \"$EVIDENCE_LOG\"\nprintf '%s\\n' \"${CODEX_HOME:-}\" \"${CLAUDE_CONFIG_DIR:-}\" \"$LANE_RUNS_ROOT\" \"$TMPDIR\" \"${AGY_HOME:-}\" > \"$ENV_LOG\"\nif [ -n \"${STDIN_LOG:-}\" ]; then cat > \"$STDIN_LOG\"; fi\nexec \"$BACKEND_PROGRAM\"\n",
+            b"#!/bin/sh\nif [ -n \"$WAIT_FILE\" ]; then read -r pid comm state parent group sid rest < /proc/$$/stat; test \"$sid\" = \"$$\" || exit 96; cat \"$WAIT_FILE\" > \"$WAIT_COPY\" || exit 98; fi\nprintf 'called\\n' > \"$INVOCATION_MARKER\"\nprintf '%s\\n' \"$@\" > \"$ARGV_LOG\"\nprintf '%s\\n' \"$LANE_SETTINGS_EVIDENCE\" > \"$EVIDENCE_LOG\"\nprintf '%s\\n' \"${CODEX_HOME:-}\" \"${CLAUDE_CONFIG_DIR:-}\" \"$LANE_RUNS_ROOT\" \"$TMPDIR\" \"${AGY_HOME:-}\" > \"$ENV_LOG\"\nif [ -n \"${STDIN_LOG:-}\" ]; then cat > \"$STDIN_LOG\"; fi\nexec \"$BACKEND_PROGRAM\"\n",
             0o700,
         )
         .expect("publish driver stand-in");
@@ -765,5 +768,221 @@ fn driver_host_repeated_selection_names_word() {
     fixture.refused(
         fixture.command_with_prefix("codex", &prefix, &[OsString::from("-nstep")]),
         "session --host-settings is repeated before --",
+    );
+}
+
+impl Fixture {
+    fn named(&self) -> Command {
+        self.named_with("build.x", &["-Pnfirst".into(), "-t600".into(), "-".into()])
+    }
+
+    fn named_with(&self, lane: &str, arguments: &[OsString]) -> Command {
+        let log = self.home.join("worker.out");
+        self.command_with_prefix(
+            "codex",
+            &[
+                "--backend".into(),
+                "codex".into(),
+                "--lane".into(),
+                lane.into(),
+                "--log".into(),
+                log.into_os_string(),
+            ],
+            arguments,
+        )
+    }
+
+    fn wait_path(&self) -> PathBuf {
+        self.home
+            .join(".var/loops/alpha/waits/open/build%2Ex.build%2Ex.first")
+    }
+
+    fn driver_output(&self) -> String {
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let text = fs::read_to_string(self.home.join("worker.out")).expect("append log");
+            if text.ends_with("host stderr\n") {
+                return text;
+            }
+            assert!(std::time::Instant::now() < limit, "driver log: {text}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+}
+
+/// # Panics
+/// Panics if the first driver read misses its launch or the effective run.
+/// ´claim:loophome:named-launch-precedes-driver-entry´
+/// ´test:integration:named-launch-precedes-driver-entry´
+#[test]
+fn named_launch_precedes_driver_entry() {
+    check_registration_words();
+    let fixture = Fixture::new();
+    let copy = fixture.home.join("at-entry");
+    fs::write(fixture.home.join("worker.out"), b"old\n").expect("log prefix");
+    let result = fixture
+        .named()
+        .env("WAIT_FILE", fixture.wait_path())
+        .env("WAIT_COPY", &copy)
+        .output()
+        .expect("named launch");
+    assert!(result.status.success(), "{result:?}");
+    assert!(
+        String::from_utf8_lossy(&result.stdout)
+            .starts_with("recorded build.x build.x first   deadline ")
+    );
+    assert_eq!(fixture.driver_output(), "old\nhost stdout\nhost stderr\n");
+    let bytes = fs::read(copy).expect("on entry");
+    let mut row: Value = serde_json::from_slice(&bytes).expect("record");
+    let mut registered: Value =
+        serde_json::from_slice(&fs::read(fixture.wait_path()).expect("wait")).expect("stored");
+    let birth = registered["driver"].take();
+    row["driver"] = Value::Null;
+    assert_eq!(registered, row);
+    assert!(birth.is_null() || birth[0].as_u64().is_some_and(|id| id > 0));
+    let argv = fs::read_to_string(fixture.home.join("argv")).expect("arguments");
+    let run = PathBuf::from(row["run"].as_str().expect("run"));
+    assert_eq!(run.parent(), Some(fixture.runs.as_path()));
+    assert!(
+        argv.ends_with(&format!("-d\n{}\n-\n", run.display())),
+        "{argv}"
+    );
+    assert!(
+        run.file_name()
+            .expect("directory")
+            .to_string_lossy()
+            .ends_with("Z-build%2Ex.build%2Ex.first")
+    );
+    assert!(!run.exists());
+    let response = fixture
+        .named_with("other", &["-Pnfirst".into(), "-t600".into(), "-".into()])
+        .output()
+        .expect("next lane");
+    assert!(response.status.success(), "{response:?}");
+    let other = fixture.wait_path().with_file_name("other.other.first");
+    let other: Value =
+        serde_json::from_slice(&fs::read(other).expect("other entry")).expect("json");
+    assert_ne!(other["run"], row["run"]);
+    assert_eq!(row["start_bytes"], 4);
+    assert_eq!(row["budget_seconds"], 600);
+    assert_eq!(
+        fs::metadata(fixture.wait_path()).expect("wait").mode() & 0o777,
+        0o600
+    );
+}
+
+/// # Panics
+/// Panics unless exactly one contender passes the public entry.
+/// ´claim:loophome:one-named-launch-wins´
+/// ´test:integration:one-named-launch-wins´
+#[test]
+fn one_named_launch_wins() {
+    let fixture = Fixture::new();
+    let mut commands = [fixture.named(), fixture.named()];
+    let children = commands.each_mut().map(|command| {
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start contender")
+    });
+    let mut results = children.map(|child| child.wait_with_output().expect("contender"));
+    results.sort_by_key(|result| result.status.code());
+    assert_eq!(results[0].status.code(), Some(0), "{results:?}");
+    assert_eq!(results[1].status.code(), Some(2), "{results:?}");
+    assert!(
+        String::from_utf8_lossy(&results[1].stderr)
+            .contains("first is already awaited for build.x build.x")
+    );
+    assert_eq!(fixture.driver_output(), "host stdout\nhost stderr\n");
+}
+
+/// # Panics
+/// Panics if the entry reports registration after a kernel exec refusal.
+/// ´claim:loophome:exec-refusal-reaches-caller-and-record´
+/// ´test:integration:exec-refusal-reaches-caller-and-record´
+#[test]
+fn exec_refusal_reaches_caller_and_record() {
+    let fixture = Fixture::new();
+    fs::remove_file(&fixture.driver).expect("retire stand-in");
+    superloop_test_support::publish_new(&fixture.driver, b"#!/no/such/interpreter\n", 0o700)
+        .expect("broken interpreter fixture");
+    let result = fixture.named().output().expect("entry");
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    assert_eq!(result.stdout, Vec::<u8>::new());
+    let row: Value =
+        serde_json::from_slice(&fs::read(fixture.wait_path()).expect("wait")).expect("record");
+    assert_eq!(
+        String::from_utf8_lossy(&result.stderr).trim_end(),
+        row["refusal"].as_str().expect("refusal")
+    );
+}
+
+fn check_registration_words() {
+    let fixture = Fixture::new();
+    let run = fixture.runs.join("previous");
+    fs::create_dir(&run).expect("run");
+    for path in [".step-name", "step-first.txt", "steps/first"] {
+        let trace = run.join(path);
+        fs::create_dir_all(trace.parent().expect("parent")).expect("steps");
+        fs::write(&trace, b"first\n").expect("prior trace");
+        let reply = fixture
+            .named_with(
+                "build.x",
+                &[
+                    "-nfirst".into(),
+                    "-t60".into(),
+                    "-rthread".into(),
+                    "-d".into(),
+                    run.clone().into_os_string(),
+                    "-".into(),
+                ],
+            )
+            .output()
+            .expect("repeat");
+        assert_eq!(reply.status.code(), Some(2), "{reply:?}");
+        assert!(
+            String::from_utf8_lossy(&reply.stderr).contains("already used"),
+            "{reply:?}"
+        );
+        assert!(!fixture.wait_path().exists() && !fixture.home.join("worker.out").exists());
+        fs::remove_file(trace).expect("next case");
+    }
+    for options in [
+        vec!["--lane", "build"],
+        vec!["--worker", "ash"],
+        vec!["--lane", "bad%name", "--log", "/refused"],
+        vec!["--log", "/refused"],
+        vec!["--lane", "build", "--lane", "other", "--log", "/refused"],
+    ] {
+        let mut flags = vec![OsString::from("--backend"), OsString::from("codex")];
+        flags.extend(options.into_iter().map(OsString::from));
+        let reply = fixture
+            .command_with_prefix(
+                "codex",
+                &flags,
+                &["-nfirst".into(), "-t60".into(), "-".into()],
+            )
+            .output()
+            .expect("options");
+        assert_eq!(reply.status.code(), Some(2), "{reply:?}");
+    }
+    assert_eq!(
+        fixture
+            .named_with(
+                "build.x",
+                &[
+                    "-nfirst".into(),
+                    "-t60".into(),
+                    "-rthread".into(),
+                    "-".into()
+                ]
+            )
+            .output()
+            .expect("no run")
+            .status
+            .code(),
+        Some(2)
     );
 }

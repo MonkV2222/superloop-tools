@@ -8,7 +8,7 @@
 superloop [--json] enter NAME [--] COMMAND [ARG...]
 superloop driver-launch --interface-version
 superloop driver-launch LOOP RUN --driver-bin PATH --run-dir DIR --backend {codex|claude} -- ARGS...
-superloop driver-host LOOP --backend {codex|claude} [--host-settings ABSOLUTE_PATH] -- ARGS...
+superloop driver-host LOOP [--lane LANE [--worker WORKER] --log PATH] --backend {codex|claude} [--host-settings ABSOLUTE_PATH] -- ARGS...
 superloop [--json] provision NAME
 superloop [--json] run-bridge gpg NAME [--] [GPG-ARG...]
 superloop [--json] run-bridge ssh NAME [--] [SSH-ARG...]
@@ -22,7 +22,7 @@ For the ordinary `superloop enter NAME -- COMMAND [ARG...]` form, the entry retu
 
 `show NAME` prints the loop's validated identity row as one compact JSON object on standard output, with key-sorted fields, `launch` joined to the caller's `HOME`, absent `session` as null, and declared `runs_root` as its JSON value. It accepts no `--json`, calls no podman, runs no ensure step and writes no report line, so a reader in another language takes the row from the entry's own validation rather than parsing the registry. A binary reached through a `NAME-gpg` or `NAME-ssh` generated copy dispatches directly to that bridge, with the remaining arguments passed through.
 
-The `GnuPG` bridge enters the loop to execute fixed `/usr/bin/gpg`; the entry selects `GNUPGHOME` at the entered home's `.config/custody/gpg` with a custody tier, or at its `.config/gpg-loops/NAME` without a tier. Without a tier, a missing registered directory refuses a bridge call before `GnuPG` runs and names both that directory and the entered home's default `.gnupg`. A bridge call cannot sign from the default directory while the registered one is absent; the wider entry routes still need a guard (`[TOOLS-prob:homes:pre-custody-entry-always-selects-registered-gpg-home]`). The registered directory is created at mode `0700`. Establishing a fresh key there needs no carry; point each signing repository’s `user.signingkey` at its new signing subkey, and revoke the old key with its stored certificate after the new route verifies (`[ORCHESTRATION-alg:signing:establish-a-loop-signing-key]`). Carrying an existing key requires the owner's authorization: inside the loop's own entry, use `gpg --homedir '/absolute/default/path/from/refusal' --export-secret-subkeys 'FINGERPRINT!'`, replacing the quoted home with the exact absolute path printed after `default:`. Export only the signing subkey, import it into the registered directory, and follow (`[ORCHESTRATION-alg:signing:migrate-loops-under-one-identity]`) to verify a signature made through that directory. Only after verification is the default directory set aside under another name; nothing is deleted. Harmless version, help and configuration queries leave `GNUPGHOME` unset when the registered directory is absent; `--version` then shows `GnuPG`'s default home, which signing bridge calls refuse. The SSH bridge enters the loop to execute `ssh`; both bridges preserve the caller's standard input, output, error, and argument words unchanged. The absolute `GnuPG` path prevents a program under the loop's `HOME/.local/bin`, first on `PATH`, from replacing the signer.
+The `GnuPG` bridge enters the loop to execute fixed `/usr/bin/gpg`; the entry selects `GNUPGHOME` at the entered home's `.config/custody/gpg` with a custody tier, or at its `.config/gpg-loops/NAME` without a tier. Without a tier, a missing registered directory refuses a bridge call before `GnuPG` runs and names both that directory and the entered home's default `.gnupg`. A bridge call cannot sign from the default directory while the registered one is absent. Ordinary entry also sets the registered path when the directory is absent. Prepare it before use. The registered directory is created at mode `0700`. Establishing a fresh key there needs no carry; point each signing repository’s `user.signingkey` at its new signing subkey, and revoke the old key with its stored certificate after the new route verifies (`[ORCHESTRATION-alg:signing:establish-a-loop-signing-key]`). Carrying an existing key requires the owner's authorization: inside the loop's own entry, use `gpg --homedir '/absolute/default/path/from/refusal' --export-secret-subkeys 'FINGERPRINT!'`, replacing the quoted home with the exact absolute path printed after `default:`. Export only the signing subkey, import it into the registered directory, and follow (`[ORCHESTRATION-alg:signing:migrate-loops-under-one-identity]`) to verify a signature made through that directory. Only after verification is the default directory set aside under another name; nothing is deleted. Version, help and configuration queries inherit the registered path as well. With a missing registered home, `gpg --list-keys` refuses there and leaves the default home untouched. The SSH bridge enters the loop to execute `ssh`; both bridges preserve the caller's standard input, output, error, and argument words unchanged. The absolute `GnuPG` path prevents a program under the loop's `HOME/.local/bin`, first on `PATH`, from replacing the signer.
 
 `bind-custody UID LOOP_HOME ENTERED TIER OWNER_HOME` is the entry binary's private bind step, `ensure-roots UID NAME HOME REPORT` is its preparing step, and `inspect-roots UID NAME HOME REPORT` is its read-only root inspection step; none is a caller command.
 
@@ -32,7 +32,11 @@ The owner may select a complete host backend map for one loop in that loop's own
 
 The host worker settings reader captures backend vectors from the owner's `$HOME/.config/loops/<loop>/host-workers.toml` when it exists, otherwise from `$HOME/.config/loops/host-workers.toml`, or one explicitly selected complete absolute file. Its only top-level key is `backend_argv`, a map of `codex` and `claude` to nonempty executable argument arrays. Every present vector is validated; the requested backend must be present. The host map never inherits a missing entry from a loop's image map or another file. Operations maintains this file through the owner account, not the session. It must be owner-owned at mode 0600 under an owner-owned mode-0700 directory, is read through held no-follow descriptors, and is limited to 65536 bytes. If the default file is missing, status 2 names the path and tells the session to ask operations to supply the host settings file; if a file selected with `--host-settings` is missing, status 2 names that session argument and its path and tells the session to correct the selected path. The reader retains the loop's `driver_argv` and workers settings path, transports the host map as `LANE_BACKEND_ARGV`, and adds `host_settings_path` to `LANE_SETTINGS_EVIDENCE` so each source is named. For example, the file can hold `backend_argv.codex = ["/ABSOLUTE/PATH/superloop-runtime", "exec", "--"]`.
 
-`superloop driver-host` runs as the invoking owner, without entering the loop identity or allocating a run. It selects the registered loop's validated `driver_argv` from its `workers.toml` and the selected host backend from the owner file, replaces inherited settings transport, and executes the consolidated driver with the step's argument words after `--` unchanged. The configured driver must have the `driver start --backend` form; the effective runs root must identify exactly the named registry row. A continuation supplies `-r THREAD -d RUNDIR`, whose directory must be directly under that root. The command derives the selected owner vendor home at `$HOME/.config/loops/LOOP/BACKEND`, uses an existing absolute `TMPDIR` or `$HOME/.cache/tmp`, and passes through the driver's streams and exit status. The entry and driver use one registry matcher and one interpretation of the effective root. A failed priority request remains a courtesy diagnostic and does not refuse the launch.
+`superloop driver-host` without a lane runs as the invoking owner, without entering the loop identity. It selects the registered loop's validated `driver_argv` from its `workers.toml` and the selected host backend from the owner file, replaces inherited settings transport, and executes the consolidated driver with the step's argument words after `--` unchanged. The configured driver must have the `driver start --backend` form; the effective runs root must identify exactly the named registry row. A continuation supplies `-r THREAD -d RUNDIR`, whose directory must be directly under that root. The command derives the selected owner vendor home at `$HOME/.config/loops/LOOP/BACKEND`, uses an existing absolute `TMPDIR` or `$HOME/.cache/tmp`, and passes through the driver's streams and exit status. The entry and driver use one registry matcher and one interpretation of the effective root. A failed priority request remains a courtesy diagnostic and does not refuse the launch.
+
+To leave a step for the returning session, provision the owner’s mode-0700 `waits` directory through loop setup first. Run `superloop driver-host north --backend codex --lane build --log /work/build-mend.out -- -n mend -t 600 -m MODEL -e high -C /work/build -s workspace-write - <brief` in the foreground on the host. Add `--worker ash` for a conversation within build. A single worker defaults to the lane. The named step must be new throughout its run. A refused entry can leave an empty log. Inspect the record before repeating a call whose answer was lost. See the output specification for the registration and status words.
+
+The named form takes an explicit step and positive seconds from the combined driver options. For a fresh step without a directory it inserts `-d PATH` before the operands so the wait can point at the exact run before the driver creates it. A continuation keeps its supplied directory. The loop retains an owner-only file under `waits/open/LANE.WORKER.STEP`. Names start with an ASCII letter or digit and take ASCII letters, digits, hyphens and underscores. Lane and worker can also contain a dot, written as `%2E` on disk. The loop can then inspect that path and the log from the recorded byte position. A name already open, taken or closed refuses reuse.
 
 Status 2 refuses an unsafe or missing owner host file, missing selected backend, nonexecutable host or driver program, incompatible configured driver vector, unavailable selected vendor home or temporary directory, inconsistent registry/settings/continuation root, or boxed context before the driver starts. Each diagnostic names the owner file, loop setting, registry row, program path or session argument it refuses, without printing settings contents. `--host-settings` selects another complete owner file; relative, repeated or unsafe selections refuse, and no backend is merged from the default file. The command does not read sign-in data. Workers it starts run as the invoking owner, so the settings, program and vendor-home checks refuse links and files another identity could replace but cannot tell the owner's edits from a host worker's: such a worker can rewrite the host file, loop settings, registry, owner-owned programs and vendor homes that a later launch reads, within the shared-identity limit of ``dec:publictools:host-worker-launch``. An exec failure returns status 1. This is the command in ``dec:publictools:host-worker-launch``; deployment and obsolete-command retirement are later work.
 
@@ -180,7 +184,7 @@ Mail uses the actor's five directories and ordinary filesystem tools. The entry 
 
 Ordinary entry and `driver-launch` use one `podman unshare sh -c OUTER-SCRIPT`. At composition as the owner, the entry derives the loop home and custody tier from the selected registry row and caller's `HOME`; a nondirectory custody tier refuses with status 2 before podman. After `set -e` and the `h` assignment, the outer script calls the resolved entry executable as `ensure-roots UID NAME HOME REPORT`, then selects `private/` when present, creates temporary passwd, group and empty SSH configuration files outside the home, enters a nested mount namespace, binds those files, drops to the loop uid, and runs the command. `provision` runs only the ensure step. `verify` uses the same entry composition only after read-only inspection proves the home needs no preparation, and its outer script omits `ensure-roots`.
 
-The inner script reads `t=$1` and `h=$2`. With custody, its next line runs the entry's resolved executable as `bind-custody UID LOOP_HOME "$h" TIER OWNER_HOME` before the three `/etc` binds; without custody that line is absent. The step opens the registry home and tier by path, opens `private` when entered, `.config/custody`, `.ssh` and the tier's `ssh` beneath descriptors with `openat2`, `RESOLVE_NO_SYMLINKS` and `RESOLVE_BENEATH`, opens every descriptor before checking any, checks each with `fstat` for a directory owned by the loop UID, then binds both sources and targets through `/proc/self/fd/N`. A failed open, check or mount writes one path and reason and returns status 1 before the `/etc` binds. The script then binds the temporary passwd, group and empty SSH configuration directory over `/etc/passwd`, `/etc/group` and `/etc/ssh/ssh_config.d`. Without custody, it tests the entered home's `.config/gpg-loops/NAME` as a directory, adds `GNUPGHOME` to the clean environment only when present, and performs no privileged action on that path. Ordinary entry executes `setpriv --reuid=UID --regid=UID --clear-groups env -i`; `driver-launch` also selects the loop UID; the separate helper retains rootless image-store authority. Both use the clean variables below before the caller's command. With custody, the command they execute runs through a fixed `/bin/sh -c` forge check under the loop UID, which exits 1 naming `forge-config-inaccessible`, `forge-config-absent` or `forge-config-not-directory` and `superloop provision LOOP` instead of executing it unless the bound `.config/custody` is searchable and `GH_CONFIG_DIR` is a directory the loop UID can read, write and search.
+The inner script reads `t=$1` and `h=$2`. With custody, its next line runs the entry's resolved executable as `bind-custody UID LOOP_HOME "$h" TIER OWNER_HOME` before the three `/etc` binds; without custody that line is absent. The step opens the registry home and tier by path, opens `private` when entered, `.config/custody`, `.ssh` and the tier's `ssh` beneath descriptors with `openat2`, `RESOLVE_NO_SYMLINKS` and `RESOLVE_BENEATH`, opens every descriptor before checking any, checks each with `fstat` for a directory owned by the loop UID, then binds both sources and targets through `/proc/self/fd/N`. A failed open, check or mount writes one path and reason and returns status 1 before the `/etc` binds. The script then binds the temporary passwd, group and empty SSH configuration directory over `/etc/passwd`, `/etc/group` and `/etc/ssh/ssh_config.d`. Without custody, it sets `GNUPGHOME` to the entered home's `.config/gpg-loops/NAME` on every entry, and performs no privileged action on that path. Ordinary entry executes `setpriv --reuid=UID --regid=UID --clear-groups env -i`; `driver-launch` also selects the loop UID; the separate helper retains rootless image-store authority. Both use the clean variables below before the caller's command. With custody, the command they execute runs through a fixed `/bin/sh -c` forge check under the loop UID, which exits 1 naming `forge-config-inaccessible`, `forge-config-absent` or `forge-config-not-directory` and `superloop provision LOOP` instead of executing it unless the bound `.config/custody` is searchable and `GH_CONFIG_DIR` is a directory the loop UID can read, write and search.
 
 When a private Claude home has prepared both pin targets and the host has installed both pin sources, the same custody step binds `OWNER_HOME/.local/lib/claude-pinned/2.1.355/` and `OWNER_HOME/.local/lib/sandbox-pinned/socat-1.8.1.1/` onto their matching directories beneath the entered home. Both mounts are read-only, nosuid and nodev. A partial or unsafe bind refuses before the entry drops to the loop uid. The host backend vector names the entered executable paths and records both expected digests; the entered launch checks the bound files before starting Claude. The programs use host dynamic libraries, which remain outside those digests.
 
@@ -193,14 +197,116 @@ When a private Claude home has prepared both pin targets and the host has instal
 |`TERM`|The caller's value, or `xterm` when absent.|
 |`LANG`|The caller's value, or `C.UTF-8` when absent.|
 |`TMPDIR`|`CALLER/.cache/loops/NAME/tmp/files`, the loop-owned closed temporary-files child.|
-|`XDG_RUNTIME_DIR`|`HOME/.run`.|
+|`XDG_RUNTIME_DIR`|`/dev/shm/superloop-UID` on boot-cleared storage. The entered UID creates it at mode 0700 or checks the existing directory before executing the command. A link, different owner or wrong mode refuses entry.|
 |`XDG_CONFIG_HOME`|`HOME/.config`.|
 |`XDG_CACHE_HOME`|`CALLER/.cache/loops/NAME/cache`, the loop-owned closed cache child.|
 |`XDG_DATA_HOME`|`HOME/.local/share`.|
 |`XDG_STATE_HOME`|`HOME/.local/state`.|
-|`GNUPGHOME`|`HOME/.config/custody/gpg` with a custody tier; otherwise `HOME/.config/gpg-loops/NAME` when that directory exists. A `GnuPG` bridge without the registered directory refuses other calls; exact version and help queries leave it unset.|
+|`GNUPGHOME`|`HOME/.config/custody/gpg` with a custody tier; otherwise `HOME/.config/gpg-loops/NAME` even before that directory exists. A signing call through the bridge refuses an absent registered directory.|
 |`GH_CONFIG_DIR`|`HOME/.config/custody/gh`, present only with a custody tier.|
 |`HOST_NICENESS_CHAIN`|The canonical version, name and niceness marker established by the entry's host-side relay before the container engine starts, after any portal crossing: present when the relay's addition and marker write succeeded, including at niceness 19 where no request is needed, or when the relay inherited a valid marker for this loop; absent otherwise. A marker that reaches the relay inside the engine is checked again there, and `verify`'s probe reports it like any entered command.|
+
+The sticky shared-memory parent admits the switched UID in both rootless entry forms. An owner’s mode-0700 session directory would require a separate access grant for every entered user. A name collision fails closed. With entries stopped, ask the host operator to inspect the exact path without following links and rename a conflicting entry out of the way, or reboot.
+
+**Signing before custody.** Before installation each signing loop marked `signing=check` opens its own `superloop enter LOOP -- /bin/sh` and sets `SIGNER` to its approved uppercase signing subkey fingerprint. The entered `USER` supplies the registered name. Run the following in that shell.
+
+```sh
+(
+deny() { echo "signing refused: $1" >&2; exit 1; }
+d=$HOME/.config/gpg-loops/$USER
+[ -n "${SIGNER:-}" ] || deny 'set SIGNER'
+[ -d "$d" ] || deny "$d is missing or is not a directory"
+mode=$(LC_ALL=C stat -c '%u:%a:%F' -- "$d") || deny "cannot read metadata for $d"
+[ "$mode" = "$(id -u):700:directory" ] || deny 'directory owner, mode or type'
+keys=$(gpg --homedir "$d" --batch --with-colons --list-secret-keys "$SIGNER") || deny 'gpg failed or this ring lacks the key: see the message above'
+printf '%s\n' "$keys" | awk -F: -v signer="$SIGNER" '
+    $1=="sec" { signing=0 }
+    $1=="ssb" { signing=($2 !~ /^[erdi]$/ && $12 ~ /s/ && $15!="#") }
+    $1=="fpr" && signing && $10==signer { found=1 }
+    END { exit !found }' || deny 'approved signing subkey absent or unusable'
+echo 'signer present'
+)
+```
+
+Share only the result. A primary signer cannot pass this subkey check. Ask the key holder to verify a signature separately. Stop on silence or refusal. Prepare the registered ring under (`[ORCHESTRATION-alg:signing:establish-a-loop-signing-key]`). Keep the default ring until signing through the registered one verifies. After installation the signing bridge refuses an absent ring as `gpg-keyring-absent`.
+
+**Existing Podman stores.** Each loop checks its own local store in a fresh `superloop enter LOOP -- /bin/sh`. Skip compute accounts and the host account’s store. Hold clients, services and old shells through verification. Retry a failed guard only in a fresh entry after correcting the named fault. An old shell could link a directory to itself.
+
+```sh
+(
+deny() { echo "runtime refused: $1" >&2; exit 1; }
+uid=$(id -u) || deny 'cannot read the loop UID'
+expected=/dev/shm/superloop-$uid
+[ "$XDG_RUNTIME_DIR" = "$expected" ] || deny "XDG_RUNTIME_DIR differs from $expected: start again in a fresh entry"
+[ "$(realpath -e -- "$expected")" = "$expected" ] || deny 'runtime missing or redirected'
+[ "$(LC_ALL=C stat -c '%u:%a:%F' -- "$expected")" = "$uid:700:directory" ] || deny 'runtime owner, mode or type'
+home=$(realpath -e -- "$HOME") || deny 'cannot resolve HOME'
+case "$expected/" in "$home/"*) deny 'runtime inside home' ;; esac
+echo 'runtime ready'
+)
+```
+
+For default storage, check `ls -A -- "$XDG_DATA_HOME"` before asking Podman, which can create a store. Success without `containers` ends this check. On errors or custom settings confirm the graph root with the owner. Preserve it and the databases. For a refused link or partial move, hold entry. Inspect saved names and link targets under maintenance access.
+
+**Same boot.** Compare `podman info --format '{{.Store.RunRoot}}'` and the `Using tmp dir` line from `podman --log-level=debug info`. For `$XDG_RUNTIME_DIR/containers` and `$XDG_RUNTIME_DIR/libpod/tmp` finish here. For `$HOME/.run/containers` and `$HOME/.run/libpod/tmp` with links verify identities below. Stop on mixed paths or unexpected errors.
+
+For both old paths with real directories save `podman ps -a --no-trunc` and `podman images --no-trunc` outside the runtime tree. Drain containers until `podman ps -q` prints nothing. Require `podman system migrate` to stop the pause process and exit 0. Set `phase=warm`. Carry the runtime files to avoid lock errors.
+
+**If reboot came first.** Before services start try `podman ps -a`. A normal inventory follows the same-boot checks. On `current system boot ID differs from cached boot ID` naming both old paths, verify a real reboot, exclusive access and a saved inventory. Set `phase=cold` and skip migration. Preserve both directories even if told to delete them. Stop on other errors or doubt.
+
+**Move only the pinned runtime directories.** In the guarded shell check `LC_ALL=C stat -c '%u:%a:%F' "$HOME/.run" "$HOME/.run/containers" "$HOME/.run/libpod"`. Require three real directories owned by `id -u` and mode 0700 on `.run`. Inspect both ends. Stop for unexpected files, mounts, links or active clients. Run once. Keep the progress lines. Each saved path ends in `.before-runtime`.
+
+```sh
+(
+deny() { echo "move refused: $1. Keep services stopped and trees intact for owner review." >&2; exit 1; }
+case "${phase:-}" in warm|cold) ;; *) deny 'set phase to warm or cold' ;; esac
+root=$HOME/.run
+uid=$(id -u) || deny 'cannot read the loop UID'
+[ "$XDG_RUNTIME_DIR" = "/dev/shm/superloop-$uid" ] || deny 'XDG_RUNTIME_DIR is wrong: repeat the runtime guard in a fresh entry'
+[ ! -L "$root" ] && [ -d "$root" ] || deny 'unsafe parent'
+free() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
+pair() { src=$root/$part; dst=$XDG_RUNTIME_DIR/$part; }
+for part in containers libpod; do
+    pair
+    [ ! -L "$src" ] && [ -d "$src" ] || deny "$src is missing, is a link or is not a directory"
+    free "$src.before-runtime" || deny "$part source backup occupied"
+    free "$dst.before-runtime" || deny "$part target backup occupied"
+    free "$dst" || { [ ! -L "$dst" ] && [ -d "$dst" ]; } || deny "$dst is missing, is a link or is not a directory"
+done
+marker=$root/libpod/tmp/alive
+[ ! -L "$root/libpod/tmp" ] && [ ! -L "$marker" ] && [ -f "$marker" ] || deny "$marker or its parent is a link, or the marker is missing or not a regular file"
+alive=$(cat "$root/libpod/tmp/alive") || deny 'cannot read alive'
+boot=$(cat /proc/sys/kernel/random/boot_id) || deny 'cannot read boot ID'
+[ -n "$alive" ] && [ -n "$boot" ] || deny 'empty marker'
+if [ "$alive" = "$boot" ]; then
+    [ "$phase" = warm ] || deny 'same boot requires warm'
+else
+    [ "$phase" = cold ] || deny 'different boot requires cold'
+fi
+save() {
+    mv -T -n -- "$1" "$1.before-runtime" && free "$1" &&
+        [ -d "$1.before-runtime" ] && [ ! -L "$1.before-runtime" ] || deny "saving $1"
+    echo "saved $1.before-runtime"
+}
+for part in containers libpod; do
+    pair
+    if [ -e "$dst" ]; then save "$dst"; fi
+    if [ "$phase" = warm ]; then
+        cp -aT -- "$src" "$dst" || deny "copying $part"
+        echo "copied $part"
+    fi
+done
+for part in containers libpod; do pair; save "$src"; done
+for part in containers libpod; do
+    pair
+    ln -sT -- "$dst" "$src" || deny "linking $part"
+    echo "linked $src to $dst"
+done
+echo 'links ready'
+)
+```
+
+After `links ready` exit, re-enter and repeat the guard. Entry recreates targets each boot. Run `stat -Lc '%d:%i' "$HOME/.run/$part" "$XDG_RUNTIME_DIR/$part"` with `part=containers` then `part=libpod`. Require identical pairs and the saved container and image IDs. Hold on any error, including `acquiring lock` on exit zero. For rollback under exclusive access preserve the boot trees, move only verified links to unused names and restore their corresponding saved directories. Check boot identity before reuse. Reconcile a partial move before another entry.
 
 A tiered loop home holds its clone, memory and keys under `private/`, so ordinary entry resolves its `HOME` there; the ensure step keeps that tier present. `verify` uses the same resolution only for a complete home, and skips entry when the ensure step would create, correct or refuse a row.
 
@@ -265,11 +371,11 @@ The acceptance (``test:integration:door-receiver-retains-entry-and-measures-cons
 
 **Problem (D1: the door frame contract as a library)** · `prob:door:d1-door-frame-contract-as-a-library`
 
-**CLOSED (2026-11-13).** D1 landed as 888dd8cf, gated exactly at b146 after review-bl: the library-only door frame of this section with production consumers `[]`, its three operations from the trusted private word, seven fixed roles, a sealed read-only memfd invocation checked on the received descriptor, seals first, then the access mode and the size, the bound before any allocation, the mail anchor machinery reused and the environment contract measured through the actual entry (``claim:loophome:door-frame-fixes-local-entry-custody``). Its deploy is silent, the frame being unreachable and no path a loop runs today changing. D2 measures its own consumer against the table above and defines one 0400 constant for the frame's requirement, the mode change and the receipt check.
+**CLOSED (2026-11-13).** D1 landed as 888dd8cf: the library-only door frame of this section with production consumers `[]`, its three operations from the trusted private word, seven fixed roles, a sealed read-only memfd invocation checked on the received descriptor, seals first, then the access mode and the size, the bound before any allocation, the mail anchor machinery reused and the environment contract measured through the actual entry (``claim:loophome:door-frame-fixes-local-entry-custody``). Its deploy is silent, the frame being unreachable and no path a loop runs today changing. D2 measures its own consumer against the table above and defines one 0400 constant for the frame's requirement, the mode change and the receipt check.
 
 **Problem (D2: the door relay on the mail worker route)** · `prob:door:d2-door-relay-on-the-mail-worker-route`
 
-**CLOSED (2026-11-13).** D2 landed as ac6f6d4e after review-bn: the dedicated receiver of this section for the three door words, operation and loop scope from dispatch, the uid from the received configuration, the seven-role frame admitted before the sealed invocation is read and the consumer contract measured through the actual package entry (``claim:loophome:door-receiver-retains-entry-and-isolates-consumer``), with no caller switched. The four private words give an uninvited local caller nothing beyond its own authority, so its deploy is silent. The receiver order and the single read-only mode constant of D1's review are in place; the review's findings for the caller switch, the program chosen by the private word, the dispatch under a bridge name, the earlier namespace-root check, the seeded no-new-privileges control, the named subcases, the receiver's own process group and the private run directory as a per-loop prerequisite, go with D3 (``prob:door:d3-door-caller-switch`` in the tools backlog).
+**CLOSED (2026-11-13).** D2 landed as ac6f6d4e: the dedicated receiver of this section for the three door words, operation and loop scope from dispatch, the uid from the received configuration, the seven-role frame admitted before the sealed invocation is read and the consumer contract measured through the actual package entry (``claim:loophome:door-receiver-retains-entry-and-isolates-consumer``), with no caller switched. The four private words give an uninvited local caller nothing beyond its own authority, so its deploy is silent. The receiver order and the single read-only mode constant of D1's review are in place; the review's findings for the caller switch, the program chosen by the private word, the dispatch under a bridge name, the earlier namespace-root check, the seeded no-new-privileges control, the named subcases, the receiver's own process group and the private run directory as a per-loop prerequisite, go with D3 (``prob:door:d3-door-caller-switch`` in the tools backlog).
 
 ## Provisioning · `sec:loophome:provisioning`
 
@@ -512,4 +618,4 @@ The privilege-drop executable is pinned as a root-owned file on the host and inv
 
 Version four parses `issue --run RUN --run-dir DIR --purpose boxed --step-budget SECONDS --call-deadline-ms EPOCH_MS`, `ack --run RUN --run-dir DIR --lease-id ID --sha256 HEX`, and read-only `lease-state`. The boxed issue and acknowledgement pass through the selected driver's protected run-directory validator. The private provider keeps the lease record in the loop-owned source directory. The helper bounds issue, worker publication and acknowledgement by the same absolute deadline; its acknowledgement digest comes from reopening the worker file under checked custody. The boxed runtime gate stays closed while destination binding, pool-switch exclusion and owner trial remain open.
 
-**Requirement (Versioned private entry form)** · `req:loophome:driver-entry-versioned-form` The boxed entry interface version is pinned beside a parser contract for its loop, run, ordered driver and run-directory options, required backend selector, nonempty tail and separator. Both vendors and the refusing truncated, altered and repeated-selector forms are exercised through the production parser. A private argument change updates the versioned contract and interface version together; package-version changes alone leave that private interface number unchanged. Version two admits the exact prepare and inspect requests. Version three admits publish only with `--run RUN --run-dir DIR --purpose {ordinary|pure} --budget SECONDS`; it rejects omitted, repeated or extra words and binds the loop and protected run through the existing registry, run-directory validator and entry identity. The provider chooses the execution destination, and the caller supplies no source or destination path. Version four also admits read-only `state` and `lease-state` requests and boxed `issue` and `ack` requests with a lease id and destination digest. The boxed runtime gate stays closed until protected worker destination binding and pool-switch exclusion are proved.
+**Requirement (Versioned private entry form)** · `req:loophome:driver-entry-versioned-form` The boxed entry interface version is pinned beside a parser contract for its loop, run, ordered driver and run-directory options, required backend selector, nonempty tail and separator. Both vendors and the refusing truncated, altered and repeated-selector forms are exercised through the production parser. A private argument change updates the versioned contract and interface version together; package-version changes alone leave that private interface number unchanged. Version two admits the exact prepare and inspect requests. Version three admits publish only with `--run RUN --run-dir DIR --purpose {ordinary|pure} --budget SECONDS`; it rejects omitted, repeated or extra words and binds the loop and protected run through the existing registry, run-directory validator and entry identity. The provider chooses the execution destination, and the caller supplies no source or destination path. Version four also admits read-only `state` and `lease-state` requests and boxed `issue` and `ack` requests with a lease id and destination digest. Version five admits read-only `pool-state`, `pool-switch --member MEMBER --expect-revision N`, `pool-reconcile --expect-generation N`, and `pool-place`, `pool-init` or `pool-retire` with `--member MEMBER`. The boxed runtime gate stays closed until protected worker destination binding and pool-switch exclusion are proved.

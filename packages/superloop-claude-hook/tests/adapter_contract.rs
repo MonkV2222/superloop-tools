@@ -128,6 +128,7 @@ impl Fixture {
             fs::write(self.root.join("registry.toml"), "namespace = \"org.superloop-tools.loophome.registry\"\nversion = [1, 0, 0]\n[[loops]]\nname = \"alpha\"\nuid = 41001\nlaunch = \"project\"\n").expect("registry");
             fs::create_dir_all(self.root.join(".local/bin")).expect("entry directory");
             fs::copy(&self.helper, self.root.join(".local/bin/superloop")).expect("entry fixture");
+            fs::copy(&self.helper, self.root.join(".local/bin/superloop-lane")).expect("lane");
         }
     }
 }
@@ -517,6 +518,10 @@ fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args == ["hook"] {
         std::process::exit(helper());
+    }
+    if args == ["waits", "alpha", "--summary"] {
+        // A registered loop without a waits directory adds no session line.
+        return;
     }
     if args.len() == 8 && args[..5] == ["enter", "alpha", "--", "/bin/sh", "-c"] {
         std::io::stdout().write_all(b"1\n").expect("listing");

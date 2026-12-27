@@ -1,5 +1,6 @@
 //! Compute frame and operation-specific evidence.
 
+pub use execute_command::door_record::valid_detail;
 use serde_json::{Value, json};
 
 pub(super) const DEADLINE_MS: u64 = 1_800_000;
@@ -48,79 +49,6 @@ pub(super) fn pending(words: &[String]) -> Value {
         "wrapper_exit_status":null,"wrapper_wall_seconds":null,
         "wrapper_user_cpu_seconds":null,"wrapper_system_cpu_seconds":null,"preparation_wall_seconds":null,
         "tree_clean":null,"tree_change_count":null,"discarded":null})
-}
-
-pub fn valid_detail(value: &Value) -> bool {
-    let keys = [
-        "words",
-        "checkout_path",
-        "checkout_ref",
-        "checkout_commit",
-        "wrapper_exit_status",
-        "wrapper_wall_seconds",
-        "wrapper_user_cpu_seconds",
-        "wrapper_system_cpu_seconds",
-        "preparation_wall_seconds",
-        "tree_clean",
-        "tree_change_count",
-        "discarded",
-    ];
-    if value.as_object().is_none_or(|object| {
-        object.len() != keys.len() || keys.iter().any(|key| !object.contains_key(*key))
-    }) {
-        return false;
-    }
-    let Some(words) = value["words"].as_array().and_then(|words| {
-        words
-            .iter()
-            .map(|word| word.as_str().map(str::to_owned))
-            .collect::<Option<Vec<_>>>()
-    }) else {
-        return false;
-    };
-    validate_words(&words).is_ok()
-        && (value["tree_clean"].is_null() || value["tree_clean"].as_bool().is_some())
-        && (value["tree_change_count"].is_null() || value["tree_change_count"].as_u64().is_some())
-        && (value["tree_clean"].is_null() == value["tree_change_count"].is_null())
-        && (value["tree_clean"].is_null()
-            || value["tree_clean"].as_bool() == Some(value["tree_change_count"] == 0))
-        && (value["discarded"].is_null()
-            || value["discarded"].as_object().is_some_and(|object| {
-                object.len() == 2
-                    && object.get("tracked").is_some_and(|v| v.as_u64().is_some())
-                    && object
-                        .get("untracked")
-                        .is_some_and(|v| v.as_u64().is_some())
-            }))
-        && (value["checkout_path"].is_null()
-            || value["checkout_path"]
-                .as_str()
-                .is_some_and(|s| s.starts_with('/') && s.len() <= 4096))
-        && (value["checkout_ref"].is_null()
-            || value["checkout_ref"]
-                .as_str()
-                .is_some_and(|s| s.starts_with("refs/heads/lane/") && s.len() <= 160))
-        && (value["checkout_commit"].is_null()
-            || value["checkout_commit"].as_str().is_some_and(|s| {
-                [40, 64].contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit())
-            }))
-        && (value["wrapper_exit_status"].is_null()
-            || value["wrapper_exit_status"].as_i64().is_some())
-        && (value["wrapper_user_cpu_seconds"].is_null()
-            == value["wrapper_system_cpu_seconds"].is_null())
-        && [
-            "wrapper_wall_seconds",
-            "wrapper_user_cpu_seconds",
-            "wrapper_system_cpu_seconds",
-            "preparation_wall_seconds",
-        ]
-        .iter()
-        .all(|key| {
-            value[*key].is_null()
-                || value[*key]
-                    .as_f64()
-                    .is_some_and(|wall| wall.is_finite() && wall >= 0.0)
-        })
 }
 
 pub(super) fn finish(reply: &mut Value, words: &[String], bytes: &[u8]) {

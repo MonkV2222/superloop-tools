@@ -1,45 +1,11 @@
 //! Door observations and existing envelope rendering around the shared decisions.
 use crate::error::LaneError;
 use execute_command::request::{
-    Binding, Judgement, MatchEvaluation, MatchKey, ShapeError, Text, TextList, Verdict,
+    Judgement, MatchEvaluation, MatchKey, ShapeError, Text, TextList, Verdict,
 };
 use serde_json::{Value, json};
 
-/// Hash caller observations; no new persisted identity or authority is introduced.
-///
-/// # Panics
-/// Panics only if a SHA-256 hex digest exceeds the text bound, which source data cannot arrange.
-pub fn binding(source: &Value) -> Binding {
-    let context = if source.get("id").is_some() && source.get("loop").is_some() {
-        [
-            "id",
-            "loop",
-            "run",
-            "worker_uid",
-            "class",
-            "operation",
-            "shape_key",
-            "filed_at",
-            "mode",
-            "would_do",
-        ]
-        .into_iter()
-        .map(|field| (field.to_owned(), source[field].clone()))
-        .collect::<serde_json::Map<_, _>>()
-        .into()
-    } else {
-        source.clone()
-    };
-    let digest = request_core::request_id(context.to_string().as_bytes());
-    let request_id = source["id"].as_str().map_or_else(
-        || digest.clone(),
-        |id| request_core::request_id(id.as_bytes()),
-    );
-    Binding {
-        request_id: request_id.try_into().expect("SHA-256 text"),
-        context_digest: digest.try_into().expect("SHA-256 text"),
-    }
-}
+pub use execute_command::door_record::binding;
 
 /// Validate the existing label's source and review bindings before claiming its effect.
 pub fn validate_label(source: &Value) -> Result<(), LaneError> {
@@ -105,28 +71,11 @@ pub(super) fn texts(values: &[String]) -> Result<TextList, LaneError> {
 }
 
 pub(super) fn shape(error: ShapeError) -> LaneError {
-    super::refusal(error.0, "invalid command observation")
+    LaneError::input(error.0, "invalid command observation")
 }
 
 pub(super) fn accept(verdict: Option<Verdict>) -> Result<(), LaneError> {
-    let Some(verdict) = verdict else {
-        return Ok(());
-    };
-    if verdict.judgement == Judgement::Allow {
-        return Ok(());
-    }
-    let rule = verdict
-        .correction
-        .as_ref()
-        .map(|correction| correction.rule.as_str());
-    let name = match rule {
-        Some("door-mode-floor-refusal") => "door-mode-floor-refusal",
-        Some("door-mode-setting-refusal") => "door-mode-setting-refusal",
-        Some("door-mode-evidence-refusal") => "door-mode-evidence-refusal",
-        Some("requests-record-refusal") => "requests-record-refusal",
-        _ => "execute-command-verdict-shape",
-    };
-    Err(super::refusal(name, verdict.reason.as_str()))
+    execute_command::door_record::accept(verdict).map_err(Into::into)
 }
 
 pub(super) fn key(class: &str, operation: &str, shape: &str) -> Result<MatchKey, LaneError> {
@@ -149,7 +98,7 @@ pub(super) fn would_do(evaluation: MatchEvaluation) -> Value {
 }
 
 pub(super) fn label(
-    record: &super::RequestRecord,
+    record: &super::DoorRecord,
 ) -> Result<execute_command::request::LabelObservation, LaneError> {
     let value = record.value();
     let judgement = |value: &Value| match value.as_str() {
@@ -167,32 +116,11 @@ pub(super) fn label(
     })
 }
 
-pub fn label_time(at: &str) -> Option<u128> {
-    at.parse::<u128>()
-        .ok()
-        .or_else(|| request_core::parse_utc_time(at).map(u128::from))
-}
-
-pub(super) fn feedback(value: &Value) -> execute_command::learning::Feedback {
-    let decision = |value: &Value| match value.as_str() {
-        Some("allow") => Some(Judgement::Allow),
-        Some("refuse") => Some(Judgement::Refuse),
-        Some("refer") => Some(Judgement::Refer),
-        _ => None,
-    };
-    execute_command::learning::Feedback {
-        adjudicated: value["state"] == "adjudicated",
-        enforced: value["mode"] == "enforce",
-        would_do: decision(&value["would_do"]["decision"]),
-        treatment: decision(&value["label"]["treatment"]),
-        labelled_at: value["label"]["at"].as_str().and_then(label_time),
-    }
-}
-
-pub(super) fn retained_decision(value: &Value) -> Result<Verdict, LaneError> {
+pub(super) fn retained_decision(record: &super::DoorRecord) -> Result<Verdict, LaneError> {
     use execute_command::request::{Rung, VerdictStatus};
     use execute_command::triage::Scope;
-    let observation = feedback(value);
+    let value = record.value();
+    let observation = execute_command::door_record::feedback(record);
     let reason = value["would_do"]["reason"].as_str().unwrap_or_default();
     execute_command::record::retained_decision(
         &binding(value),
@@ -271,8 +199,94 @@ pub(super) fn retained_outcome(
 
 #[cfg(test)]
 mod tests {
-    use super::{binding, feedback};
+    use super::binding;
     use serde_json::json;
+
+    /// ´test:unit:door-shape-error-keeps-unlisted-refusal´
+    #[test]
+    fn door_shape_error_keeps_unlisted_refusal() {
+        let error = super::shape(execute_command::request::ShapeError("future-shape-refusal"));
+        assert_eq!(error.status, 2);
+        assert_eq!(error.kind, "future-shape-refusal");
+        assert_eq!(error.detail, "invalid command observation");
+    }
+
+    /// ´test:unit:shared-utc-form-agrees-with-request-core´
+    #[test]
+    fn shared_utc_form_agrees_with_request_core() {
+        let set_at = 1_700_000_000_123_456_789_u64;
+        for ns in [0, set_at - 1, set_at, set_at + 1, u64::MAX] {
+            let shared = execute_command::door_record::utc_time(ns);
+            assert_eq!(shared, request_core::utc_time(ns));
+            assert_eq!(
+                execute_command::door_record::parse_utc_time(&shared),
+                Some(ns)
+            );
+            assert_eq!(request_core::parse_utc_time(&shared), Some(ns));
+        }
+        for malformed in [
+            "unknown",
+            "2023-02-29T00:00:00.000000000Z",
+            "1970-01-01T00:00:00Z",
+            "2023-13-01T00:00:00.000000000Z",
+            "2023-01-01T24:00:00.000000000Z",
+            "2023-01-01T00:00:60.000000000Z",
+            "1969-12-31T23:59:59.999999999Z",
+            "2555-01-01T00:00:00.000000000Z",
+        ] {
+            assert_eq!(
+                execute_command::door_record::parse_utc_time(malformed),
+                None
+            );
+            assert_eq!(request_core::parse_utc_time(malformed), None);
+        }
+    }
+
+    /// ´test:unit:utc-and-decimal-labels-straddle-one-nanosecond-setting´
+    #[test]
+    fn utc_and_decimal_labels_straddle_one_nanosecond_setting() {
+        use crate::requests::{DoorRecord, Mode, ModeSetting};
+
+        let set_at = 1_700_000_000_123_456_789_u64;
+        let mut source =
+            crate::requests::tests::waiting("R", "1a", 3000, Mode::Enforce).into_value();
+        let setting = ModeSetting::first(Mode::Enforce, Mode::Enforce, "owner", "fixture", "1")
+            .expect("enforced setting");
+        source["mode"] = json!("enforce");
+        source["class_setting"] = setting.value().clone();
+        source["loop_setting"] = setting.value().clone();
+
+        for (at, pending, labelled_at) in [
+            (
+                request_core::utc_time(set_at - 1),
+                false,
+                Some(u128::from(set_at - 1)),
+            ),
+            (
+                request_core::utc_time(set_at + 1),
+                true,
+                Some(u128::from(set_at + 1)),
+            ),
+            (
+                (set_at - 1).to_string(),
+                false,
+                Some(u128::from(set_at - 1)),
+            ),
+            ("unknown".to_owned(), true, None),
+        ] {
+            let mut record = DoorRecord::decode(source.clone()).expect("waiting record");
+            record
+                .triage("refuse", "reviewed", "owner", &at)
+                .expect("reviewed label");
+            let record = DoorRecord::decode(record.into_value()).expect("stored label");
+            let feedback = execute_command::door_record::feedback(&record);
+            assert_eq!(feedback.labelled_at, labelled_at);
+            assert_eq!(
+                feedback.correction_pending(Some((false, Some(u128::from(set_at))))),
+                pending
+            );
+        }
+    }
 
     /// ´test:unit:workspace-retained-outcome-uses-observed-judgement-span´
     #[test]
@@ -294,30 +308,6 @@ mod tests {
                 .judgement_wall_ms(),
             None
         );
-    }
-
-    /// ´test:unit:utc-and-decimal-labels-straddle-one-nanosecond-setting´
-    #[test]
-    fn utc_and_decimal_labels_straddle_one_nanosecond_setting() {
-        let set_at = 1_700_000_000_123_456_789_u64;
-        for (label_at, pending) in [(set_at - 1, false), (set_at + 1, true)] {
-            let record = json!({"state":"adjudicated","mode":"enforce",
-                "would_do":{"decision":"refuse"},
-                "label":{"treatment":"allow","at":request_core::utc_time(label_at)}});
-            assert_eq!(
-                feedback(&record).correction_pending(Some((false, Some(u128::from(set_at))))),
-                pending
-            );
-            assert_eq!(feedback(&record).labelled_at, Some(u128::from(label_at)));
-        }
-        let decimal = json!({"state":"adjudicated","mode":"enforce",
-            "would_do":{"decision":"refuse"},
-            "label":{"treatment":"allow","at":(set_at - 1).to_string()}});
-        assert!(!feedback(&decimal).correction_pending(Some((false, Some(u128::from(set_at))))));
-        let unreadable = json!({"state":"adjudicated","mode":"enforce",
-            "would_do":{"decision":"refuse"},
-            "label":{"treatment":"allow","at":"unknown"}});
-        assert!(feedback(&unreadable).correction_pending(Some((false, Some(u128::from(set_at))))));
     }
 
     /// ´test:unit:door-label-binds-source-shape-and-current-review´

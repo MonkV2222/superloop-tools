@@ -661,6 +661,143 @@ pub fn run(owner_home: &Path, loop_name: &str) -> Result<Value, LaneError> {
 pub fn mail_migration(owner_home: &Path, loop_name: &str) -> Result<Value, LaneError> {
     run_with(owner_home, loop_name, true)
 }
+/// Measure the namespace view only for homes that have no custody record.
+fn home_uid(owner_home: &Path, runtime: &Path, path: &Path) -> Result<u32, LaneError> {
+    let uid = build::run_checked(
+        runtime,
+        vec![
+            "unshare".into(),
+            "/usr/bin/stat".into(),
+            "-c".into(),
+            "%u".into(),
+            "--".into(),
+            crate::pinned::path_word(path, "census-homes")?,
+        ],
+        &build::podman_environment(owner_home)?,
+        owner_home,
+        30,
+        "census-homes",
+    )?;
+    uid.trim()
+        .parse::<u32>()
+        .map_err(|_| LaneError::input("census-homes", "invalid worker uid"))
+}
+
+fn home_bytes(owner_home: &Path, runtime: &Path, path: &Path) -> Result<u64, LaneError> {
+    let size = build::run_checked(
+        runtime,
+        vec![
+            "unshare".into(),
+            "/usr/bin/du".into(),
+            "--summarize".into(),
+            "--bytes".into(),
+            "--one-file-system".into(),
+            "--no-dereference".into(),
+            "--".into(),
+            crate::pinned::path_word(path, "census-homes")?,
+        ],
+        &build::podman_environment(owner_home)?,
+        owner_home,
+        60,
+        "census-homes",
+    )?;
+    let bytes = size
+        .split_once('\t')
+        .and_then(|(count, _)| count.parse::<u64>().ok())
+        .ok_or_else(|| LaneError::input("census-homes", "invalid namespace home measurement"))?;
+    Ok(bytes)
+}
+
+/// The runtime is selected by the owner, never by an abandoned worker.
+fn unmatched_homes(
+    owner_home: &Path,
+    loop_name: &str,
+    allocation: (u32, u32),
+    known: &std::collections::BTreeSet<&str>,
+    runtime: &Path,
+) -> Result<(Vec<Value>, usize), LaneError> {
+    let root = owner_home.join(".cache/tmp");
+    for component in [owner_home.join(".cache"), root.clone()] {
+        match fs::symlink_metadata(component) {
+            Ok(meta) if meta.is_dir() => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok((Vec::new(), 0));
+            }
+            _ => {
+                return Err(LaneError::input(
+                    "census-homes",
+                    "untrusted cache directory",
+                ));
+            }
+        }
+    }
+    let inspect = |error: std::io::Error| LaneError::input("census-homes", error.to_string());
+    let prefix = format!("lane-{loop_name}-");
+    let mut homes = Vec::new();
+    let mut outside = 0;
+    let entries = match fs::read_dir(&root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((homes, outside)),
+        Err(error) => return Err(inspect(error)),
+    };
+    for entry in entries {
+        let entry = entry.map_err(inspect)?;
+        let name = entry.file_name();
+        let Some(run) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(prefix.as_str()))
+        else {
+            continue;
+        };
+        if known.contains(run) {
+            continue;
+        }
+        let kind = entry.file_type().map_err(inspect)?;
+        if kind.is_symlink() {
+            homes.push(json!({"run":run,"home":entry.path(),"projection":"unmeasurable","reason":"home-link"}));
+            continue;
+        }
+        if !kind.is_dir() {
+            continue;
+        }
+        let path = entry.path();
+        crate::pinned::owner_executable(runtime, Uid::effective().as_raw())?;
+        let Ok(uid) = home_uid(owner_home, runtime, &path) else {
+            homes.push(
+                json!({"run":run,"home":path,"projection":"unmeasurable","reason":"owner-unknown"}),
+            );
+            continue;
+        };
+        if uid < allocation.0 || uid - allocation.0 >= allocation.1 {
+            // The same prefix can belong to a longer loop name. Count such
+            // matches without attributing them or inspecting their contents.
+            outside += 1;
+            continue;
+        }
+        let bytes = home_bytes(owner_home, runtime, &path).ok();
+        let mut projections = Vec::new();
+        let mut unreadable = Vec::new();
+        for backend in [
+            crate::settings::BoxBackend::Codex,
+            crate::settings::BoxBackend::Claude,
+        ] {
+            match super::retire::inspect_projection(owner_home, &path, backend, runtime) {
+                Ok(projection) if projection["present"] == true => projections.push(projection),
+                Ok(_) => {}
+                Err(_) => unreadable.push(backend.name()),
+            }
+        }
+        let mut row = json!({"run":run,"home":path,"bytes":bytes,"projections":projections});
+        if !unreadable.is_empty() || bytes.is_none() {
+            row["projection"] = json!("unmeasurable");
+            row["unmeasurable_projections"] = json!(unreadable);
+        }
+        homes.push(row);
+    }
+    homes.sort_by(|left, right| left["run"].as_str().cmp(&right["run"].as_str()));
+    Ok((homes, outside))
+}
+
 #[allow(clippy::too_many_lines)]
 fn run_with(owner_home: &Path, loop_name: &str, migration: bool) -> Result<Value, LaneError> {
     loop_home::validate_name(loop_name)
@@ -799,7 +936,20 @@ fn run_with(owner_home: &Path, loop_name: &str, migration: bool) -> Result<Value
         .collect::<std::collections::BTreeSet<_>>();
     skipped_names.retain(|name| !attributed.contains(name.as_str()));
     skipped_names.sort();
-    let mut result = json!({"schema":1,"command":"census","loop":loop_name,"admission":admission,"allocation":{"base":base,"count":count},"reservations":reservations,"retired_records":retired,"skipped_names":skipped_names,"reply_designation_readiness":designation_counts.report(),"wall_seconds":begun.elapsed().as_secs_f64()});
+    let known = reservations
+        .iter()
+        .chain(&retired)
+        .filter_map(|row| row["run"].as_str())
+        .collect();
+    let (orphans, outside) = unmatched_homes(
+        owner_home,
+        loop_name,
+        (base, count),
+        &known,
+        Path::new("/usr/bin/podman"),
+    )?;
+    let mut result = json!({"schema":1,"command":"census","loop":loop_name,"unrecorded_homes":orphans,"admission":admission,"allocation":{"base":base,"count":count},"reservations":reservations,"retired_records":retired,"skipped_names":skipped_names,"reply_designation_readiness":designation_counts.report(),"wall_seconds":begun.elapsed().as_secs_f64()});
+    result["prefix_matches_outside_allocation"] = json!(outside);
     if migration {
         result["mail_migration"] = json!({"records":migration_rows,"unattributed_names":skipped_names,"activation_verified":false});
     }
@@ -813,6 +963,35 @@ mod tests {
     /// ´test:unit:census-retired-names-accept-collision-suffixes´
     #[test]
     fn census_retired_names_accept_collision_suffixes() {
+        let fixture = tempfile::TempDir::new_in("/tmp").expect("owner");
+        let parent = fixture.path().join(".cache/tmp");
+        let home = parent.join("lane-alpha-left");
+        fs::create_dir_all(home.join(".codex")).expect("orphan");
+        fs::write(home.join(".codex/auth.json"), b"x").expect("fake marker");
+        std::os::unix::fs::symlink(&home, home.join(".claude")).expect("linked Claude folder");
+        fs::create_dir(parent.join("lane-alpha-known")).expect("recorded");
+        std::os::unix::fs::symlink(&home, parent.join("lane-alpha-alias")).expect("alias");
+        fs::create_dir(parent.join("lane-alpha-beta-R")).expect("other loop");
+        let runtime = fixture.path().join("runtime");
+        fs::write(&runtime, b"#!/bin/sh\nshift\nif [ \"$1\" = /usr/bin/stat ]; then case $5 in *alpha-beta-R) echo 4000;; *) echo 3000;; esac; exit; fi\nexec \"$@\"\n").expect("fixture root");
+        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).expect("mode");
+        let (rows, outside) = unmatched_homes(
+            fixture.path(),
+            "alpha",
+            (3000, 2),
+            &["known"].into(),
+            &runtime,
+        )
+        .expect("orphan inventory");
+        assert_eq!(outside, 1);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["reason"], "home-link");
+        let rows = &rows[1..];
+        assert_eq!(rows[0]["run"], "left");
+        assert_eq!(rows[0]["projection"], "unmeasurable");
+        assert_eq!(rows[0]["unmeasurable_projections"], json!(["claude"]));
+        assert_eq!(rows[0]["projections"][0]["present"], true);
+        assert!(rows[0]["bytes"].as_u64().is_some_and(|size| size > 0));
         for name in [
             ".retired-run-with-dashes-20-1-2",
             ".retired-run-with-dashes-20-1-2.1",

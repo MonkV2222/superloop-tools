@@ -5,6 +5,7 @@ use std::fs::File;
 use std::io::{Read as _, Write as _};
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 
+use nix::errno::Errno;
 use nix::fcntl::{OFlag, openat};
 use nix::sys::stat::{Mode, mkdirat};
 use nix::unistd::Uid;
@@ -263,6 +264,25 @@ pub fn open_read_only(root: &File) -> Result<ReadOpened, Error> {
         identity,
         _store: store,
     })
+}
+
+/// Whether the registered root already has a store directory. A missing store
+/// carries no approval; a present but damaged store must still be opened and refused.
+///
+/// # Errors
+/// Refuses unsafe root custody and errors other than an absent store.
+pub fn store_present(root: &File) -> Result<bool, Error> {
+    checked_root(root)?;
+    match openat(
+        root,
+        "store",
+        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(_) => held_directory(root, "store").map(|_| true),
+        Err(Errno::ENOENT) => Ok(false),
+        Err(error) => Err(unavailable(error)),
+    }
 }
 
 /// Create one empty schema-1 store under a caller-excluded root.

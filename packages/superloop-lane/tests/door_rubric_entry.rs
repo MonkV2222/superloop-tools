@@ -560,7 +560,7 @@ fn rubric_failure_survives_current_request_record() {
                 "state":"waiting","mark_reason":null,"review":null,"label":null,"filed_at":"1"});
             superloop_lane::requests::judgement::initialize(&mut record);
             superloop_lane::requests::judgement::apply(&mut record, &result, None, Some("fixture"));
-            let decoded = superloop_lane::requests::RequestRecord::decode(record)
+            let decoded = superloop_lane::requests::DoorRecord::decode(record)
                 .expect("current record schema");
             assert_eq!(decoded.value()["schema"], 6);
             assert!(
@@ -708,7 +708,7 @@ fn agent_signin_bytes_stay_out_of_records_and_listings() {
 }
 
 fn record_readers(fixture: &Fixture, result: &RunnerOutcome) {
-    use superloop_lane::requests::{RequestRecord, store::Store};
+    use superloop_lane::requests::{DoorRecord, store::Store};
     fixture.install_config();
     mode(fixture.root.path(), 0o700);
     let home = fixture.root.path();
@@ -749,7 +749,7 @@ fn record_readers(fixture: &Fixture, result: &RunnerOutcome) {
                 "stdout_bytes":0,"stderr_bytes":0,"queue_wall_seconds":null,"mediation_wall_seconds":0.0,"compute_wall_seconds":0.0},
             "state":"waiting","mark_reason":null,"review":null,"label":null,"filed_at":"1"});
         superloop_lane::requests::judgement::initialize(&mut record);
-        let mut record = RequestRecord::decode(record).expect("schema six");
+        let mut record = DoorRecord::decode(record).expect("schema six");
         record.mark("fixture review").expect("mark for review");
         store.file(record).expect("file request");
         store

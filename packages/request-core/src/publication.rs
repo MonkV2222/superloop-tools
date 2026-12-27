@@ -250,12 +250,13 @@ mod tests {
             let path = root.path().to_owned();
             let barrier = Arc::clone(&barrier);
             writers.push(std::thread::spawn(move || {
-                let directory = File::open(path).expect("directory");
+                let directory = File::open(path);
                 let bytes = format!("writer-{writer}");
-                let candidate =
-                    prepare(&directory, "request.rev", None, bytes.as_bytes()).expect("stage");
+                let candidate = directory
+                    .as_ref()
+                    .map(|dir| prepare(dir, "request.rev", None, bytes.as_bytes()));
                 barrier.wait();
-                candidate.publish()
+                candidate.expect("directory").expect("stage").publish()
             }));
         }
         let outcomes: Vec<_> = writers
@@ -401,24 +402,27 @@ mod tests {
             let path = path.to_owned();
             let barrier = Arc::clone(&barrier);
             writers.push(std::thread::spawn(move || {
-                    let directory = File::open(path).expect("directory");
+                    let directory = File::open(path);
                     let file_sync_ns = Cell::new(0);
                     let predecessor_sync_ns = Cell::new(0);
                     let parent_sync_ns = Cell::new(0);
-                    let candidate = super::prepare_with_sync(
-                        &directory,
-                        "request.rev",
-                        Some(2),
-                        format!("contender-{writer}").as_bytes(),
-                        |file| {
-                            let before = Instant::now();
-                            let result = file.sync_all();
-                            file_sync_ns.set(before.elapsed().as_nanos());
-                            result
-                        },
-                    )
-                    .expect("stage");
+                    let candidate = directory.as_ref().map(|dir| {
+                        super::prepare_with_sync(
+                            dir,
+                            "request.rev",
+                            Some(2),
+                            format!("contender-{writer}").as_bytes(),
+                            |file| {
+                                let before = Instant::now();
+                                let result = file.sync_all();
+                                file_sync_ns.set(before.elapsed().as_nanos());
+                                result
+                            },
+                        )
+                    });
                     barrier.wait();
+                    let candidate = candidate.expect("directory").expect("stage");
+                    let directory = directory.as_ref().expect("prepared directory");
                     let before = Instant::now();
                     let outcome = candidate.publish_with_syncs(
                         || {

@@ -5908,8 +5908,8 @@ exit 0
                 "exec".into(),
                 "-m".into(),
                 "gpt-6-sol".into(),
-                "-c".into(),
-                "model_reasoning_effort=high".into(),
+                "--effort".into(),
+                "high".into(),
                 "--json".into(),
                 "-".into(),
             ]);

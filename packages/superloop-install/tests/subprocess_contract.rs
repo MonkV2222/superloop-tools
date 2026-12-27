@@ -227,6 +227,21 @@ fn registry_root_relative_path_retains_cause() {
 #[test]
 fn registry_hand_form_names_release_identity_before_roots() {
     let fixture = RootFixture::new();
+    for via_environment in [false, true] {
+        let mut command = fixture.command();
+        if via_environment {
+            command.env("DESTDIR", "/");
+        } else {
+            command.args(["--destdir", "/"]);
+        }
+        let output = command.output().expect("live destdir");
+        assert_eq!(output.status.code(), Some(3));
+        let report = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            report.contains("reason=live_destdir touched=no"),
+            "{report}"
+        );
+    }
     for root_present in [true, false] {
         if !root_present {
             std::fs::remove_dir(&fixture.root).expect("remove root");
@@ -538,19 +553,32 @@ fn home_root_and_destdir_stage_without_live_mutation() {
     let fixture = tempfile::tempdir().expect("subprocess fixture");
     let repository = fixture.path().join("repository");
     let home = fixture.path().join("home");
+    let shapes = fixture.path().join("shapes");
+    std::fs::create_dir(&shapes).expect("shapes");
     let stage = fixture.path().join("stage");
     std::fs::create_dir(&repository).expect("repository");
     std::fs::create_dir(&home).expect("home");
     std::fs::create_dir(&stage).expect("stage");
-    std::fs::write(repository.join("source.md"), b"staged\n").expect("source");
+    std::fs::write(
+        shapes.join("base.md"),
+        include_bytes!("fixtures/repository/base.md"),
+    )
+    .expect("shape base");
+    std::fs::write(
+        repository.join("overlay.md"),
+        include_bytes!("fixtures/repository/overlay.md"),
+    )
+    .expect("map overlay");
     let map = fixture.path().join("map.toml");
-    std::fs::write(&map, "root = \"~/.local/bin\"\n\n[[targets]]\nkind = \"copy\"\nsource = \"source.md\"\ndestination = \"tool\"\nmode = \"0755\"\n").expect("map");
+    std::fs::write(&map, "root = \"~/.local/bin\"\n\n[[targets]]\nkind = \"render\"\nbase = \"base.md\"\noverlay = \"overlay.md\"\nmax_bytes = 9500\ndestination = \"tool\"\nmode = \"0755\"\n").expect("map");
     let run = || {
         command()
             .current_dir(&repository)
             .env("HOME", &home)
             .arg("--map")
             .arg(&map)
+            .arg("--shape-root")
+            .arg(&shapes)
             .arg("--destdir")
             .arg(&stage)
             .output()
@@ -562,8 +590,18 @@ fn home_root_and_destdir_stage_without_live_mutation() {
     let staged = stage
         .join(home.strip_prefix("/").expect("absolute home"))
         .join(".local/bin/tool");
-    assert_eq!(std::fs::read(staged).expect("staged output"), b"staged\n");
+    let rendered = std::fs::read(&staged).expect("staged output");
+    let expected = superloop_install::render(
+        include_bytes!("fixtures/repository/base.md"),
+        include_bytes!("fixtures/repository/overlay.md"),
+        Some(9_500),
+    )
+    .expect("render");
+    assert_eq!(rendered, expected);
     assert!(!home.join(".local/bin/tool").exists());
     let second = run();
+    assert!(second.status.success(), "{second:?}");
+    assert_eq!(std::fs::read(staged).expect("second install"), rendered);
+    assert!(!home.join(".local/bin/tool").exists());
     assert!(String::from_utf8_lossy(&second.stdout).contains("new=0 changed=0"));
 }

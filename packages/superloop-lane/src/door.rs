@@ -16,7 +16,7 @@ use nix::sys::stat::{SFlag, fstat};
 use serde_json::{Value, json};
 
 use crate::error::LaneError;
-use crate::requests::{RequestRecord, modes::Rubric, store::Store};
+use crate::requests::{DoorRecord, modes::Rubric, store::Store};
 
 pub mod agent;
 mod agent_exercise;
@@ -923,7 +923,7 @@ fn claim_workspace_under_admission(
     activity: &crate::requests::store::PublicationActivity,
     _admission: &RequestGuard,
     request: &WorkspaceRequest,
-) -> Result<RequestRecord, LaneError> {
+) -> Result<DoorRecord, LaneError> {
     store.claim_workspace(activity, request)
 }
 
@@ -2169,7 +2169,7 @@ fn request_record(
     would_do: &Value,
     waiting: bool,
     words: &[String],
-) -> io::Result<RequestRecord> {
+) -> io::Result<DoorRecord> {
     let mut value = request_record_value(
         registration,
         class,
@@ -2182,7 +2182,7 @@ fn request_record(
         value["shape_key"] = json!(compute::shape(words));
         value["effect"]["compute"] = compute::pending(words);
     }
-    RequestRecord::decode(value).map_err(io::Error::other)
+    DoorRecord::decode(value).map_err(io::Error::other)
 }
 
 fn request_record_value(
@@ -2228,7 +2228,7 @@ pub(crate) fn workspace_record(
     disposition: execute_command::workspace::Disposition,
     would_do: &Value,
     matched_rule: Value,
-) -> io::Result<RequestRecord> {
+) -> io::Result<DoorRecord> {
     let mut value = request_record_value(
         registration,
         "compute",
@@ -2267,7 +2267,7 @@ pub(crate) fn workspace_record(
         "admission_wall_seconds":null,
         "steps":[]
     });
-    RequestRecord::decode(value).map_err(io::Error::other)
+    DoorRecord::decode(value).map_err(io::Error::other)
 }
 
 pub(crate) fn effect_from_final(reply: &Value) -> Value {
@@ -2275,6 +2275,25 @@ pub(crate) fn effect_from_final(reply: &Value) -> Value {
         reply,
         lifetime::Cause::for_reply(reply["reason"].as_str().unwrap_or_default()),
     )
+}
+
+#[cfg(test)]
+pub(crate) fn waiter_refusal_fixture() -> Value {
+    let registration = Registration::from_row(
+        &json!({"name":"alpha","uid":41001}),
+        "alpha",
+        "R",
+        3000,
+        Scope::Work,
+    )
+    .expect("registration");
+    let reply = transport::refusal(
+        &registration,
+        3000,
+        "door-disconnect-refusal",
+        Instant::now(),
+    );
+    effect_from_final(&reply)
 }
 
 fn effect_with_cause(reply: &Value, cause: lifetime::Cause) -> Value {
@@ -2587,7 +2606,7 @@ fn preflight_refusal(
         value["state"] = json!("preflight-refused");
         value["effect"] = effect_from_final(&reply);
         value["effect"]["preflight"] = json!({"check":reason,"words":request["argv"]});
-        let record = RequestRecord::decode(value).map_err(io::Error::other)?;
+        let record = DoorRecord::decode(value).map_err(io::Error::other)?;
         let id = record.id().to_owned();
         store
             .with_request_id(&id)
@@ -3969,13 +3988,13 @@ fn serve_request_with_agent_at_context(
                     value["would_do_source"] = json!("quick-rule");
                     value["matched_rule"] = json!({"rule":evidence["rule"],
                         "policy_digest":request.grant().quick_policy_digest});
-                    record = RequestRecord::decode(value)?;
+                    record = DoorRecord::decode(value)?;
                 } else if disposition == execute_command::workspace::Disposition::Immediate
                     && let Some(allowance) = learned.as_ref().and_then(WorkspaceLearned::allowance)
                 {
                     let mut value = record.into_value();
                     value["matched_rule"] = allowance.evidence()["rule"].clone();
-                    record = RequestRecord::decode(value)?;
+                    record = DoorRecord::decode(value)?;
                 }
                 let id = record.id().to_owned();
                 if let Some(guard) = request_guard.as_ref() {
@@ -3995,7 +4014,7 @@ fn serve_request_with_agent_at_context(
                 effect["ending"] = ending.clone();
                 let mut check = record.value().clone();
                 check["effect"] = effect.clone();
-                RequestRecord::decode(check)?;
+                DoorRecord::decode(check)?;
                 if matches!(
                     disposition,
                     execute_command::workspace::Disposition::Immediate
@@ -4525,7 +4544,7 @@ fn serve_request_with_agent_at_context(
     } else {
         value["matched_rule"] = matched_rule;
     }
-    let record = RequestRecord::decode(value).map_err(io::Error::other)?;
+    let record = DoorRecord::decode(value).map_err(io::Error::other)?;
     let id = record.id().to_owned();
     if let Some(guard) = request_guard.as_ref() {
         guard.note(&id, class);
@@ -5605,7 +5624,7 @@ pub(crate) fn exercise_mode_fixture(
             .and_then(|row| row["mode"].as_str())
             .and_then(Mode::parse);
         let target = prior.unwrap_or_else(|| store.floor());
-        if current.is_some_and(|mode| mode.domain() > target.domain()) {
+        if current.is_some_and(|mode| mode > target) {
             #[cfg(test)]
             if FIXTURE_FAIL_RESTORE_WRITE.with(std::cell::Cell::get) {
                 crate::requests::store::tests::arm_mode_write_failure();
@@ -8335,6 +8354,23 @@ mod tests {
         }
     }
 
+    /// ´test:unit:door-real-waiter-refusal-records-unperformed-effect´
+    #[test]
+    fn door_real_waiter_refusal_records_unperformed_effect() {
+        let fixture = Fixture::new();
+        let store = fixture.store();
+        store
+            .file(waiting("R", "1a", 3000, Mode::Audit))
+            .expect("request");
+        let effect = super::waiter_refusal_fixture();
+        assert_eq!(effect["exit_status"], 125);
+        assert!(execute_command::door_record::unclaimed_withdrawal_effect(
+            &effect
+        ));
+        let record = store.record_effect("R:1a", effect).expect("waiter refusal");
+        assert_eq!(record.value()["effect"]["exit_status"], 125);
+    }
+
     /// ´test:unit:door-fixture-compute-observation-refuses-absent-or-poisoned-state´
     #[test]
     fn door_fixture_compute_observation_refuses_absent_or_poisoned_state() {
@@ -9691,11 +9727,12 @@ mod tests {
             let id = id.clone();
             let barrier = Arc::clone(&barrier);
             readers.push(thread::spawn(move || {
-                let store = Store::open(&home, "alpha", false)
-                    .expect("reader")
-                    .with_request_id(&id);
-                let (stream, _peer) = UnixStream::pair().expect("socket");
+                let store =
+                    Store::open(&home, "alpha", false).map(|store| store.with_request_id(&id));
+                let sockets = UnixStream::pair();
                 barrier.wait();
+                let store = store.expect("reader");
+                let (stream, _peer) = sockets.expect("socket");
                 let answer = super::wait_answer_controlled(&store, &id, &stream, deadline, None);
                 let walls = READ_HOLD_WALLS.with(|slot| std::mem::take(&mut *slot.borrow_mut()));
                 let count = walls.len();
@@ -11799,7 +11836,7 @@ mod tests {
         value["class_setting"] = setting["class"].clone();
         value["loop_setting"] = setting["loop"].clone();
         store
-            .file(crate::requests::RequestRecord::decode(value).expect("request"))
+            .file(crate::requests::DoorRecord::decode(value).expect("request"))
             .expect("file");
         let lock = store.fixture_exclusive_lock().expect("held writer lock");
         let (peer, worker) = UnixStream::pair().expect("fixture pair");
@@ -11844,7 +11881,7 @@ mod tests {
         value["class_setting"] = setting["class"].clone();
         value["loop_setting"] = setting["loop"].clone();
         store
-            .file(crate::requests::RequestRecord::decode(value).expect("request"))
+            .file(crate::requests::DoorRecord::decode(value).expect("request"))
             .expect("file");
         let lock = store.fixture_exclusive_lock().expect("held writer lock");
         let (peer, worker) = UnixStream::pair().expect("fixture pair");
@@ -11899,7 +11936,7 @@ mod tests {
             .expect("audit records")
             .0
             .into_iter()
-            .map(crate::requests::RequestRecord::into_value)
+            .map(crate::requests::DoorRecord::into_value)
             .collect::<Vec<_>>();
         let (reasons, observed) = crate::launch::exercise::door_modes::audit(&records);
         assert!(observed);
@@ -11940,7 +11977,7 @@ mod tests {
             .expect("labelled record")
             .0
             .into_iter()
-            .map(crate::requests::RequestRecord::into_value)
+            .map(crate::requests::DoorRecord::into_value)
             .collect::<Vec<_>>();
         let (reasons, observed) = crate::launch::exercise::door_modes::allow(&records);
         assert!(observed);
@@ -12076,7 +12113,7 @@ mod tests {
             .expect("fixture records")
             .0
             .into_iter()
-            .map(crate::requests::RequestRecord::into_value)
+            .map(crate::requests::DoorRecord::into_value)
             .collect::<Vec<_>>();
         let modes = store.modes().expect("mode history");
         let claims = json!({"allow_to_enforce":{"status":"pass"},

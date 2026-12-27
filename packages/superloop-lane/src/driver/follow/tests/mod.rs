@@ -260,7 +260,7 @@ fn arguments_reject_missing_or_nondirectory_run_path() {
     directory.write("ordinary-file", b"not a directory");
 
     assert!(parse_args(Vec::<OsString>::new()).is_err());
-    assert!(parse_args([directory.path().join("missing").into_os_string()]).is_err());
+    assert!(parse_args([directory.path().join("missing").into_os_string()]).is_ok());
     assert!(parse_args([directory.path().join("ordinary-file").into_os_string()]).is_err());
 }
 
@@ -1380,6 +1380,7 @@ fn display_uses_the_classed_diagnostic_without_its_lf() {
 /// ´test:unit:lock-parser-accepts-driver-and-optional-child´
 #[test]
 fn lock_parser_accepts_driver_and_optional_child() {
+    assert_eq!(parse_lock(b"42:77\n57:89\n"), Some((42, Some(57))));
     assert_eq!(parse_lock(b"42\n"), Some((42, None)));
     assert_eq!(parse_lock(b"42\n57\n"), Some((42, Some(57))));
 }
@@ -1659,6 +1660,12 @@ fn state_reports_dead_driver_and_present_evidence() {
 #[test]
 fn state_keeps_a_live_child_after_its_driver_exits() {
     let directory = TestDir::new("state-live-child");
+    let pid = std::process::id();
+    directory.write(".codex-lane.lock", format!("{pid}:0\n{pid}:0\n").as_bytes());
+    assert!(matches!(
+        super::read_driver(directory.path()),
+        Some((_, _, _, false, false))
+    ));
     let child = std::process::id();
     directory.write(
         ".codex-lane.lock",

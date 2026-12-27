@@ -241,6 +241,35 @@ fn external_term_reaps_private_group_and_closes_pipe() {
     }
 }
 
+fn assert_unsafe_runtime_refused(directory: &TestDir) {
+    let runtime = directory.path().join("runtime");
+    for kind in ["link", "mode", "foreign"] {
+        if kind == "link" {
+            std::os::unix::fs::symlink(directory.path(), &runtime).expect("alias");
+        } else {
+            fs::create_dir(&runtime).expect("runtime");
+            let mode = if kind == "mode" { 0o755 } else { 0o700 };
+            fs::set_permissions(
+                &runtime,
+                <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(mode),
+            )
+            .expect("mode");
+        }
+        let mut probe = fixture_command(directory, false, "exit 0");
+        if kind == "foreign" {
+            probe.env("FAKE_RUNTIME_FOREIGN", "1");
+        }
+        let output = probe.output().expect("entry");
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("runtime-directory-refused"));
+        if kind == "link" {
+            fs::remove_file(&runtime).expect("alias");
+        } else {
+            fs::remove_dir(&runtime).expect("runtime");
+        }
+    }
+}
+
 /// # Panics
 /// Panics if the installed entry's nested relays leave a TERM-resistant client
 /// alive after the driver's hard budget reaches its own KILL deadline.
@@ -250,9 +279,26 @@ fn external_term_reaps_private_group_and_closes_pipe() {
 fn driver_budget_kills_entered_client_through_both_relays() {
     let directory = TestDir::new_safe("entered-budget");
     let ready = directory.path().join("client-ready");
+    assert_unsafe_runtime_refused(&directory);
+    let old = directory.path().join(".run");
+    fs::create_dir(&old).expect("recorded runtime");
+    let wrong = old.join("containers");
+    for destination in [wrong.as_path(), directory.path()] {
+        std::os::unix::fs::symlink(destination, &wrong).expect("wrong link");
+        let result = fixture_command(&directory, false, "exit 0")
+            .output()
+            .expect("entry");
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("runtime-directory-refused"));
+        fs::remove_file(&wrong).expect("remove fixture link");
+    }
+    for name in ["containers", "libpod"] {
+        let target = directory.path().join("runtime").join(name);
+        std::os::unix::fs::symlink(&target, old.join(name)).expect("recorded child");
+    }
     let survived = directory.path().join("client-survived");
     let script = format!(
-        "exec python3 -c 'import os, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); open(\"{}\", \"w\").write(str(os.getpid())); time.sleep(4); open(\"{}\", \"w\").write(\"survived\")'",
+        "exec python3 -c 'import os, signal, time; from pathlib import Path; signal.signal(signal.SIGTERM, signal.SIG_IGN); ready = Path(\"{}\"); pending = ready.with_suffix(\".tmp\"); pending.write_text(str(os.getpid())); pending.replace(ready); time.sleep(4); open(\"{}\", \"w\").write(\"survived\")'",
         ready.display(),
         survived.display()
     );
@@ -264,11 +310,19 @@ fn driver_budget_kills_entered_client_through_both_relays() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(ready.exists(), "entered client did not start");
+    assert!(old.join("containers").is_dir());
+    assert!(old.join("libpod").is_dir());
     let client_pid: i32 = fs::read_to_string(&ready)
         .expect("client pid")
         .parse()
         .expect("pid");
     let group = Pid::from_raw(i32::try_from(entry.id()).expect("entry pid"));
+    let client = Pid::from_raw(client_pid);
+    assert_eq!(
+        nix::unistd::getpgid(Some(client)).expect("client group"),
+        client
+    );
+    assert_ne!(client, group);
     killpg(group, Signal::SIGTERM).expect("driver TERM");
     std::thread::sleep(Duration::from_secs(2));
     let _kill = killpg(group, Signal::SIGKILL);
@@ -299,27 +353,19 @@ fn fixture_command(directory: &TestDir, json: bool, script: &str) -> Command {
     fixture_wrapped_command(directory, json, script, None)
 }
 
-#[allow(unsafe_code)]
-fn fixture_wrapped_command(
-    directory: &TestDir,
-    json: bool,
-    script: &str,
-    controller: Option<&str>,
-) -> Command {
-    let (_, podman) = directory.prepare();
-    let root = directory.path();
-    let executable = fs::canonicalize(env!("CARGO_BIN_EXE_superloop")).expect("entry binary");
-    let entry_stub = root.join("entry-stub");
-    // Model podman's rootless parent: catch every catchable signal except
-    // SIGTSTP and forward it to the namespace child, in the same process group.
-    // SIGSTOP therefore stops the proxy too; TTIN/TTOU alone do not. Namespace,
-    // mounts and credentials remain simulated; this is not a real podman run.
-    support::write_executable(
-        &podman,
-        br"#!/usr/bin/python3
+// Model podman's rootless parent: catch every catchable signal except
+// SIGTSTP and forward it to the namespace child in the same process group.
+// SIGSTOP therefore stops the proxy too. Mounts and credentials are simulated.
+const PODMAN_PROXY: &[u8] = br#"#!/usr/bin/python3
 import os, signal, sys
 args = sys.argv[4:]
 script = args[0].replace(os.environ['ENTRY_REAL'], os.environ['ENTRY_STUB'])
+assert '/dev/shm/superloop-41001' in script
+script = script.replace('/dev/shm/superloop-41001', os.environ['TMPDIR'] + '/runtime')
+assert 'HOME="$h"' in script
+script = script.replace('HOME="$h"', 'HOME=' + os.environ['TMPDIR'])
+if os.environ.get('FAKE_RUNTIME_FOREIGN'):
+    script = script.replace('$(/usr/bin/id -u):700:directory', '4294967294:700:directory')
 release, start = os.pipe()
 child = os.fork()
 if child == 0:
@@ -341,10 +387,20 @@ os.close(start)
 _, status = os.waitpid(child, 0)
 code = os.waitstatus_to_exitcode(status)
 sys.exit(code if code >= 0 else 128 - code)
-",
-        0o755,
-    )
-    .expect("podman proxy fixture");
+"#;
+
+#[allow(unsafe_code)]
+fn fixture_wrapped_command(
+    directory: &TestDir,
+    json: bool,
+    script: &str,
+    controller: Option<&str>,
+) -> Command {
+    let (_, podman) = directory.prepare();
+    let root = directory.path();
+    let executable = fs::canonicalize(env!("CARGO_BIN_EXE_superloop")).expect("entry binary");
+    let entry_stub = root.join("entry-stub");
+    support::write_executable(&podman, PODMAN_PROXY, 0o755).expect("podman proxy fixture");
     support::write_executable(
         &entry_stub,
         br#"#!/bin/sh
@@ -792,7 +848,12 @@ if 'mounts_left=' in script:
     sys.exit(0)
 assert 'ENTER_LOOP_WATCHED_SIGNALS' not in os.environ
 script = script.replace({harness:?}, {real:?})
-for name in ('unshare', 'mount', 'setpriv', 'id'):
+assert '/dev/shm/superloop-41001' in script
+script = script.replace('/dev/shm/superloop-41001', root + '/runtime')
+# Simulate the account in the probe. The runtime owner check uses the real process uid.
+setup, boundary, probe = script.partition('runtime-entry ')
+script = setup + boundary + probe.replace('/usr/bin/id', root + '/id')
+for name in ('unshare', 'mount', 'setpriv'):
     script = script.replace('/usr/bin/' + name, root + '/' + name)
 os.execv('/bin/sh', ['sh', '-c', script] + args[4:])
 ",

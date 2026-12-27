@@ -166,6 +166,24 @@ fn configured(
 }
 
 fn owner(arguments: &[String]) -> Result<Value, Error> {
+    if let [phase, flag, loop_name] = arguments
+        && phase == "--owner-audit-verdicts"
+        && flag == "--loop"
+    {
+        let (_, directory, root) = configured(loop_name, true)?;
+        let review = Journal::from_registered_descriptor_for_review(
+            directory,
+            &root,
+            permission_triage::request::Scope::Loop,
+        );
+        let verdicts: Vec<_> = review
+            .read_audit_verdicts()
+            .map_err(failure)?
+            .into_iter()
+            .map(|item| json!({"source":item.source,"record":item.record}))
+            .collect();
+        return Ok(json!({"schema":1,"verdicts":verdicts}));
+    }
     if let [phase, action, flag, loop_name] = arguments
         && phase == "--owner-query"
         && matches!(action.as_str(), "status" | "list")

@@ -21,10 +21,9 @@ use super::{
     Config, DEFAULT_STALL_SECONDS, INTERNAL_DIAGNOSTIC, LivenessEvidence, MonitorSample,
     Observation, PUBLICATION_DIAGNOSTIC, ProcReader, ProcessStat, USAGE_DIAGNOSTIC, Verdict,
     WatchError, age_seconds, awake_age, boot_seconds, classify_report, descendant_pids,
-    driver_is_live, extract_last_type, last_event, observe, observe_events,
-    observe_events_with_liveness, parse_args, parse_boot_seconds, parse_monitor_sample,
-    parse_process_stat, parse_stall_seconds, producer_liveness_with, publish_failure,
-    publish_observation, read_driver_pid, unix_seconds,
+    extract_last_type, last_event, observe, observe_events, observe_events_with_liveness,
+    parse_args, parse_boot_seconds, parse_monitor_sample, parse_process_stat, parse_stall_seconds,
+    producer_liveness_with, publish_failure, publish_observation, read_driver_pid, unix_seconds,
 };
 
 #[path = "../../../../tests/driver_status/support/mod.rs"]
@@ -94,7 +93,7 @@ fn arguments_reject_missing_and_nondirectory_paths() {
     let directory = TestDir::new("args-path");
     directory.write("ordinary-file", b"not a directory");
 
-    assert!(parse_args([directory.path().join("missing").into_os_string()]).is_none());
+    assert!(parse_args([directory.path().join("missing").into_os_string()]).is_some());
     assert!(parse_args([directory.path().join("ordinary-file").into_os_string()]).is_none());
 }
 
@@ -371,6 +370,16 @@ impl ProcReader for FakeProc {
 /// ´test:unit:step-lock-discovery-accepts-either-driver-lock-name´
 #[test]
 fn step_lock_discovery_accepts_either_driver_lock_name() {
+    let directory = TestDir::new("reused-driver");
+    let pid = std::process::id();
+    directory.write(".codex-lane.lock", format!("{pid}:0\n").as_bytes());
+    let evidence = super::producer_liveness(directory.path());
+    assert_eq!(evidence.driver_pid, Some(pid));
+    assert!(!evidence.is_generating());
+    assert!(matches!(
+        super::monitor_lock::select_driver_lock(directory.path()),
+        Some((_, _, _, false, _))
+    ));
     for (name, pid) in [(".codex-lane.lock", 101), (".claude-lane.lock", 202)] {
         let directory = TestDir::new("driver-lock");
         directory.write(name, format!("{pid}\n").as_bytes());
@@ -491,19 +500,26 @@ fn unreadable_proc_provides_no_liveness_evidence() {
 /// ´test:unit:driver-liveness-refuses-a-zombie-and-an-unreadable-proc´
 #[test]
 fn driver_liveness_refuses_a_zombie_and_an_unreadable_proc() {
-    assert!(driver_is_live(
-        10,
-        &FakeProc::with_stats(&[b"10 (driver) S 1", b"20 (producer) S 10"])
-    ));
-    assert!(!driver_is_live(
-        10,
-        &FakeProc::with_stats(&[b"10 (gone) Z 1"])
-    ));
-    assert!(!driver_is_live(
-        10,
-        &FakeProc::with_stats(&[b"11 (other) S 1"])
-    ));
-    assert!(!driver_is_live(10, &FakeProc::default()));
+    let directory = TestDir::new("observed-lock");
+    directory.write(".codex-lane.lock", b"10:77\n");
+    let sample = |state: &str, ticks: u64| {
+        let stat = format!("10 (driver) {state} 1 {} {ticks}", "0 ".repeat(17));
+        FakeProc::with_stats(&[stat.as_bytes()])
+    };
+    let now = super::boot_seconds().expect("boot clock");
+    directory.write(
+        ".monitor-10-0",
+        format!("quiet=30s wall=500s event_size=18 boot={now}s awake=500s\n").as_bytes(),
+    );
+    assert!(super::monitor_age(directory.path(), &sample("S", 77)).is_some());
+    for reader in [
+        sample("Z", 77),
+        sample("S", 78),
+        FakeProc::with_stats(&[format!("11 (other) S 1 {} 77", "0 ".repeat(17)).as_bytes()]),
+        FakeProc::default(),
+    ] {
+        assert!(super::monitor_age(directory.path(), &reader).is_none());
+    }
 }
 
 /// ´test:unit:type-extraction-accepts-shell-ascii-whitespace´

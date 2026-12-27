@@ -750,7 +750,7 @@ fn parse_outbox_file(
         {
             Ok(Some(escalation))
         }
-        ParsedLine::Ignored => {
+        ParsedLine::Ignored | ParsedLine::Verdict(_) => {
             let value: Value = serde_json::from_slice(line).map_err(|_error| ())?;
             if value.get("scope").and_then(Value::as_str) == Some("estate")
                 && value
@@ -791,7 +791,7 @@ pub fn review_from_bytes(bytes: &[u8]) -> Result<Review, ReviewError> {
             Ok(ParsedLine::Escalation(escalation)) => escalations.push(escalation),
             Ok(ParsedLine::Disposition(disposition)) => dispositions.push(disposition),
             Ok(ParsedLine::Consumption(consumption)) => consumptions.push(consumption),
-            Ok(ParsedLine::Ignored) => {}
+            Ok(ParsedLine::Ignored | ParsedLine::Verdict(_)) => {}
             Err(ReviewError::Parse(_) | ReviewError::RecordShape(_)) => malformed_lines += 1,
             Err(error) => return Err(error),
         }
@@ -854,7 +854,19 @@ enum ParsedLine {
     Escalation(ReviewEscalation),
     Disposition(ParsedDisposition),
     Consumption(ParsedConsumption),
+    Verdict(Value),
     Ignored,
+}
+
+/// Read valid ordinary verdicts using the reconstruction parser's torn-line rule.
+pub(crate) fn audit_verdicts_from_bytes(bytes: &[u8]) -> Vec<Value> {
+    complete_lines(bytes)
+        .enumerate()
+        .filter_map(|(order, line)| match parse_line(line, order) {
+            Ok(ParsedLine::Verdict(value)) => Some(value),
+            _ => None,
+        })
+        .collect()
 }
 
 fn parse_line(line: &[u8], order: usize) -> Result<ParsedLine, ReviewError> {
@@ -881,7 +893,7 @@ fn parse_line(line: &[u8], order: usize) -> Result<ParsedLine, ReviewError> {
         "escalated" => parse_escalation(object, order).map(ParsedLine::Escalation),
         "disposition" => parse_disposition(object).map(ParsedLine::Disposition),
         "approval-consumed" => parse_consumption(object).map(ParsedLine::Consumption),
-        "verdict" => Ok(ParsedLine::Ignored),
+        "verdict" => Ok(ParsedLine::Verdict(value)),
         _ => Err(ReviewError::RecordShape(
             "event field is outside the vocabulary",
         )),

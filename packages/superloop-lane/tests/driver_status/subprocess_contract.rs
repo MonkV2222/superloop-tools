@@ -211,24 +211,29 @@ fn fixture_run_dir() -> PathBuf {
     PathBuf::from(std::env::var_os(FIXTURE_RUN_DIR).expect("fixture run directory"))
 }
 
+// Readers treat the final name as the signal that all bytes are available.
+fn publish_fixture_file(path: &Path, bytes: &[u8]) {
+    let staging = path.with_extension("tmp");
+    std::fs::write(&staging, bytes).expect("write fixture contents");
+    std::fs::rename(staging, path).expect("publish fixture file");
+}
+
 fn run_fixture_driver() {
     let run_dir = fixture_run_dir();
-    std::fs::write(
-        run_dir.join(".codex-lane.lock"),
-        format!("{}\n", std::process::id()),
-    )
-    .expect("write driver lock");
+    publish_fixture_file(
+        &run_dir.join(".codex-lane.lock"),
+        format!("{}\n", std::process::id()).as_bytes(),
+    );
     let producer_role = std::env::var_os(FIXTURE_PRODUCER_ROLE).expect("producer fixture role");
     let mut producer = fixture_command()
         .env(FIXTURE_ROLE, producer_role)
         .env(FIXTURE_RUN_DIR, &run_dir)
         .spawn()
         .expect("spawn fixture producer");
-    std::fs::write(
-        run_dir.join("fixture-producer-pid"),
-        format!("{}\n", producer.id()),
-    )
-    .expect("write fixture producer pid");
+    publish_fixture_file(
+        &run_dir.join("fixture-producer-pid"),
+        format!("{}\n", producer.id()).as_bytes(),
+    );
     assert!(
         producer
             .wait()
@@ -253,7 +258,7 @@ fn run_io_producer() {
         .write(true)
         .open("/dev/null")
         .expect("open fixture I/O sink");
-    std::fs::write(run_dir.join("fixture-ready"), b"ready\n").expect("publish fixture readiness");
+    publish_fixture_file(&run_dir.join("fixture-ready"), b"ready\n");
     let bytes = [0_u8; 4096];
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(3) {
@@ -614,10 +619,10 @@ fn shell_invalid_directory_usage_is_replaced_without_echoing_path() {
         fixture("usage-invalid-directory", "stderr"),
         USAGE_DIAGNOSTIC
     );
-    assert_eq!(output.status.code(), Some(2));
-    assert_eq!(output.stdout, [] as [u8; 0]);
-    assert_eq!(output.stderr, USAGE_DIAGNOSTIC);
-    assert!(!String::from_utf8_lossy(&output.stderr).contains("SHOULD_NOT_APPEAR"));
+    assert_runtime_failure(
+        &output,
+        b"superloop-lane: run_missing: run directory is absent\n",
+    );
 }
 
 /// ´test:integration:negative-threshold-is-governed-usage-failure´

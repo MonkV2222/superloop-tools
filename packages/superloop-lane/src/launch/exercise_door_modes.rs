@@ -266,7 +266,7 @@ fn measure_inner(
         .collect::<std::collections::HashSet<_>>();
     let run_records = records
         .into_iter()
-        .map(crate::requests::RequestRecord::into_value)
+        .map(crate::requests::DoorRecord::into_value)
         .filter(|record| {
             record["run"] == run
                 && record["id"]
@@ -353,8 +353,8 @@ fn label_after_file(record: &Value) -> bool {
         .as_str()
         .zip(record["label"]["at"].as_str())
         .is_some_and(|(filed, label)| {
-            crate::requests::command::label_time(filed)
-                .zip(crate::requests::command::label_time(label))
+            execute_command::door_record::label_time(filed)
+                .zip(execute_command::door_record::label_time(label))
                 .is_some_and(|(filed, label)| label > filed)
         })
 }

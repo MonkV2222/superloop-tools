@@ -335,8 +335,7 @@ impl Store {
                     execute_command::policy::DoorMode::from_record(effective["mode"].as_str())
                         .map_err(crate::requests::command::shape)?;
                 effective["mode"] = json!(
-                    execute_command::policy::effective_mode(mode, mode, self.floor.domain(), true)
-                        .as_str()
+                    execute_command::policy::effective_mode(mode, mode, self.floor, true).as_str()
                 );
                 effective["correction_pending"] = json!(true);
             }
@@ -383,7 +382,7 @@ fn publication_inventory_matches_old_modes_and_counts() {
     value["mode"] = setting["mode"].clone();
     value["class_setting"] = setting["class"].clone();
     value["loop_setting"] = setting["loop"].clone();
-    let mut record = RequestRecord::decode(value).unwrap();
+    let mut record = DoorRecord::decode(value).unwrap();
     record.triage("allow", "correction", "owner", "3").unwrap();
     assert!(correction_pending(&record, &ledger).unwrap());
     replace_leaf(
@@ -425,10 +424,10 @@ fn publication_inventory_matches_old_modes_and_counts() {
     value["mode"] = setting["mode"].clone();
     value["class_setting"] = setting["class"].clone();
     value["loop_setting"] = setting["loop"].clone();
-    let request = RequestRecord::decode(value).unwrap();
+    let request = DoorRecord::decode(value).unwrap();
     let mut seed = request.value().clone();
     seed["id"] = json!("R:cc");
-    store.file(RequestRecord::decode(seed).unwrap()).unwrap();
+    store.file(DoorRecord::decode(seed).unwrap()).unwrap();
     fixture
         .command(
             &["triage", "alpha", "R"],

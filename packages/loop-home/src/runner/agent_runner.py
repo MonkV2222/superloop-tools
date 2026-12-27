@@ -384,7 +384,7 @@ def main():
                        'request_max_retries = 0\nstream_max_retries = 0\n')
         argv = [program, "exec", "--json", "--skip-git-repo-check", "-C", cwd,
                 "-s", "read-only", "-m", model,
-                "-c", "project_doc_max_bytes=0", "-c", "model_reasoning_effort=" + effort]
+                "-c", "project_doc_max_bytes=0", "--effort", effort]
         for feature in ["shell_tool", "unified_exec", "code_mode_host", "multi_agent",
                         "apps", "plugins", "browser_use", "browser_use_external",
                         "computer_use", "image_generation", "view_image", "skill_search",

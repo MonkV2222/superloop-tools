@@ -38,8 +38,14 @@ impl<'stage, 'store> OwnerStage<'stage, 'store> {
         }
     }
 
-    pub(super) fn finish(self) -> (Vec<String>, Vec<Value>) {
-        (self.named, self.outcomes)
+    pub(super) fn finish(self) -> Result<(Vec<String>, Vec<Value>), Error> {
+        if self.failed {
+            return Err(Error::new(
+                "request-store-conflict",
+                "owner stage previously refused",
+            ));
+        }
+        Ok((self.named, self.outcomes))
     }
 
     pub(super) fn has_staged(&self, id: &str) -> bool {
@@ -91,7 +97,29 @@ impl<'stage, 'store> OwnerStage<'stage, 'store> {
         next: &Request,
         caller: &CallerRole,
     ) -> Result<u64, Error> {
+        if super::is_door_kind(&next.kind) {
+            self.failed = true;
+            return Err(Error::new(
+                "requests-kind",
+                "door decision requires door projection",
+            ));
+        }
         let ordinal = super::stage_decided(self.write, before, next, self.operation_id, caller)
+            .inspect_err(|_| self.failed = true)?;
+        self.record(next, ordinal);
+        Ok(ordinal)
+    }
+
+    /// Project one checked door decision and its new label source internally.
+    ///
+    /// # Errors
+    /// Refuses a wrong record, decision or prior source and poisons this batch.
+    pub(crate) fn stage_door_decided(
+        &mut self,
+        before: &CheckedRequest,
+        next: &Request,
+    ) -> Result<u64, Error> {
+        let ordinal = super::stage_door_decided(self.write, before, next, self.operation_id)
             .inspect_err(|_| self.failed = true)?;
         self.record(next, ordinal);
         Ok(ordinal)
@@ -101,6 +129,69 @@ impl<'stage, 'store> OwnerStage<'stage, 'store> {
         self.named.push(next.id.clone());
         self.outcomes
             .push(json!({"request_id":next.id,"ordinal":ordinal}));
+    }
+
+    /// File the checked door body and its first contribution in one mutation.
+    ///
+    /// # Errors
+    /// Refuses a wrong record binding or any serial staging failure.
+    pub(crate) fn stage_door_filed(&mut self, next: &Request) -> Result<u64, Error> {
+        let result = (|| {
+            let record = execute_command::door_record::DoorRecord::decode(
+                next.body
+                    .get("record")
+                    .ok_or_else(|| super::failure("door record absent"))?
+                    .clone(),
+            )
+            .map_err(|error| Error::new(error.kind.name(), error.detail))?;
+            if next.body.get("source_id").and_then(Value::as_str) != Some(record.id()) {
+                return Err(super::failure("door source identity differs from record"));
+            }
+            let ordinal =
+                super::stage_current_change(self.write, None, next, self.operation_id, None)?;
+            super::contribution::stage(self.write, &next.id, None, &record, ordinal, false)?;
+            Ok::<_, Error>(ordinal)
+        })();
+        if result.is_err() {
+            self.failed = true;
+        }
+        let ordinal = result?;
+        self.record(next, ordinal);
+        Ok(ordinal)
+    }
+
+    /// Stage a checked door body together with its common current and history row.
+    ///
+    /// # Errors
+    /// Refuses a changed immutable ground field, invalid record or engine write.
+    pub(crate) fn stage_door_record(
+        &mut self,
+        before: &CheckedRequest,
+        next: &Request,
+        record: &execute_command::door_record::DoorRecord,
+    ) -> Result<u64, Error> {
+        let ordinal = (|| {
+            let old = execute_command::door_record::DoorRecord::decode(
+                before
+                    .body
+                    .get("record")
+                    .ok_or_else(|| super::failure("door record absent"))?
+                    .clone(),
+            )
+            .map_err(|error| Error::new(error.kind.name(), error.detail))?;
+            let ordinal = super::stage_door_record_change(
+                self.write,
+                before,
+                next,
+                self.operation_id,
+                record,
+            )?;
+            super::contribution::stage(self.write, &next.id, Some(&old), record, ordinal, false)?;
+            Ok::<_, Error>(ordinal)
+        })()
+        .inspect_err(|_| self.failed = true)?;
+        self.record(next, ordinal);
+        Ok(ordinal)
     }
 
     /// Stage only the service command's named row and the transition calculated
@@ -155,17 +246,61 @@ impl<'stage, 'store> OwnerStage<'stage, 'store> {
     /// # Errors
     /// Refuses unavailable door validation, a wrong transition, a missing
     /// changed row or an unnecessary unchanged-row rewrite.
+    #[allow(clippy::too_many_lines)] // Keep the door and gateway post-stage checks beside dispatch.
     pub(crate) fn stage_service(
         &mut self,
         stager: &impl ServiceStager,
         command: &ValidatedServiceCommand,
         before: Option<&CheckedRequest>,
     ) -> Result<StagedServiceAnswer, Error> {
-        service_staging_available(command.action())?;
         let prior = before.ok_or_else(|| Error::new("requests-unknown-id", command.id()))?;
         let mut expected = checked_request(prior)?;
-        if expected.id != command.id() || expected.kind != command.action().kind() {
-            return Err(Error::new("requests-kind", command.id()));
+        if expected.id != command.id() {
+            return Err(Error::new(
+                "requests-kind",
+                "service request identity differs",
+            ));
+        }
+        if !command.action().accepts_kind(&expected.kind) {
+            return Err(Error::new(
+                "requests-kind",
+                "service command does not accept row kind",
+            ));
+        }
+        if !command.claim_matches_kind(&expected.kind) {
+            return Err(Error::new(
+                "requests-kind",
+                "service claim does not match row kind",
+            ));
+        }
+        if matches!(
+            command.action(),
+            ServiceAction::DoorClaim
+                | ServiceAction::DoorEffect
+                | ServiceAction::DoorWithdraw
+                | ServiceAction::DoorReply
+        ) {
+            let staged_from = self.named.len();
+            let proposed = stager
+                .stage_service(self, command, before)
+                .inspect_err(|_| self.failed = true)?;
+            if self.failed {
+                return Err(Error::new(
+                    "request-store-conflict",
+                    "service stage suppressed a staging refusal",
+                ));
+            }
+            let mut staged_rows = self.named.iter().skip(staged_from);
+            let named_row_matches = staged_rows.next().is_none_or(|id| id == command.id())
+                && staged_rows.next().is_none();
+            if !named_row_matches {
+                self.failed = true;
+                return Err(Error::new(
+                    "request-store-conflict",
+                    "door stage differs from named row",
+                ));
+            }
+            return Ok(proposed);
         }
         let result = match command.action() {
             ServiceAction::GatewayClaim | ServiceAction::DoorClaim => ServiceResult::Claimed(
@@ -232,6 +367,7 @@ impl<'stage, 'store> OwnerStage<'stage, 'store> {
         Ok(StagedServiceAnswer {
             result: target.result,
             newly_acquired: target.newly_acquired,
+            unchanged_retry: false,
         })
     }
 

@@ -16,7 +16,7 @@ use super::monitor_lock;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-use monitor_lock::parse_lock;
+use superloop_cli_common::bound_roots::parse_lock;
 
 // Retain the capture's cost shape without scanning correspondence.
 #[derive(Default)]
@@ -78,6 +78,8 @@ pub enum PollResult {
 pub enum FeedError {
     /// The event source could not be inspected.
     EventSource,
+    /// A valid invocation named a run that has disappeared.
+    RunMissing,
     /// The sampled event source regressed behind the stored follower offset.
     EvidenceContinuity,
     /// The selected event range could not be read completely.
@@ -100,6 +102,7 @@ impl FeedError {
     #[must_use]
     pub const fn kind(self) -> &'static str {
         match self {
+            Self::RunMissing => "run_missing",
             Self::EventSource => "event_source_failure",
             Self::EvidenceContinuity => "evidence_continuity_failure",
             Self::EventRead => "event_read_failure",
@@ -115,6 +118,7 @@ impl FeedError {
     #[must_use]
     pub const fn diagnostic(self) -> &'static str {
         match self {
+            Self::RunMissing => "superloop-lane: run_missing: run directory is absent\n",
             Self::EventSource => {
                 "superloop-lane: event_source_failure: event source inspection failed\n"
             }
@@ -206,7 +210,7 @@ where
     // Access failures belong to runtime evidence checks, not argv usage.
     match std::fs::metadata(&run_dir) {
         Ok(meta) if meta.is_dir() => {}
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {}
+        Err(_) if !run_dir.as_os_str().is_empty() => {}
         _ => return Err(usage_exit()),
     }
     Ok(Config {
@@ -338,6 +342,13 @@ fn poll_once_measured<W: Write>(
     cost: &Cost,
     accepted: &mut Option<u64>,
 ) -> Result<PollResult, FeedError> {
+    if let Err(error) = fs::metadata(&config.run_dir) {
+        return Err(if error.kind() == io::ErrorKind::NotFound {
+            FeedError::RunMissing
+        } else {
+            FeedError::EventSource
+        });
+    }
     let delivered = read_budget_cursor(&config.run_dir)?;
     let (notices, budget_cursor) = budget_records(&config.run_dir, delivered.as_ref());
     let offset = read_offset(&config.run_dir);
@@ -841,9 +852,8 @@ fn sample_state_cost(run_dir: &Path, offset: u64, cost: &Cost) -> String {
         monitor,
         finished,
     } = driver_observation(run_dir);
-    if let Some((name, pid, child, driver_alive)) = driver {
-        let alive =
-            !finished && (driver_alive || child.is_some_and(monitor_lock::pid_live_from_proc));
+    if let Some((name, pid, child, driver_alive, child_alive)) = driver {
+        let alive = !finished && (driver_alive || child_alive);
         write!(
             &mut state,
             "{{\"lock\":{},\"pid\":{pid},\"child\":{},\"alive\":{alive}}}",
@@ -860,7 +870,7 @@ fn sample_state_cost(run_dir: &Path, offset: u64, cost: &Cost) -> String {
         let age = event_age(
             run_dir,
             now,
-            driver.is_some_and(|(_, _, _, alive)| alive),
+            driver.is_some_and(|(_, _, _, alive, _)| alive),
             monitor.as_ref(),
             &metadata,
         );
@@ -991,7 +1001,7 @@ fn driver_observation(run_dir: &Path) -> DriverObservation {
             .as_deref()
             .and_then(|bytes| parse_monitor(bytes).ok())
     } else {
-        driver.and_then(|(_, pid, _, _)| read_monitor(run_dir, pid))
+        driver.and_then(|(_, pid, _, _, _)| read_monitor(run_dir, pid))
     };
     DriverObservation {
         driver,
@@ -1062,11 +1072,11 @@ fn read_finished_state(run_dir: &Path) -> Option<(monitor_lock::DriverLock, Opti
     } else {
         Some(record["monitor"].as_str()?.as_bytes().to_vec())
     };
-    Some(((name, pid, child, false), monitor))
+    Some(((name, pid, child, false, false), monitor))
 }
 
 fn read_driver(run_dir: &Path) -> Option<monitor_lock::DriverLock> {
-    monitor_lock::select_driver_lock(run_dir, monitor_lock::pid_live_from_proc)
+    monitor_lock::select_driver_lock(run_dir)
 }
 
 struct MonitorState {
@@ -1121,11 +1131,23 @@ struct BudgetCursor {
     state: String,
 }
 
+// Waits inspect the same monitor publication without advancing a delivery cursor.
+pub(crate) fn wait_sample(run: &Path) -> Option<(bool, bool, Option<u64>)> {
+    let (_, pid, _, alive, worker) = read_driver(run)?;
+    let expiry = alive
+        .then(|| read_monitor(run, pid))
+        .flatten()
+        .and_then(|state| state.budget)
+        .and_then(|budget| budget.expiry)
+        .map(|event| event.wall);
+    Some((alive, worker, expiry))
+}
+
 fn budget_records(
     run_dir: &Path,
     delivered: Option<&BudgetCursor>,
 ) -> (Vec<Value>, Option<BudgetCursor>) {
-    let Some((_, pid, _, _)) = read_driver(run_dir) else {
+    let Some((_, pid, _, _, _)) = read_driver(run_dir) else {
         return (Vec::new(), None);
     };
     let Some(monitor) = read_monitor(run_dir, pid) else {

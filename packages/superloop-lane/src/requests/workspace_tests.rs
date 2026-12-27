@@ -1,6 +1,7 @@
 //! Reader-before-writer acceptance for workspace custody.
 use super::tests::Fixture;
-use crate::requests::{Mode, RequestRecord, tests::waiting};
+use crate::requests::{DoorRecord, Mode, tests::waiting};
+use execute_command::door_record::DoorProjection;
 use execute_command::workspace::{Envelope, Grant, WorkspaceEffect, canonical_digest, learned_key};
 use serde_json::{Value, json};
 use std::fs::{self, File};
@@ -44,19 +45,16 @@ fn workspace_quick_rule_citation_reads_only_for_its_grant_table() {
     row["decision_tier"] = json!("quick-rule");
     row["would_do"] = json!({"decision":"allow","reason":"fixture-rule"});
     row["matched_rule"] = json!({"rule":"fixture-rule","policy_digest":digest});
-    assert_eq!(
-        RequestRecord::decode(row.clone()).unwrap().into_value(),
-        row
-    );
+    assert_eq!(DoorRecord::decode(row.clone()).unwrap().into_value(), row);
     let mut changed = row.clone();
     changed["matched_rule"]["policy_digest"] = json!("b".repeat(64));
-    assert!(RequestRecord::decode(changed).is_err());
+    assert!(DoorRecord::decode(changed).is_err());
     let mut changed = row.clone();
     changed["would_do"]["reason"] = json!("another-rule");
-    assert!(RequestRecord::decode(changed).is_err());
+    assert!(DoorRecord::decode(changed).is_err());
     let mut changed = row;
     changed["would_do_source"] = json!("fast-lane");
-    assert!(RequestRecord::decode(changed).is_err());
+    assert!(DoorRecord::decode(changed).is_err());
 }
 
 /// ´test:unit:workspace-unserved-executor-refusal-records-its-effect´
@@ -73,7 +71,7 @@ fn workspace_unserved_executor_refusal_records_its_effect() {
     row["effect"]["reason"] = json!("door-workspace-protocol-refusal");
     row["effect"]["ref_check"] = json!("not-applicable");
     row["effect"]["ending"] = crate::requests::unobserved_ending();
-    RequestRecord::decode(row).expect("unserved executor refusal remains readable");
+    DoorRecord::decode(row).expect("unserved executor refusal remains readable");
 }
 
 fn finished_row(
@@ -112,6 +110,184 @@ fn finished_row(
         },
         "door_cause":null});
     row
+}
+
+/// ´test:unit:workspace-reply-observation-survives-later-projection´
+#[test]
+#[allow(clippy::too_many_lines)] // Three route-preservation cases share the decoded-record fixture.
+fn workspace_reply_observation_survives_later_projection() {
+    let saved = DoorRecord::decode(finished_row(
+        "completed",
+        "door-complete",
+        "node-complete",
+        json!({"kind":"Exited","code":0}),
+        0,
+    ))
+    .expect("common effect");
+    let mut local = DoorRecord::decode(saved.value().clone()).expect("local effect");
+    let route = json!({"receipt_ms":0,"node_start_ms":10,"terminal_ms":20,
+        "final_frame_ms":30,"final_frame_attempts":1,"final_frame_successes":1});
+    local
+        .update_ending(&json!({"final_write":"succeeded-locally","workspace_route":route}))
+        .expect("reply observation");
+    let projected = local
+        .project(
+            &saved,
+            DoorProjection {
+                common_id: "common:R:1a",
+                marked: true,
+                review_id: None,
+                review_at: None,
+                decision: None,
+                at: "42",
+            },
+        )
+        .expect("later mark");
+    assert_eq!(
+        projected.value()["effect"]["ending"]["final_write"],
+        "succeeded-locally"
+    );
+    assert_eq!(
+        projected.value()["effect"]["ending"]["workspace_route"],
+        route
+    );
+    let same = execute_command::door_record::same_execution_effect(
+        &local.value()["effect"],
+        &saved.value()["effect"],
+    );
+    assert!(matches!(
+        execute_command::record::completion_disposition(true, same),
+        execute_command::record::CompletionDisposition::IdenticalRetry
+    ));
+    let mut different = saved.value()["effect"].clone();
+    different["queue_wall_seconds"] = json!(1.0);
+    let same =
+        execute_command::door_record::same_execution_effect(&local.value()["effect"], &different);
+    assert!(matches!(
+        execute_command::record::completion_disposition(true, same),
+        execute_command::record::CompletionDisposition::Conflict
+    ));
+
+    let absent = local.update_ending(&json!({"final_write":"succeeded-locally"}));
+    assert!(absent.is_ok());
+    assert_eq!(local.value()["effect"]["ending"]["workspace_route"], route);
+    let observed = local.value().clone();
+    local
+        .update_ending(&json!({"final_write":"succeeded-locally","workspace_route":route}))
+        .expect("same reply replay");
+    assert_eq!(local.value(), &observed);
+    local
+        .update_ending(&json!({"final_write":"unknown"}))
+        .expect("unknown adds no contradiction");
+    assert_eq!(local.value(), &observed);
+    let mut changed_timing = route.clone();
+    changed_timing["node_start_ms"] = json!(11);
+    assert!(
+        local
+            .update_ending(
+                &json!({"final_write":"succeeded-locally","workspace_route":changed_timing})
+            )
+            .is_err()
+    );
+    assert_eq!(local.value(), &observed);
+    let mut late_route = DoorRecord::decode(saved.value().clone()).expect("before reply");
+    late_route
+        .update_ending(&json!({"final_write":"succeeded-locally"}))
+        .expect("known write without route");
+    late_route
+        .update_ending(&json!({"final_write":"succeeded-locally","workspace_route":route}))
+        .expect("route added after write");
+    assert_eq!(
+        late_route.value()["effect"]["ending"]["workspace_route"],
+        route
+    );
+    let mut changed_route = route.clone();
+    changed_route["final_frame_ms"] = json!(31);
+    assert!(
+        local
+            .update_ending(
+                &json!({"final_write":"succeeded-locally","workspace_route":changed_route})
+            )
+            .is_err()
+    );
+    assert_eq!(local.value(), &observed);
+    assert!(
+        local
+            .update_ending(&json!({"final_write":"failed"}))
+            .is_err()
+    );
+    let projected = local
+        .project(
+            &saved,
+            DoorProjection {
+                common_id: "common:R:1a",
+                marked: true,
+                review_id: None,
+                review_at: None,
+                decision: None,
+                at: "42",
+            },
+        )
+        .expect("later mark with retained route");
+    assert_eq!(
+        projected.value()["effect"]["ending"]["workspace_route"],
+        route
+    );
+    assert_eq!(
+        projected.value()["effect"]["ending"]["final_write"],
+        "succeeded-locally"
+    );
+    assert!(
+        local
+            .update_ending(&json!({"final_write":"unknown","workspace_route":null}))
+            .is_err()
+    );
+}
+
+/// ´test:unit:common-reply-observation-survives-local-omission´
+#[test]
+fn common_reply_observation_survives_local_omission() {
+    let saved = DoorRecord::decode(finished_row(
+        "completed",
+        "door-complete",
+        "node-complete",
+        json!({"kind":"Exited","code":0}),
+        0,
+    ))
+    .expect("common effect");
+    let route = json!({"receipt_ms":0,"node_start_ms":10,"terminal_ms":20,
+        "final_frame_ms":30,"final_frame_attempts":1,"final_frame_successes":1});
+    let mut common = DoorRecord::decode(saved.value().clone()).expect("common before reply");
+    common
+        .update_ending(&json!({"final_write":"succeeded-locally","workspace_route":route}))
+        .expect("common reply observation");
+    let mut local_unknown = DoorRecord::decode(saved.value().clone()).expect("local before reply");
+    local_unknown
+        .update_ending(&json!({"final_write":"unknown","workspace_route":{
+            "receipt_ms":0,"node_start_ms":10,"terminal_ms":20,
+            "final_frame_ms":null,"final_frame_attempts":null,"final_frame_successes":null}}))
+        .expect("open local route");
+    let projected = local_unknown
+        .project(
+            &common,
+            DoorProjection {
+                common_id: "common:R:1a",
+                marked: true,
+                review_id: None,
+                review_at: None,
+                decision: None,
+                at: "42",
+            },
+        )
+        .expect("common observation survives local omission");
+    assert_eq!(
+        projected.value()["effect"]["ending"]["workspace_route"],
+        route
+    );
+    assert_eq!(
+        projected.value()["effect"]["ending"]["final_write"],
+        "succeeded-locally"
+    );
 }
 
 /// ´test:unit:workspace-caller-endings-read-before-their-writer´
@@ -162,12 +338,12 @@ fn workspace_caller_endings_read_before_their_writer() {
         ),
     ] {
         let row = finished_row(ending, reason, node_reason, outcome, output_bytes);
-        assert_eq!(RequestRecord::decode(row.clone()).unwrap().value(), &row);
+        assert_eq!(DoorRecord::decode(row.clone()).unwrap().value(), &row);
         let mut bad = row;
         bad["effect"]["workspace_node"]["entry_version"] = json!("bad version with space");
         assert_eq!(
-            RequestRecord::decode(bad).unwrap_err().kind,
-            "requests-record-refusal"
+            DoorRecord::decode(bad).unwrap_err().kind,
+            execute_command::door_record::RecordErrorKind::RequestsRecordRefusal
         );
     }
     for (field, value) in [
@@ -191,8 +367,8 @@ fn workspace_caller_endings_read_before_their_writer() {
             bad["effect"]["exit_status"] = Value::Null;
         }
         assert_eq!(
-            RequestRecord::decode(bad).unwrap_err().kind,
-            "requests-record-refusal"
+            DoorRecord::decode(bad).unwrap_err().kind,
+            execute_command::door_record::RecordErrorKind::RequestsRecordRefusal
         );
     }
     let mut legacy = waiting("R", "2a", 3000, Mode::Audit).into_value();
@@ -200,8 +376,8 @@ fn workspace_caller_endings_read_before_their_writer() {
     legacy["effect"]["reason"] = json!("door-workspace-not-started");
     legacy["effect"]["ref_check"] = json!("not-applicable");
     assert_eq!(
-        RequestRecord::decode(legacy).unwrap_err().kind,
-        "requests-record-refusal"
+        DoorRecord::decode(legacy).unwrap_err().kind,
+        execute_command::door_record::RecordErrorKind::RequestsRecordRefusal
     );
 }
 
@@ -234,7 +410,7 @@ fn workspace_terminal_shapes_are_not_pending() {
             };
             let mut row = finished_row(ending, reason, node_reason, outcome, bytes);
             row["id"] = json!(format!("R:{index:02x}"));
-            RequestRecord::decode(row).unwrap()
+            DoorRecord::decode(row).unwrap()
         })
         .collect::<Vec<_>>();
     let groups = super::Store::shapes(&[("R".to_owned(), 1, rows)]).unwrap();
@@ -309,7 +485,7 @@ fn workspace_record_reader_agrees_with_adapter_terminal_mapping() {
                     row["effect"]["workspace"]["result"] = evidence["result"].clone();
                     row["effect"]["exit_status"] = evidence["result"]["outcome"]["code"].clone();
                     assert!(
-                        RequestRecord::decode(row).is_ok(),
+                        DoorRecord::decode(row).is_ok(),
                         "{reason} {outcome} {started} {bytes}"
                     );
                 }
@@ -326,8 +502,8 @@ fn workspace_record_reader_agrees_with_adapter_terminal_mapping() {
     );
     no_evidence["effect"]["workspace_node"]["child_started"] = Value::Null;
     assert_eq!(
-        RequestRecord::decode(no_evidence).unwrap_err().kind,
-        "requests-record-refusal"
+        DoorRecord::decode(no_evidence).unwrap_err().kind,
+        execute_command::door_record::RecordErrorKind::RequestsRecordRefusal
     );
     let mut older_entry = finished_row(
         "interrupted",
@@ -337,7 +513,7 @@ fn workspace_record_reader_agrees_with_adapter_terminal_mapping() {
         0,
     );
     older_entry["effect"]["workspace_node"]["child_started"] = Value::Null;
-    assert!(RequestRecord::decode(older_entry).is_ok());
+    assert!(DoorRecord::decode(older_entry).is_ok());
 }
 
 fn failed_sequence_fixture() -> (Value, Value) {
@@ -405,7 +581,7 @@ fn workspace_failed_start_status_is_record_readable() {
         assert_eq!(evidence["ending"], "not-started");
         row["effect"]["workspace_node"] = evidence;
         row["effect"]["exit_status"] = json!(status);
-        assert!(RequestRecord::decode(row).is_ok(), "{kind}");
+        assert!(DoorRecord::decode(row).is_ok(), "{kind}");
     }
     let (mut row, frame) = failed_sequence_fixture();
     let mut held_row = row.clone();
@@ -416,7 +592,7 @@ fn workspace_failed_start_status_is_record_readable() {
     assert_eq!(status, Some(127));
     row["effect"]["workspace_node"] = evidence;
     row["effect"]["exit_status"] = json!(127);
-    assert!(RequestRecord::decode(row).is_ok());
+    assert!(DoorRecord::decode(row).is_ok());
 
     held_frame["reason"] = json!("node-output-incomplete");
     held_frame["output_incomplete"] = json!(true);
@@ -436,7 +612,7 @@ fn workspace_failed_start_status_is_record_readable() {
     assert_eq!(status, Some(127));
     held_row["effect"]["workspace_node"] = evidence;
     held_row["effect"]["exit_status"] = json!(127);
-    assert!(RequestRecord::decode(held_row.clone()).is_ok());
+    assert!(DoorRecord::decode(held_row.clone()).is_ok());
 
     held_frame["child_started"] = json!(false);
     assert_eq!(
@@ -473,7 +649,7 @@ fn workspace_output_limit_retains_a_later_failed_start() {
     assert_eq!(status, Some(127));
     row["effect"]["workspace_node"] = evidence;
     row["effect"]["exit_status"] = json!(127);
-    assert!(RequestRecord::decode(row.clone()).is_ok());
+    assert!(DoorRecord::decode(row.clone()).is_ok());
 
     frame["child_started"] = json!(false);
     assert_eq!(
@@ -508,16 +684,10 @@ fn workspace_output_limit_retains_a_later_failed_start() {
 #[test]
 fn workspace_record_seven_is_strict_and_six_is_unchanged() {
     let row = record();
-    assert_eq!(
-        RequestRecord::decode(row.clone()).unwrap().into_value(),
-        row
-    );
+    assert_eq!(DoorRecord::decode(row.clone()).unwrap().into_value(), row);
     let old = waiting("S", "2b", 3000, Mode::Audit).into_value();
     assert_eq!(old["schema"], 6);
-    assert_eq!(
-        RequestRecord::decode(old.clone()).unwrap().into_value(),
-        old
-    );
+    assert_eq!(DoorRecord::decode(old.clone()).unwrap().into_value(), old);
     let mut legacy = old;
     legacy["class"] = json!("compute");
     legacy["operation"] = json!("compute");
@@ -533,7 +703,7 @@ fn workspace_record_seven_is_strict_and_six_is_unchanged() {
     legacy["effect"]["ref_check"] = json!("not-applicable");
     legacy["effect"]["compute"] = json!({"words":["cargo","test","--locked"],"checkout_path":"/work/S","checkout_ref":"refs/heads/lane/alpha","checkout_commit":"c".repeat(40),"wrapper_exit_status":0,"wrapper_wall_seconds":0.2,"wrapper_user_cpu_seconds":0.1,"wrapper_system_cpu_seconds":0.0,"preparation_wall_seconds":0.0,"tree_clean":true,"tree_change_count":0,"discarded":{"tracked":0,"untracked":0}});
     assert_eq!(
-        RequestRecord::decode(legacy.clone()).unwrap().into_value(),
+        DoorRecord::decode(legacy.clone()).unwrap().into_value(),
         legacy
     );
     for (pointer, value) in [
@@ -546,8 +716,8 @@ fn workspace_record_seven_is_strict_and_six_is_unchanged() {
         let mut bad = row.clone();
         *bad.pointer_mut(pointer).unwrap() = value;
         assert_eq!(
-            RequestRecord::decode(bad).unwrap_err().kind,
-            "requests-record-refusal",
+            DoorRecord::decode(bad).unwrap_err().kind,
+            execute_command::door_record::RecordErrorKind::RequestsRecordRefusal,
             "{pointer}"
         );
     }
@@ -647,14 +817,14 @@ fn workspace_caller_files_exact_pending_schema_seven_intent() {
         value["effect"]["workspace"]["policy_revision"],
         request.grant().quick_policy_digest
     );
-    assert_eq!(RequestRecord::decode(value.clone()).unwrap().value(), value);
+    assert_eq!(DoorRecord::decode(value.clone()).unwrap().value(), value);
 }
 
 fn approved_record(
     store: &crate::requests::store::Store,
     id: &str,
     envelope: &Envelope,
-) -> RequestRecord {
+) -> DoorRecord {
     let mut row = record();
     row["id"] = json!(id);
     let grant: Grant =
@@ -668,7 +838,7 @@ fn approved_record(
         json!(canonical_digest(&envelope.execution).expect("execution digest"));
     row["effect"]["workspace"]["context_digest"] = key[2].clone();
     store
-        .file(RequestRecord::decode(row).expect("workspace intent"))
+        .file(DoorRecord::decode(row).expect("workspace intent"))
         .expect("file intent");
     let result = crate::door::agent::RunnerOutcome {
         verdict: "allow".into(),
@@ -704,10 +874,7 @@ fn workspace_judgement_input_reader_binds_exact_execution() {
     let row = recorded.into_value();
     let grant: Grant = serde_json::from_value(row["effect"]["workspace"]["grant"].clone()).unwrap();
     assert_eq!(row["workspace_agent_input"]["grant_summary"], json!(grant));
-    assert_eq!(
-        RequestRecord::decode(row.clone()).unwrap().into_value(),
-        row
-    );
+    assert_eq!(DoorRecord::decode(row.clone()).unwrap().into_value(), row);
     for pointer in [
         "/workspace_agent_input/execution/words/0/0",
         "/workspace_agent_input/cwd/0",
@@ -716,33 +883,33 @@ fn workspace_judgement_input_reader_binds_exact_execution() {
         let mut changed = row.clone();
         *changed.pointer_mut(pointer).unwrap() = json!("changed");
         assert_eq!(
-            RequestRecord::decode(changed).unwrap_err().kind,
-            "requests-record-refusal",
+            DoorRecord::decode(changed).unwrap_err().kind,
+            execute_command::door_record::RecordErrorKind::RequestsRecordRefusal,
             "{pointer}"
         );
     }
     let mut different_display = row.clone();
     different_display["workspace_agent_input"]["execution_readable_display_only"]["words"][0] =
         json!("different table rendering");
-    RequestRecord::decode(different_display).expect("stored display is not regenerated");
+    DoorRecord::decode(different_display).expect("stored display is not regenerated");
     let mut malformed_display = row.clone();
     malformed_display["workspace_agent_input"]["execution_readable_display_only"]["words"] =
         json!([]);
     assert_eq!(
-        RequestRecord::decode(malformed_display).unwrap_err().kind,
-        "requests-record-refusal"
+        DoorRecord::decode(malformed_display).unwrap_err().kind,
+        execute_command::door_record::RecordErrorKind::RequestsRecordRefusal
     );
     let mut false_flag = row.clone();
     false_flag["workspace_agent_input"]["flagged_code_points"]["rows"] = json!([{"field":"execution.words[0]","first_byte_offset":0,"code_point":"U+00E9","count":1}]);
     assert_eq!(
-        RequestRecord::decode(false_flag).unwrap_err().kind,
-        "requests-record-refusal"
+        DoorRecord::decode(false_flag).unwrap_err().kind,
+        execute_command::door_record::RecordErrorKind::RequestsRecordRefusal
     );
     let mut old = row;
     old.as_object_mut().unwrap().remove("workspace_agent_input");
     assert_eq!(
-        RequestRecord::decode(old).unwrap_err().kind,
-        "requests-record-refusal"
+        DoorRecord::decode(old).unwrap_err().kind,
+        execute_command::door_record::RecordErrorKind::RequestsRecordRefusal
     );
 }
 
@@ -759,11 +926,11 @@ fn workspace_judgement_reader_requires_flag_coverage_floor() {
     missing["workspace_agent_input"]["flagged_code_points"]["rows"] = json!([]);
     missing["workspace_agent_input"]["flagged_code_points"]["omitted_count"] = json!(0);
     assert_eq!(
-        RequestRecord::decode(missing.clone()).unwrap_err().kind,
-        "requests-record-refusal"
+        DoorRecord::decode(missing.clone()).unwrap_err().kind,
+        execute_command::door_record::RecordErrorKind::RequestsRecordRefusal
     );
     missing["workspace_agent_input"]["flagged_code_points"]["omitted_count"] = json!(1);
-    RequestRecord::decode(missing).expect("the omitted count covers the Cyrillic point");
+    DoorRecord::decode(missing).expect("the omitted count covers the Cyrillic point");
 }
 
 /// ´test:unit:workspace-judgement-reader-accepts-true-ascii-extra-flag´
@@ -778,7 +945,7 @@ fn workspace_judgement_reader_accepts_true_ascii_extra_flag() {
     let mut row = approved_record(&store, "R:2c", &envelope).into_value();
     row["workspace_agent_input"]["flagged_code_points"]["rows"]
         .as_array_mut().unwrap().push(json!({"field":"execution.words[0]","first_byte_offset":2,"code_point":"U+0061","count":1}));
-    RequestRecord::decode(row).expect("a true ASCII row is allowed beyond the floor");
+    DoorRecord::decode(row).expect("a true ASCII row is allowed beyond the floor");
 }
 
 /// ´test:unit:workspace-judgement-reader-refuses-false-grant-flag-and-display-shape´
@@ -823,8 +990,8 @@ fn workspace_judgement_reader_refuses_false_grant_flag_and_display_shape() {
         let mut changed = row.clone();
         *changed.pointer_mut(pointer).expect("fixture member") = value;
         assert_eq!(
-            RequestRecord::decode(changed).unwrap_err().kind,
-            "requests-record-refusal",
+            DoorRecord::decode(changed).unwrap_err().kind,
+            execute_command::door_record::RecordErrorKind::RequestsRecordRefusal,
             "{name}"
         );
     }
@@ -834,8 +1001,8 @@ fn workspace_judgement_reader_refuses_false_grant_flag_and_display_shape() {
         .expect("flag rows")
         .push(flag);
     assert_eq!(
-        RequestRecord::decode(repeated).unwrap_err().kind,
-        "requests-record-refusal",
+        DoorRecord::decode(repeated).unwrap_err().kind,
+        execute_command::door_record::RecordErrorKind::RequestsRecordRefusal,
         "repeated row"
     );
 }
@@ -849,8 +1016,8 @@ fn workspace_judgement_input_refused_on_unjudged_intent() {
     row["workspace_agent_input"] =
         execute_command::workspace::agent_input(&envelope, &grant, &[]).unwrap();
     assert_eq!(
-        RequestRecord::decode(row).unwrap_err().kind,
-        "requests-record-refusal"
+        DoorRecord::decode(row).unwrap_err().kind,
+        execute_command::door_record::RecordErrorKind::RequestsRecordRefusal
     );
 }
 
@@ -1111,7 +1278,7 @@ fn workspace_allow_intent_reads_unpublished_request_state() {
     row["shape_key"] = key[2].clone();
     row["effect"]["workspace"]["policy_revision"] = json!(grant.quick_policy_digest);
     row["effect"]["workspace"]["context_digest"] = key[2].clone();
-    store.file(RequestRecord::decode(row).unwrap()).unwrap();
+    store.file(DoorRecord::decode(row).unwrap()).unwrap();
     let intent = crate::door::WorkspaceIntent::from_store(&store, "R:1a", &request)
         .expect("filed but unpublished allow intent");
     intent.check(&request, "R:1a").unwrap();
@@ -1127,7 +1294,7 @@ fn workspace_schema_seven_survives_rewrite_and_index_rebuild() {
     let store = fixture.store();
     let row = record();
     store
-        .file(RequestRecord::decode(row.clone()).unwrap())
+        .file(DoorRecord::decode(row.clone()).unwrap())
         .unwrap();
     store.file(waiting("S", "2b", 3000, Mode::Audit)).unwrap();
     let path = fixture.home.join("runs/.launch-R/door-requests.json");
@@ -1199,14 +1366,14 @@ fn workspace_shared_preflight_refusals_use_empty_untagged_words() {
     ] {
         let row = preflight(check, json!([]));
         assert_eq!(
-            RequestRecord::decode(row.clone()).unwrap().into_value(),
+            DoorRecord::decode(row.clone()).unwrap().into_value(),
             row,
             "{check}"
         );
         let tagged = preflight(check, json!({"schema":3,"wire_bytes":[],"truncated":false}));
         assert_eq!(
-            RequestRecord::decode(tagged).unwrap_err().kind,
-            "requests-record-refusal",
+            DoorRecord::decode(tagged).unwrap_err().kind,
+            execute_command::door_record::RecordErrorKind::RequestsRecordRefusal,
             "{check}"
         );
     }
@@ -1231,7 +1398,7 @@ fn workspace_preflight_reader_preserves_bounded_wire_evidence() {
     ] {
         let row = preflight(check, words.clone());
         assert_eq!(
-            RequestRecord::decode(row.clone()).unwrap().into_value(),
+            DoorRecord::decode(row.clone()).unwrap().into_value(),
             row,
             "{check}"
         );
@@ -1242,7 +1409,7 @@ fn workspace_preflight_reader_preserves_bounded_wire_evidence() {
     let fixture = prepared_fixture();
     let store = fixture.store();
     store
-        .file(RequestRecord::decode(row.clone()).unwrap())
+        .file(DoorRecord::decode(row.clone()).unwrap())
         .unwrap();
     let path = fixture.home.join("runs/.launch-R/door-requests.json");
     let before = fs::read(&path).unwrap();
@@ -1260,21 +1427,24 @@ fn workspace_preflight_reader_preserves_bounded_wire_evidence() {
         json!({"schema":2,"wire_bytes":[],"truncated":false}),
     ] {
         let error =
-            RequestRecord::decode(preflight("door-workspace-protocol-refusal", bad)).unwrap_err();
-        assert_eq!(error.kind, "requests-record-refusal");
+            DoorRecord::decode(preflight("door-workspace-protocol-refusal", bad)).unwrap_err();
+        assert_eq!(
+            error.kind,
+            execute_command::door_record::RecordErrorKind::RequestsRecordRefusal
+        );
         assert!(error.to_string().contains("preflight refusal differs"));
     }
     let legacy = preflight("door-compute-words-refusal", json!([b"cargo".to_vec()]));
-    assert!(RequestRecord::decode(legacy).is_ok());
+    assert!(DoorRecord::decode(legacy).is_ok());
     assert!(
-        RequestRecord::decode(preflight(
+        DoorRecord::decode(preflight(
             "door-request-refusal",
             json!({"schema":3,"bad":"legacy raw argv"})
         ))
         .is_ok()
     );
     assert!(
-        RequestRecord::decode(preflight(
+        DoorRecord::decode(preflight(
             "door-compute-words-refusal",
             json!(vec![vec![120]; 256])
         ))
@@ -1287,7 +1457,7 @@ fn workspace_preflight_reader_bounds_truncated_evidence() {
     let maximum = super::super::MAX_WORKSPACE_PREFLIGHT_BYTES;
     let words = json!({"schema":3,"wire_bytes":vec![255;maximum],"truncated":true});
     assert!(
-        RequestRecord::decode(preflight("door-workspace-protocol-refusal", words.clone())).is_ok()
+        DoorRecord::decode(preflight("door-workspace-protocol-refusal", words.clone())).is_ok()
     );
     for check in [
         "door-workspace-unregistered",
@@ -1295,19 +1465,19 @@ fn workspace_preflight_reader_bounds_truncated_evidence() {
         "door-workspace-protocol-refusal",
     ] {
         assert!(
-            RequestRecord::decode(preflight(check, words.clone())).is_ok(),
+            DoorRecord::decode(preflight(check, words.clone())).is_ok(),
             "{check}"
         );
         let mut short = words.clone();
         short["wire_bytes"].as_array_mut().unwrap().pop();
         assert!(
-            RequestRecord::decode(preflight(check, short)).is_err(),
+            DoorRecord::decode(preflight(check, short)).is_err(),
             "short truncated {check}"
         );
     }
     let mut complete = words.clone();
     complete["truncated"] = json!(false);
-    assert!(RequestRecord::decode(preflight("door-workspace-unregistered", complete)).is_ok());
+    assert!(DoorRecord::decode(preflight("door-workspace-unregistered", complete)).is_ok());
     assert!(
         serde_json::to_vec(&preflight("door-workspace-unregistered", words.clone()))
             .unwrap()
@@ -1327,7 +1497,7 @@ fn workspace_preflight_reader_bounds_truncated_evidence() {
         "door-review-compute-refusal",
     ] {
         assert!(
-            RequestRecord::decode(preflight(check, words.clone())).is_err(),
+            DoorRecord::decode(preflight(check, words.clone())).is_err(),
             "legacy check {check}"
         );
     }
@@ -1338,14 +1508,14 @@ fn workspace_preflight_reader_bounds_truncated_evidence() {
         ] {
             let row = preflight(check, words);
             assert_eq!(
-                RequestRecord::decode(row.clone()).unwrap().into_value(),
+                DoorRecord::decode(row.clone()).unwrap().into_value(),
                 row,
                 "legacy evidence for {check} is not decoded as tagged workspace evidence"
             );
         }
     }
     let too_long = json!({"schema":3,"wire_bytes":vec![255;maximum+1],"truncated":false});
-    assert!(RequestRecord::decode(preflight("door-workspace-protocol-refusal", too_long)).is_err());
+    assert!(DoorRecord::decode(preflight("door-workspace-protocol-refusal", too_long)).is_err());
 }
 
 /// ´test:unit:workspace-claim-checks-own-mode-ground-before-start´
@@ -1392,7 +1562,7 @@ fn workspace_claim_checks_own_mode_ground_before_start() {
     assert!(row["state"].is_null());
     let id = row["id"].as_str().unwrap().to_owned();
     let lease = store
-        .file_active_workspace_claim(RequestRecord::decode(row).unwrap(), &request)
+        .file_active_workspace_claim(DoorRecord::decode(row).unwrap(), &request)
         .expect("allow-mode filed claim");
     assert!(store.request(&id).unwrap().value()["state"].is_null());
     assert_eq!(

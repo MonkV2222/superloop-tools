@@ -1500,8 +1500,14 @@ pub fn run_in(
 ) -> Option<String> {
     let start = Instant::now();
     let output = evaluate(state_dir, input, start, witness);
-    let elapsed = start.elapsed();
-    if elapsed > SLOW_RUN {
+    log_slow_run(state_dir, input, start, start.elapsed());
+    output
+}
+
+// Audience refusal suppresses ordinary timing. Internal failures, including the
+// adapter panic record, still go to the required error channel.
+fn log_slow_run(state_dir: &Path, input: &SessionInput, start: Instant, elapsed: Duration) {
+    if !input.refused_audience && elapsed > SLOW_RUN {
         let mut record = Map::from_iter([(
             String::from("action"),
             Value::String(String::from("slow_run")),
@@ -1510,7 +1516,6 @@ pub fn run_in(
         let context = Context::from_input(state_dir, &SessionInput::default(), start, |_, _| false);
         context.append_log(record);
     }
-    output
 }
 
 pub fn record_panic() {

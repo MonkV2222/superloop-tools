@@ -1258,7 +1258,9 @@ fn selected_round_model(record: &Value, letter: &[u8]) -> Result<super::LaunchMo
         letter,
         record["model_selection"]["model"].as_str(),
         record["model_selection"]["effort"].as_str(),
-    )?;
+    )?
+    .pinned(&record["model_selection"], record.get("model_request"));
+    // Enforce the protected run’s recorded model (`inv:superlooplane:recorded-model-selects-later-steps`).
     if selection.model != record["model_selection"]["model"]
         || selection.effort != record["model_selection"]["effort"]
     {
@@ -1307,16 +1309,7 @@ pub(super) fn continuation_argv(
             .and_then(|bindings| bindings.iter().find(|binding| binding["step"] == step)),
     )?;
     if fresh {
-        let prompt = argv.len() - 1;
-        argv.splice(
-            prompt..prompt,
-            [
-                "-m".into(),
-                selection.model.clone(),
-                "-e".into(),
-                selection.effort.clone(),
-            ],
-        );
+        super::insert_fresh_model(&mut argv, selection);
     }
     Ok((directory, argv))
 }
@@ -2082,7 +2075,7 @@ fn resume_with_program(
         let driver_report = result.as_ref().map_or_else(LaneError::line, Clone::clone);
         let publication = super::report::credential_publication(&publication)?;
         Ok(
-            json!({"schema":1,"command":"launch","dry_run":false,"round":step,"round_dir":round_dir,"budget_seconds":request.budget,"letter":letter_name,"letter_reconciliation":letter_reconciliation,"thread_id":thread,"driver_report":driver_report,"settlement":settlement_report,"credential_publication":publication,"wall_seconds":began.elapsed().as_secs_f64()}),
+            json!({"schema":1,"command":"launch","dry_run":false,"round":step,"round_dir":round_dir,"budget_seconds":request.budget,"letter":letter_name,"letter_reconciliation":letter_reconciliation,"thread_id":thread,"model_request":record.get("model_request"),"driver_report":driver_report,"settlement":settlement_report,"credential_publication":publication,"wall_seconds":began.elapsed().as_secs_f64()}),
         )
     })();
     let report = if settlement.is_err() {
@@ -3756,6 +3749,20 @@ mod tests {
         .expect("production resumed launch form");
         assert_eq!(request.round.as_deref(), Some("verify-1"));
         let record = json!({"model_selection":{"model":"gpt-6-sol","effort":"high"}});
+        let mut pinned = record.clone();
+        pinned["model_request"] = json!({"requested":"series:sol"});
+        assert_eq!(
+            selected_round_model(&pinned, b"Model: series:sol")
+                .unwrap()
+                .model,
+            "gpt-6-sol"
+        );
+        assert_eq!(
+            selected_round_model(&pinned, b"Model: series:other")
+                .unwrap_err()
+                .kind,
+            "round-selection"
+        );
         let omitted = selected_round_model(&record, b"Verify the result.\n")
             .expect("recorded selection supplies both missing fields");
         assert_eq!(

@@ -2,6 +2,8 @@
 
 //! Pure loop-registry parsing and caller-role resolution with one secure filesystem loader.
 
+pub(crate) use nix::libc::O_NOFOLLOW as OPEN_NO_FOLLOW;
+use nix::libc::{ELOOP, O_DIRECTORY, O_PATH};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
@@ -23,10 +25,6 @@ const ESTATE_ENTRY_MODE: u32 = 0o644;
 const MAX_REGISTRY_ENTRIES: usize = 1_024;
 const MAX_DIRECTORY_LISTING_BYTES: usize = 64 * 1_024;
 const MAX_ENTRY_BYTES: u64 = 64 * 1_024;
-const OPEN_DIRECTORY: i32 = 0x10_000;
-pub(crate) const OPEN_NO_FOLLOW: i32 = 0x20_000;
-const OPEN_PATH: i32 = 0x20_0000;
-const LOOP_ERROR: i32 = 40;
 
 /// One validated loop-registry entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1411,7 +1409,7 @@ fn open_estate_registry_directory(path: &Path, declared: u32) -> Result<File, Re
             component_path.push(name);
             directory = OpenOptions::new()
                 .read(true)
-                .custom_flags(OPEN_NO_FOLLOW | OPEN_DIRECTORY)
+                .custom_flags(OPEN_NO_FOLLOW | O_DIRECTORY)
                 .open(anchored.join(name))
                 .map_err(|source| RegistryError::EstateComponentRead {
                     path: component_path.clone(),
@@ -1712,14 +1710,14 @@ fn open_root_directory(path: &Path, traversal_only: bool) -> Result<File, Regist
 fn open_state_root_component(path: &Path, traversal_only: bool) -> Result<File, RegistryError> {
     OpenOptions::new()
         .read(true)
-        .custom_flags(OPEN_NO_FOLLOW | OPEN_DIRECTORY | if traversal_only { OPEN_PATH } else { 0 })
+        .custom_flags(OPEN_NO_FOLLOW | O_DIRECTORY | if traversal_only { O_PATH } else { 0 })
         .open(path)
         .map_err(|error| {
             // A symlinked component fails `O_NOFOLLOW | O_DIRECTORY` with ENOTDIR, the same errno a
             // plain file yields, so the open alone cannot separate the two refusals; only an lstat
             // of the component that was just refused can. The refusal itself is unchanged either
             // way, but a reader of the reason learns which root shape was rejected.
-            if error.raw_os_error() == Some(LOOP_ERROR)
+            if error.raw_os_error() == Some(ELOOP)
                 || fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink())
             {
                 RegistryError::StateRoot("root contains a symlink")
@@ -1732,10 +1730,10 @@ fn open_state_root_component(path: &Path, traversal_only: bool) -> Result<File, 
 fn open_registry_directory(path: &Path) -> Result<File, RegistryError> {
     OpenOptions::new()
         .read(true)
-        .custom_flags(OPEN_NO_FOLLOW | OPEN_DIRECTORY)
+        .custom_flags(OPEN_NO_FOLLOW | O_DIRECTORY)
         .open(path)
         .map_err(|error| {
-            if error.raw_os_error() == Some(LOOP_ERROR) {
+            if error.raw_os_error() == Some(ELOOP) {
                 RegistryError::DirectoryShape
             } else {
                 RegistryError::DirectoryMetadata(error)
@@ -1779,7 +1777,7 @@ pub(crate) fn read_registry_entry(
         .custom_flags(OPEN_NO_FOLLOW)
         .open(path)
         .map_err(|error| {
-            if error.raw_os_error() == Some(LOOP_ERROR) {
+            if error.raw_os_error() == Some(ELOOP) {
                 if estate {
                     RegistryError::EstateEntryShape(display_path.clone())
                 } else {

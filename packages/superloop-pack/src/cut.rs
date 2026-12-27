@@ -2527,13 +2527,17 @@ mod guard_tests {
     #[test]
     fn citation_collection_drains_both_streams() {
         let (root, child) = citation_fixture(
-            "printf ready > \"$READY\"; i=0; while [ $i -lt 131072 ]; do printf x; printf y >&2; i=$((i+1)); done",
+            "printf ready > \"$READY\"; i=0; while [ $i -lt 32 ]; do printf '%4096s' x; printf '%4096s' y >&2; i=$((i+1)); done",
         );
         let output =
             super::citation_output(child, Duration::from_secs(10)).expect("successful capture");
         assert!(output.status.success());
-        assert_eq!(output.stdout, vec![b'x'; 131_072]);
-        assert_eq!(output.stderr, vec![b'y'; 131_072]);
+        let mut stdout_chunk = vec![b' '; 4095];
+        stdout_chunk.push(b'x');
+        let mut stderr_chunk = vec![b' '; 4095];
+        stderr_chunk.push(b'y');
+        assert_eq!(output.stdout, stdout_chunk.repeat(32));
+        assert_eq!(output.stderr, stderr_chunk.repeat(32));
         drop(root);
     }
 

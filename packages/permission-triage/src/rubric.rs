@@ -4,15 +4,15 @@ use std::env;
 use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read as _};
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-#[cfg(target_os = "linux")]
-use crate::role::OPEN_NO_FOLLOW;
+#[cfg(unix)]
+use nix::libc::{ELOOP, O_NOFOLLOW};
 
 /// Maximum accepted owner-rubric size.
 pub const MAX_OWNER_RUBRIC_BYTES: u64 = 64 * 1024;
@@ -28,8 +28,7 @@ use execute_command::rubric::append_untrusted;
 pub use execute_command::rubric::{SYSTEM_INSTRUCTION, sha256_digest};
 
 const OWNER_RUBRIC_VARIABLE: &str = "PERMISSION_TRIAGE_OWNER_RUBRIC";
-#[cfg(target_os = "linux")]
-const LOOP_ERROR: i32 = 40;
+
 static PROMPT_CLOCK: OnceLock<Instant> = OnceLock::new();
 static PROMPT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 /// One optional owner rubric and the digest of its exact bytes.
@@ -362,14 +361,12 @@ fn load_owner_rubric(path: &Path) -> Result<Option<OwnerRubric>, RubricError> {
 fn open_owner_rubric(path: &Path) -> Result<File, RubricError> {
     match OpenOptions::new()
         .read(true)
-        .custom_flags(OPEN_NO_FOLLOW)
+        .custom_flags(O_NOFOLLOW)
         .open(path)
     {
         Ok(file) => Ok(file),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Err(RubricError::OwnerOpen(error)),
-        Err(error) if error.raw_os_error() == Some(LOOP_ERROR) => {
-            Err(RubricError::OwnerFinalSymlink)
-        }
+        Err(error) if error.raw_os_error() == Some(ELOOP) => Err(RubricError::OwnerFinalSymlink),
         Err(error) => Err(RubricError::OwnerOpen(error)),
     }
 }

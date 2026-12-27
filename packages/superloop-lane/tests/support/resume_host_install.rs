@@ -113,7 +113,7 @@ fn runtime(home: &Path) -> PathBuf {
     write(
         home.join("entry-fixture"),
         format!(
-            "#!/bin/sh\nif [ \"$1 $2\" = 'driver-launch --interface-version' ]; then printf '%s\\n' 'superloop-driver-entry {} 4'; exit 0; fi\nexec '{}' --fixture-driver '{}' \"$@\"\n",
+            "#!/bin/sh\nif [ \"$1 $2\" = 'driver-launch --interface-version' ]; then printf '%s\\n' 'superloop-driver-entry {} 5'; exit 0; fi\nexec '{}' --fixture-driver '{}' \"$@\"\n",
             env!("CARGO_PKG_VERSION"),
             image
                 .to_str()
@@ -173,7 +173,7 @@ fn records(home: &Path, custody: &Path, template: &Path, sockets: &Path, runtime
  "codex_host_bin":template.join("bin/codex-code-mode-host")},
  "codex_exec_probe":{"argv":["exec",
  "--help"],
- "stdout":"  -m, --model\n  -c, --config\n  --json\n  --sandbox\n  --add-dir\n  --skip-git-repo-check\n  -C, --cd\n  -o, --output-last-message\n",
+ "stdout":"  -m, --model\n  -c, --config\n  --effort\n  --json\n  --sandbox\n  --add-dir\n  --skip-git-repo-check\n  -C, --cd\n  -o, --output-last-message\n",
  "required_options":["--json",
  "--sandbox",
  "--add-dir",

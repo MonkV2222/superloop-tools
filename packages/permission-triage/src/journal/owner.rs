@@ -5,19 +5,24 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
+use execute_command::door_record::{DoorDecision, DoorProjection, DoorRecord};
 use request_core::serial::{ApprovalStep, ApprovalVisit, CheckedRequest, Mutation};
 use request_core::serial::{
     DomainValue, Field, Key, KeyPrefix, KindSchemas, NestedSchemas, PermissionEscalation,
     PermissionFollowup, PermissionFollowupKind, ReadOpened, Table,
 };
 use request_core::{Collection, Error, Request, transaction::Transaction};
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{Error as _, MapAccess, SeqAccess, Visitor},
+};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 use super::{CallerRole, Journal, Scope};
 use crate::requests::{AddressedQuery, SNAPSHOT_SCHEMA, failure, kinds};
 
+mod contribution;
 mod service;
 mod stage;
 pub use stage::OwnerStage;
@@ -423,12 +428,49 @@ fn stage_current_change(
     operation_id: &str,
     journal_event: Option<&Value>,
 ) -> Result<u64, Error> {
+    stage_current_change_inner(write, before, next, operation_id, journal_event, None)
+}
+
+#[allow(clippy::indexing_slicing)] // The decoded record and checked door body have fixed fields.
+fn stage_door_record_change(
+    write: &mut Mutation<'_>,
+    before: &CheckedRequest,
+    next: &Request,
+    operation_id: &str,
+    record: &DoorRecord,
+) -> Result<u64, Error> {
+    if next.body["record"] != *record.value()
+        || next.body["source_id"] != before.body["source_id"]
+        || !matches!(
+            next.kind.as_str(),
+            "door-before-effect" | "door-after-effect"
+        )
+    {
+        return Err(failure("checked door record differs from changed body"));
+    }
+    let saved = DoorRecord::decode(before.body["record"].clone())
+        .map_err(|error| Error::new(error.kind.name(), error.detail))?;
+    record
+        .check_source(&saved)
+        .map_err(|error| Error::new(error.kind.name(), error.detail))?;
+    stage_current_change_inner(write, Some(before), next, operation_id, None, Some(record))
+}
+
+#[allow(clippy::too_many_lines)] // Keep the new payload, current, history and memberships in one stage.
+fn stage_current_change_inner(
+    write: &mut Mutation<'_>,
+    before: Option<&CheckedRequest>,
+    next: &Request,
+    operation_id: &str,
+    journal_event: Option<&Value>,
+    door_record: Option<&DoorRecord>,
+) -> Result<u64, Error> {
     next.validate(&kinds())?;
     let old = before.map(checked_request).transpose()?;
     if let Some(old) = &old
         && (old.id != next.id
             || old.kind != next.kind
-            || old.body != next.body
+            || (old.body != next.body && door_record.is_none())
             || old.worker != next.worker
             || old.run != next.run
             || old.filed_ns != next.filed_ns)
@@ -453,13 +495,22 @@ fn stage_current_change(
     fields.remove("review_history");
     fields.insert("history_tip".to_owned(), Value::from(ordinal));
     fields.insert("logical_bytes".to_owned(), Value::from(0));
-    fields.insert(
-        "body".to_owned(),
+    let body_role = if let Some(old) = &old
+        && old.body != next.body
+    {
+        if door_record.is_none() {
+            return Err(failure("door record required for changed body"));
+        }
+        let role = format!("body/{ordinal}");
+        write.add_payload(&next.id, &role, &next.body)?;
+        Value::String(role)
+    } else {
         before.map_or_else(
             || Value::from("body/0"),
             |row| row.current.get("body").cloned().unwrap_or(Value::Null),
-        ),
-    );
+        )
+    };
+    fields.insert("body".to_owned(), body_role);
     let result_role = if next.service_result.as_ref()
         == old
             .as_ref()
@@ -519,19 +570,19 @@ fn stage_current_change(
 
 /// A service stage returns one of the existing closed domain results. The
 /// result is provisional until the common owner entry commits it.
-#[allow(dead_code)] // The service entry consumes this after the module is wired.
 #[derive(Debug)]
 pub struct StagedServiceAnswer {
     result: ServiceResult,
     newly_acquired: bool,
+    unchanged_retry: bool,
 }
 
-#[allow(dead_code)] // Constructors are used by the subordinate service module.
 impl StagedServiceAnswer {
     pub(crate) const fn claimed(newly_acquired: bool) -> Self {
         Self {
             result: ServiceResult::Claimed(newly_acquired),
             newly_acquired,
+            unchanged_retry: false,
         }
     }
 
@@ -539,6 +590,7 @@ impl StagedServiceAnswer {
         Self {
             result: ServiceResult::Completed,
             newly_acquired: false,
+            unchanged_retry: false,
         }
     }
 
@@ -546,19 +598,23 @@ impl StagedServiceAnswer {
         Self {
             result: ServiceResult::WaiterGone,
             newly_acquired: false,
+            unchanged_retry: false,
         }
+    }
+
+    const fn unchanged_retry(mut self) -> Self {
+        self.unchanged_retry = true;
+        self
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // Converted by the service entry when wired.
 enum ServiceResult {
     Claimed(bool),
     Completed,
     WaiterGone,
 }
 
-#[allow(dead_code)] // Service results have the same closed forms as the installed helper.
 impl ServiceResult {
     fn into_value(self) -> Value {
         match self {
@@ -571,7 +627,6 @@ impl ServiceResult {
 
 /// The owner validates the command and authority; the subordinate service
 /// module supplies only the domain transition within the borrowed stage.
-#[allow(dead_code)] // Implemented by the separately owned service module.
 pub trait ServiceStager {
     fn stage_service(
         &self,
@@ -582,18 +637,17 @@ pub trait ServiceStager {
 }
 
 /// The closed service document, validated before the stage receives it.
-#[allow(dead_code)] // The command is passed to the subordinate service module.
 pub struct ValidatedServiceCommand {
     action: ServiceAction,
     id: String,
     claim: Option<String>,
     result: Option<Value>,
+    #[allow(dead_code)] // The closed-document equality witness is read by decoder tests.
     document: Value,
     door: Option<service::door::Document>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[allow(dead_code)] // Door and gateway service commands share this closed selector.
 pub enum ServiceAction {
     DoorClaim,
     DoorEffect,
@@ -617,13 +671,14 @@ impl ServiceAction {
         }
     }
 
-    const fn kind(self) -> &'static str {
+    fn accepts_kind(self, kind: &str) -> bool {
         match self {
-            Self::DoorClaim | Self::DoorEffect | Self::DoorWithdraw | Self::DoorReply => {
-                "door-before-effect"
+            Self::DoorClaim | Self::DoorWithdraw => matches!(kind, "door-before-effect"),
+            Self::DoorEffect | Self::DoorReply => {
+                matches!(kind, "door-before-effect" | "door-after-effect")
             }
             Self::GatewayClaim | Self::GatewayComplete | Self::GatewayWithdraw => {
-                "gateway-proposal"
+                kind == "gateway-proposal"
             }
         }
     }
@@ -635,13 +690,69 @@ struct ServiceEnvelopeWire {
     schema: u32,
     command: String,
     operation_id: String,
-    preimages: BTreeMap<String, Option<Value>>,
-    document: Value,
+    preimages: Box<serde_json::value::RawValue>,
+    document: Box<serde_json::value::RawValue>,
+}
+
+/// Preserve duplicate detection through the envelope's dynamic preimage object.
+struct UniqueValue(Value);
+
+impl<'de> Deserialize<'de> for UniqueValue {
+    fn deserialize<D: Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+        struct UniqueVisitor;
+        impl<'de> Visitor<'de> for UniqueVisitor {
+            type Value = UniqueValue;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("JSON without repeated object members")
+            }
+            fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<Self::Value, E> {
+                Ok(UniqueValue(Value::Bool(value)))
+            }
+            fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Self::Value, E> {
+                Ok(UniqueValue(Value::from(value)))
+            }
+            fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Self::Value, E> {
+                Ok(UniqueValue(Value::from(value)))
+            }
+            fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<Self::Value, E> {
+                serde_json::Number::from_f64(value)
+                    .map(Value::Number)
+                    .map(UniqueValue)
+                    .ok_or_else(|| E::custom("non-finite JSON number"))
+            }
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(UniqueValue(Value::String(value.to_owned())))
+            }
+            fn visit_string<E: serde::de::Error>(self, value: String) -> Result<Self::Value, E> {
+                Ok(UniqueValue(Value::String(value)))
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(UniqueValue(Value::Null))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut values: A) -> Result<Self::Value, A::Error> {
+                let mut out = Vec::new();
+                while let Some(value) = values.next_element::<UniqueValue>()? {
+                    out.push(value.0);
+                }
+                Ok(UniqueValue(Value::Array(out)))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut values: A) -> Result<Self::Value, A::Error> {
+                let mut out = serde_json::Map::new();
+                while let Some((key, value)) = values.next_entry::<String, UniqueValue>()? {
+                    if out.insert(key, value.0).is_some() {
+                        return Err(A::Error::custom("repeated envelope member"));
+                    }
+                }
+                Ok(UniqueValue(Value::Object(out)))
+            }
+        }
+        decoder.deserialize_any(UniqueVisitor)
+    }
 }
 
 /// A closed envelope whose named current row remains a precondition, not
 /// authority. The owner checks that row after replay lookup for fresh work.
-#[allow(dead_code)] // Consumed by helper dispatch after the service module is wired.
 pub struct ValidatedServiceEnvelope {
     pub(crate) operation_id: String,
     pub(crate) expected: Value,
@@ -649,14 +760,13 @@ pub struct ValidatedServiceEnvelope {
     pub(crate) input: Value,
 }
 
-#[allow(dead_code)] // The private helper gains the selector after service wiring.
 impl ValidatedServiceEnvelope {
     pub(crate) fn parse(input: &[u8]) -> Result<Self, Error> {
         if input.len() > 64 * 1024 {
             return Err(failure("service envelope too large"));
         }
         let value: Value = serde_json::from_slice(input).map_err(failure)?;
-        let wire: ServiceEnvelopeWire = serde_json::from_value(value.clone()).map_err(failure)?;
+        let wire: ServiceEnvelopeWire = serde_json::from_slice(input).map_err(failure)?;
         if wire.schema != 1
             || wire.operation_id.len() != 32
             || !wire
@@ -676,14 +786,18 @@ impl ValidatedServiceEnvelope {
             "reply" => ServiceAction::DoorReply,
             _ => return Err(failure("service command")),
         };
-        let command = ValidatedServiceCommand::parse(action, &wire.document)?;
-        if wire.preimages.len() != 1 {
+        let command = ValidatedServiceCommand::parse_raw(action, wire.document.get())?;
+        let preimages: UniqueValue = serde_json::from_str(wire.preimages.get()).map_err(failure)?;
+        let preimages = preimages
+            .0
+            .as_object()
+            .ok_or_else(|| failure("service preimages object"))?;
+        if preimages.len() != 1 {
             return Err(failure("service preimage count"));
         }
-        let expected = wire
-            .preimages
+        let expected = preimages
             .get(command.id())
-            .and_then(Option::as_ref)
+            .filter(|value| !value.is_null())
             .cloned()
             .ok_or_else(|| failure("service current preimage absent"))?;
         if !expected.is_object() {
@@ -714,53 +828,36 @@ fn service_staging_available(action: ServiceAction) -> Result<(), Error> {
     Ok(())
 }
 
-#[allow(dead_code)] // Called when the service command is wired into the owner.
 impl ValidatedServiceCommand {
-    /// Decode the existing service forms and the closed door fields. Door
-    /// contributions and reply evidence remain unavailable for staging until
-    /// their shared validators can check the nested values.
+    /// Decode the routed service document; door fields have one closed decoder.
+    #[allow(dead_code)] // Direct decoder fixtures avoid constructing a full service envelope.
     pub(crate) fn parse(action: ServiceAction, document: &Value) -> Result<Self, Error> {
-        let fields: &[&str] = match action {
-            ServiceAction::DoorClaim | ServiceAction::GatewayClaim => &["schema", "id", "claim"],
-            ServiceAction::DoorEffect => &[
-                "schema",
-                "id",
-                "claim",
-                "result",
-                "record",
-                "shape_contribution",
-                "learning_contribution",
-                "status_contribution",
-            ],
-            ServiceAction::GatewayComplete => &["schema", "id", "claim", "result"],
-            ServiceAction::DoorWithdraw => &[
-                "schema",
-                "id",
-                "record",
-                "shape_contribution",
-                "learning_contribution",
-                "status_contribution",
-            ],
-            ServiceAction::DoorReply => &[
-                "schema",
-                "id",
-                "final_write",
-                "record",
-                "shape_contribution",
-                "learning_contribution",
-                "status_contribution",
-            ],
-            ServiceAction::GatewayWithdraw => &["schema", "id"],
-        };
-        if document["schema"] != 1
-            || !document.as_object().is_some_and(|object| {
-                object.len() == fields.len()
-                    && fields.iter().all(|field| object.contains_key(*field))
-            })
-        {
-            return Err(failure("service document fields"));
+        let raw = serde_json::to_string(document).map_err(failure)?;
+        Self::parse_raw(action, &raw)
+    }
+
+    pub(crate) fn parse_raw(action: ServiceAction, raw: &str) -> Result<Self, Error> {
+        let door = service::door::Document::parse(action, raw)?;
+        let document: Value = serde_json::from_str(raw).map_err(failure)?;
+        if door.is_none() {
+            let fields: &[&str] = match action {
+                ServiceAction::GatewayClaim => &["schema", "id", "claim"],
+                ServiceAction::GatewayComplete => &["schema", "id", "claim", "result"],
+                ServiceAction::GatewayWithdraw => &["schema", "id"],
+                _ => return Err(failure("service command")),
+            };
+            if document.get("schema") != Some(&json!(1))
+                || !document.as_object().is_some_and(|object| {
+                    object.len() == fields.len()
+                        && fields.iter().all(|field| object.contains_key(*field))
+                })
+            {
+                return Err(failure("service document fields"));
+            }
         }
-        let id = document["id"]
+        let id = document
+            .get("id")
+            .unwrap_or(&Value::Null)
             .as_str()
             .filter(|id| {
                 id.len() == 64
@@ -772,11 +869,15 @@ impl ValidatedServiceCommand {
         let claim = if matches!(
             action,
             ServiceAction::GatewayWithdraw | ServiceAction::DoorWithdraw | ServiceAction::DoorReply
-        ) {
+        ) || (action == ServiceAction::DoorEffect
+            && document.get("claim") == Some(&Value::Null))
+        {
             None
         } else {
             Some(
-                document["claim"]
+                document
+                    .get("claim")
+                    .unwrap_or(&Value::Null)
                     .as_str()
                     .filter(|claim| !claim.trim().is_empty())
                     .ok_or_else(|| failure("service claim"))?
@@ -787,14 +888,13 @@ impl ValidatedServiceCommand {
             action,
             ServiceAction::DoorEffect | ServiceAction::GatewayComplete
         ) {
-            if !document["result"].is_object() {
+            if !document.get("result").is_some_and(Value::is_object) {
                 return Err(failure("service result"));
             }
-            Some(document["result"].clone())
+            document.get("result").cloned()
         } else {
             None
         };
-        let door = service::door::Document::parse(action, document)?;
         Ok(Self {
             action,
             id: id.to_owned(),
@@ -817,12 +917,18 @@ impl ValidatedServiceCommand {
         self.claim.as_deref()
     }
 
+    fn claim_matches_kind(&self, kind: &str) -> bool {
+        self.action != ServiceAction::DoorEffect
+            || (self.claim.is_none() == (kind == "door-after-effect"))
+    }
+
     pub(crate) const fn result(&self) -> Option<&Value> {
         self.result.as_ref()
     }
 
     /// The closed document, including door contribution fields whose nested
     /// interpretation belongs to the shared record domain.
+    #[allow(dead_code)] // Used by the decoder's round-trip fixture.
     pub(crate) const fn document(&self) -> &Value {
         &self.document
     }
@@ -912,6 +1018,38 @@ fn approval_member(
     write.change_approval(&key, None, Some(&value))
 }
 
+#[allow(clippy::indexing_slicing)] // Decoded door records have the three named source fields.
+fn door_label_source_fields<'a>(record: &'a DoorRecord, treatment: &'a str) -> [&'a str; 4] {
+    [
+        record.value()["class"].as_str().unwrap_or_default(),
+        record.value()["operation"].as_str().unwrap_or_default(),
+        record.value()["shape_key"].as_str().unwrap_or_default(),
+        treatment,
+    ]
+}
+
+#[allow(clippy::indexing_slicing)] // Label objects are decoded before source membership moves.
+fn stage_new_door_label_source(
+    write: &mut Mutation<'_>,
+    id: &str,
+    before: &DoorRecord,
+    after: &DoorRecord,
+    ordinal: u64,
+) -> Result<(), Error> {
+    let prior_treatment = before.value()["label"]["treatment"].as_str();
+    let next_treatment = after.value()["label"]["treatment"]
+        .as_str()
+        .ok_or_else(|| failure("new door label absent"))?;
+    if prior_treatment.is_some() {
+        return Err(Error::new(
+            "request-store-integrity",
+            "prior door label before decision",
+        ));
+    }
+    let next = door_label_source_fields(after, next_treatment);
+    write.add_learned_evidence(next[0], next[1], next[2], next[3], id, ordinal)
+}
+
 fn stage_decided(
     write: &mut Mutation<'_>,
     before: &CheckedRequest,
@@ -939,6 +1077,64 @@ fn stage_decided(
     {
         approval_member(write, next, ordinal)?;
     }
+    Ok(ordinal)
+}
+
+#[allow(clippy::indexing_slicing)] // The stored body and projected decision have checked shapes.
+fn stage_door_decided(
+    write: &mut Mutation<'_>,
+    before: &CheckedRequest,
+    next: &Request,
+    operation_id: &str,
+) -> Result<u64, Error> {
+    let old = checked_request(before)?;
+    if !is_door_kind(&next.kind) {
+        return Err(failure("door decision row kind"));
+    }
+    let old_record = DoorRecord::decode(before.body["record"].clone())
+        .map_err(|error| Error::new(error.kind.name(), error.detail))?;
+    if before.body["source_id"] != old_record.id() {
+        return Err(failure("door source identity differs from record"));
+    }
+    let at = request_core::utc_time(request_core::now_ns()?);
+    let projected = old_record
+        .project(
+            &old_record,
+            DoorProjection {
+                common_id: &next.id,
+                marked: next.state == request_core::State::Marked,
+                review_id: next.review.as_ref().map(|review| review.review_id.as_str()),
+                review_at: next.review.as_ref().map(|review| review.at.as_str()),
+                decision: next.decision.as_ref().map(|decision| DoorDecision {
+                    outcome: &decision.answer["outcome"],
+                    reason: &decision.reason,
+                    adjudicated: next.decision_state == Some(request_core::State::Adjudicated),
+                }),
+                at: &at,
+            },
+        )
+        .map_err(|error| Error::new(error.kind.name(), error.detail))?;
+    let mut changed = next.clone();
+    changed.body["record"] = projected.value().clone();
+    if changed.kind == "door-before-effect"
+        && changed.waiter_gone
+        && changed.state == request_core::State::ServicePending
+        && changed.service_claim.is_none()
+    {
+        let departed = format!("departed:{}", changed.id);
+        changed.claim_service(&departed)?;
+    }
+    let ordinal = stage_door_record_change(write, before, &changed, operation_id, &projected)?;
+    let new_label = next.decision.is_some()
+        && (old.decision != next.decision || old.decision_state != next.decision_state);
+    contribution::stage(
+        write,
+        &next.id,
+        Some(&old_record),
+        &projected,
+        ordinal,
+        new_label,
+    )?;
     Ok(ordinal)
 }
 
@@ -1033,8 +1229,17 @@ fn checked_service_authority(
         .request(command.id())?
         .ok_or_else(|| Error::new("requests-unknown-id", command.id()))?;
     let row = checked_request(&before)?;
-    if row.kind != command.action().kind() {
-        return Err(Error::new("requests-kind", command.id()));
+    if !command.action().accepts_kind(&row.kind) {
+        return Err(Error::new(
+            "requests-kind",
+            "service command does not accept row kind",
+        ));
+    }
+    if !command.claim_matches_kind(&row.kind) {
+        return Err(Error::new(
+            "requests-kind",
+            "service claim does not match row kind",
+        ));
     }
     if row.kind == "gateway-proposal"
         && row.body.get("loop_name").and_then(Value::as_str) != Some(loop_entry.name())
@@ -1112,7 +1317,6 @@ fn approval_candidate(
     Ok(ApprovalStep::Select)
 }
 
-#[allow(dead_code)] // The service reply uses the invocation-only fields when wired.
 struct AddressedMutationAnswer {
     result: Value,
     replayed: bool,
@@ -1122,6 +1326,7 @@ struct AddressedMutationAnswer {
 struct StagedMutationAnswer {
     result: Value,
     newly_acquired: bool,
+    unchanged_retry: bool,
 }
 
 // Every addressed writer uses this one owner-held transaction sequence. The
@@ -1153,6 +1358,26 @@ fn run_addressed_mutation(
     let domains = KindSchemas::new(&registry, &evidence);
     let mut write = store.begin_mutation_until(&domains, due, Duration::from_millis(10))?;
     authorize(&write)?;
+    if input.get("command").and_then(Value::as_str) == Some("consume-approval")
+        && let Some(previous) = write.checked_operation(operation_id)?
+        && let Some(prior_input) = previous.get("input")
+        && prior_input != input
+        && let Some(verdict) = input.pointer("/document/verdict")
+    {
+        let mut earlier = prior_input.clone();
+        if let Some(document) = earlier.get_mut("document").and_then(Value::as_object_mut) {
+            document.insert("verdict".to_owned(), verdict.clone());
+            if earlier == *input {
+                let event = previous
+                    .get("result")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        Error::new("request-store-integrity", "saved approval event absent")
+                    })?;
+                return Err(Error::new("approval-used-earlier", event));
+            }
+        }
+    }
     if let Some(operation) = write.replay(operation_id, input)? {
         let result = operation
             .get("result")
@@ -1169,9 +1394,22 @@ fn run_addressed_mutation(
         let Some(staged) = stage(&mut owner_stage)? else {
             return Ok(None);
         };
-        let (named, outcomes) = owner_stage.finish();
+        let (named, outcomes) = owner_stage.finish()?;
         (staged, named, outcomes)
     };
+    if staged.unchanged_retry {
+        if !named.is_empty() || !outcomes.is_empty() {
+            return Err(Error::new(
+                "request-store-integrity",
+                "unchanged retry staged rows",
+            ));
+        }
+        return Ok(Some(AddressedMutationAnswer {
+            result: staged.result,
+            replayed: true,
+            fresh_claim: false,
+        }));
+    }
     let generation_key = Key::new(
         Table::Metadata,
         vec![Field::String("generation".to_owned())],
@@ -1195,6 +1433,11 @@ fn run_addressed_mutation(
 }
 
 #[allow(clippy::too_many_lines)] // Keep the four existing domain commands at one stage.
+fn is_door_kind(kind: &str) -> bool {
+    matches!(kind, "door-before-effect" | "door-after-effect")
+}
+
+#[allow(clippy::too_many_lines)] // Keep the four checked decision forms beside their shared stage routing.
 fn stage_addressed_change(
     stage: &mut OwnerStage<'_, '_>,
     journal: &Journal,
@@ -1232,7 +1475,11 @@ fn stage_addressed_change(
                 return Err(failure("permission filing source binding"));
             }
             let journal_event = (record.kind == "permission-case").then_some(&record.body);
-            stage.stage_current(None, record, journal_event)?;
+            if is_door_kind(&record.kind) {
+                stage.stage_door_filed(record)?;
+            } else {
+                stage.stage_current(None, record, journal_event)?;
+            }
             Ok(json!({"filed":1}))
         }
         AddressedChange::Triage(document) => {
@@ -1258,7 +1505,11 @@ fn stage_addressed_change(
             for (before, next) in befores.iter().zip(&selected.requests) {
                 let old = checked_request(before)?;
                 checked_change_authority(journal, caller, command.name(), Some(&old), next)?;
-                stage.stage_decided(before, next, caller)?;
+                if is_door_kind(&next.kind) {
+                    stage.stage_door_decided(before, next)?;
+                } else {
+                    stage.stage_decided(before, next, caller)?;
+                }
             }
             Ok(result)
         }
@@ -1273,7 +1524,11 @@ fn stage_addressed_change(
             next.review_at_with_index(now_ns, |review_id| stage.review_id_occupied(id, review_id))?;
             let old = checked_request(&before)?;
             checked_change_authority(journal, caller, command.name(), Some(&old), &next)?;
-            let ordinal = stage.stage_current(Some(&before), &next, None)?;
+            let ordinal = if is_door_kind(&next.kind) {
+                stage.stage_door_decided(&before, &next)?
+            } else {
+                stage.stage_current(Some(&before), &next, None)?
+            };
             stage.complete_request_result(&next, ordinal)
         }
         AddressedChange::Adjudicate(document) => {
@@ -1291,13 +1546,111 @@ fn stage_addressed_change(
             let next = selected.adjudicate(document, &registry)?;
             let old = checked_request(&before)?;
             checked_change_authority(journal, caller, command.name(), Some(&old), &next)?;
-            let ordinal = stage.stage_decided(&before, &next, caller)?;
+            let ordinal = if is_door_kind(&next.kind) {
+                stage.stage_door_decided(&before, &next)?
+            } else {
+                stage.stage_decided(&before, &next, caller)?
+            };
             stage.complete_request_result(&next, ordinal)
         }
     }
 }
 
 impl super::ReviewJournal {
+    /// File one loop escalation produced by the hook through the addressed owner.
+    /// The hook's encoded record is the immutable permission source; the caller
+    /// does not supply a request row or a derived contribution.
+    ///
+    /// # Errors
+    /// Refuses a non-escalation, wrong scope, damaged record, missing authority,
+    /// failed admission or an uncommittable store mutation.
+    pub fn addressed_file_escalation(
+        &self,
+        caller: &CallerRole,
+        nested: &dyn NestedSchemas,
+        record: &super::EscalationRecord,
+        operation_id: &str,
+        due: Instant,
+        admit: impl FnOnce(&request_core::serial::PreparedTotals) -> Result<(), Error>,
+    ) -> Result<Value, Error> {
+        if record.scope() != "loop" || record.classification() != Some("suspicious") {
+            return Err(failure("loop escalation source required"));
+        }
+        let body = super::escalation_value(record).map_err(failure)?;
+        let event_id = record.event_id();
+        let filed_ns = request_core::parse_utc_time(record.recorded_at())
+            .ok_or_else(|| failure("escalation timestamp"))?;
+        let row = super::requests::filed_escalation(event_id, body, filed_ns);
+        self.addressed_change(
+            caller,
+            nested,
+            AddressedChange::File(&row),
+            &BTreeMap::new(),
+            operation_id,
+            due,
+            admit,
+        )
+    }
+
+    /// Find the first eligible approval in a read-only addressed snapshot.
+    /// Audit does not consume the member or publish a verdict.
+    ///
+    /// # Errors
+    /// Refuses unregistered authority, a changed command digest, reached damaged
+    /// evidence or an unavailable store.
+    pub fn addressed_audit_approval(
+        &self,
+        request: &super::ApprovalRequest<'_>,
+        nested: &dyn NestedSchemas,
+        due: Instant,
+    ) -> Result<Option<String>, Error> {
+        if request.scope() != Scope::Loop || !request.role().is_orchestrator() {
+            return Ok(None);
+        }
+        addressed_caller(&self.journal, request.role())?;
+        if request.mode() != super::Mode::Audit {
+            return Err(failure("audit approval requires audit mode"));
+        }
+        if request.request_digest()
+            != super::request_digest(request.tool(), request.cwd(), request.command())
+        {
+            return Err(failure("approval request digest differs from command"));
+        }
+        let prefix = approval_match_prefix(request)?;
+        let root = self.journal.request_directory()?;
+        if !request_core::serial::store_present(&root)? {
+            return Ok(None);
+        }
+        let read = request_core::serial::open_read_only(&root)?;
+        let registry = kinds();
+        let evidence = PermissionEvidence { nested };
+        read.with_scope(due, |scope| {
+            scope
+                .select_approval(&prefix, &registry, &evidence, |candidate| {
+                    let loop_name = request
+                        .role()
+                        .loop_name()
+                        .ok_or_else(|| failure("approval caller loop absent"))?;
+                    approval_candidate(candidate, request, loop_name)
+                })
+                .and_then(|candidate| {
+                    candidate
+                        .map(|visit| {
+                            visit
+                                .key()
+                                .fields()
+                                .last()
+                                .and_then(|field| match field {
+                                    Field::String(event_id) => Some(event_id.clone()),
+                                    _ => None,
+                                })
+                                .ok_or_else(|| failure("approval event identity"))
+                        })
+                        .transpose()
+                })
+        })
+    }
+
     /// Ask one private custody-owner question under a held registered loop root.
     /// The registered-root and effective-owner checks admit this read without a
     /// mutation role; selectors grant no authority. The permission owner supplies
@@ -1360,6 +1713,7 @@ impl super::ReviewJournal {
                 Ok(Some(StagedMutationAnswer {
                     result,
                     newly_acquired: false,
+                    unchanged_retry: false,
                 }))
             },
             admit,
@@ -1388,6 +1742,57 @@ impl super::ReviewJournal {
         admit: impl FnOnce(&request_core::serial::PreparedTotals) -> Result<(), Error>,
     ) -> Result<Value, Error> {
         let envelope = ValidatedServiceEnvelope::parse(input)?;
+        service_staging_available(envelope.command.action())?;
+        self.addressed_service_inner(caller, loop_entry, nested, &envelope, stager, due, admit)
+    }
+
+    /// Apply a closed door command through the same checked owner mutation as
+    /// other addressed service commands. The installed helper has no selector for it.
+    ///
+    /// # Errors
+    /// Refuses a wrong command, authority, preimage, admission or commit.
+    #[allow(clippy::too_many_arguments)] // The selected loop and admission are independent checks.
+    pub fn addressed_door_service(
+        &self,
+        caller: &CallerRole,
+        loop_entry: &crate::role::RegistryEntry,
+        nested: &dyn NestedSchemas,
+        input: &[u8],
+        due: Instant,
+        admit: impl FnOnce(&request_core::serial::PreparedTotals) -> Result<(), Error>,
+    ) -> Result<Value, Error> {
+        let envelope = ValidatedServiceEnvelope::parse(input)?;
+        if !matches!(
+            envelope.command.action(),
+            ServiceAction::DoorClaim
+                | ServiceAction::DoorEffect
+                | ServiceAction::DoorWithdraw
+                | ServiceAction::DoorReply
+        ) {
+            return Err(failure("door command required"));
+        }
+        self.addressed_service_inner(
+            caller,
+            loop_entry,
+            nested,
+            &envelope,
+            &service::DoorService,
+            due,
+            admit,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)] // The selected loop and admission are independent checks.
+    fn addressed_service_inner(
+        &self,
+        caller: &CallerRole,
+        loop_entry: &crate::role::RegistryEntry,
+        nested: &dyn NestedSchemas,
+        envelope: &ValidatedServiceEnvelope,
+        stager: &impl ServiceStager,
+        due: Instant,
+        admit: impl FnOnce(&request_core::serial::PreparedTotals) -> Result<(), Error>,
+    ) -> Result<Value, Error> {
         let command = &envelope.command;
         let operation_input = json!({"command":command.action().name(),"document":envelope.input});
         let answer = run_addressed_mutation(
@@ -1406,6 +1811,14 @@ impl super::ReviewJournal {
                         "fresh claim has no staged row",
                     ));
                 }
+                if command.door().is_some()
+                    && service_answer.unchanged_retry == stage.has_staged(command.id())
+                {
+                    return Err(Error::new(
+                        "request-store-integrity",
+                        "service stage change disagrees with its answer",
+                    ));
+                }
                 let after = stage
                     .request(command.id())?
                     .ok_or_else(|| Error::new("request-store-integrity", "service row absent"))?;
@@ -1413,6 +1826,7 @@ impl super::ReviewJournal {
                     result: json!({"result":service_answer.result.into_value(),"rows":[
                         {"id":command.id(),"record":addressed_record(&after)}]}),
                     newly_acquired: service_answer.newly_acquired,
+                    unchanged_retry: service_answer.unchanged_retry,
                 }))
             },
             admit,
@@ -1492,6 +1906,9 @@ impl super::ReviewJournal {
         {
             return Err(failure("approval request digest differs from command"));
         }
+        if !request_core::serial::store_present(&self.journal.request_directory()?)? {
+            return Ok(None);
+        }
         let verdict = super::escalation_value(request.verdict()).map_err(failure)?;
         let input = json!({"command":"consume-approval","document":{
             "verdict":verdict,"tool_use_id":request.tool_use_id(),
@@ -1515,6 +1932,7 @@ impl super::ReviewJournal {
                 Ok(Some(StagedMutationAnswer {
                     result: Value::String(event_id),
                     newly_acquired: false,
+                    unchanged_retry: false,
                 }))
             },
             admit,
@@ -2659,9 +3077,115 @@ mod addressed_tests {
     use super::super::{approval_consumed_value, requests::disposition};
     use super::*;
     use std::fs::File;
+    use std::io::Read as _;
+    use std::io::Write as _;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn routed_door(command: &str, document: &Value) -> Result<ValidatedServiceEnvelope, Error> {
+        let id = "a".repeat(64);
+        let envelope = json!({"schema":1,"command":command,"operation_id":"1".repeat(32),
+            "preimages":{id.clone():{"id":id}},"document":document});
+        ValidatedServiceEnvelope::parse(&serde_json::to_vec(&envelope).expect("fixture bytes"))
+    }
+
+    /// ´test:unit:routed-door-forms-and-kinds-are-closed´
+    #[test]
+    fn routed_door_forms_and_kinds_are_closed() {
+        let id = "a".repeat(64);
+        let claim = json!({"schema":1,"id":id,"claim":"executor"});
+        let effect = json!({"schema":1,"id":id,"claim":"executor","result":{}});
+        let withdraw = json!({"schema":1,"id":id,"effect":{}});
+        let reply = json!({"schema":1,"id":id,"final_write":"unknown"});
+        assert!(routed_door("withdraw", &json!({"schema":1,"id":id,"effect":"text"})).is_err());
+        for (command, document, allowed, denied) in [
+            ("claim", claim, "door-before-effect", "door-after-effect"),
+            (
+                "effect",
+                effect.clone(),
+                "door-after-effect",
+                "gateway-proposal",
+            ),
+            (
+                "withdraw",
+                withdraw,
+                "door-before-effect",
+                "door-after-effect",
+            ),
+            ("reply", reply, "door-after-effect", "gateway-proposal"),
+        ] {
+            let parsed = routed_door(command, &document).expect("routed form");
+            assert!(parsed.command.action().accepts_kind(allowed));
+            assert!(!parsed.command.action().accepts_kind(denied));
+            let mut extra = document.clone();
+            extra["unexpected"] = json!(true);
+            assert!(routed_door(command, &extra).is_err());
+            let mut missing = document;
+            missing.as_object_mut().expect("object").remove("id");
+            assert!(routed_door(command, &missing).is_err());
+        }
+        let mut null_claim = effect;
+        null_claim["claim"] = Value::Null;
+        let parsed = routed_door("effect", &null_claim).expect("nullable claim");
+        assert!(parsed.command.claim_matches_kind("door-after-effect"));
+        assert!(!parsed.command.claim_matches_kind("door-before-effect"));
+        let parsed = routed_door(
+            "effect",
+            &json!({"schema":1,"id":id,"claim":"executor","result":{}}),
+        )
+        .expect("claimed effect");
+        assert!(parsed.command.claim_matches_kind("door-before-effect"));
+        assert!(!parsed.command.claim_matches_kind("door-after-effect"));
+    }
+
+    /// ´test:unit:routed-door-reply-and-claim-refuse-null-and-reserved-forms´
+    #[test]
+    fn routed_door_reply_and_claim_refuse_null_and_reserved_forms() {
+        let id = "a".repeat(64);
+        let reply = json!({"schema":1,"id":id,"final_write":"failed"});
+        assert!(routed_door("reply", &reply).is_ok());
+        let mut route = reply;
+        route["workspace_route"] = json!({"receipt_ms":0});
+        assert!(routed_door("reply", &route).is_ok());
+        route["workspace_route"] = Value::Null;
+        assert!(routed_door("reply", &route).is_err());
+        assert!(
+            routed_door(
+                "claim",
+                &json!({"schema":1,"id":id,"claim":"departed:owner"})
+            )
+            .is_err()
+        );
+        assert!(
+            routed_door(
+                "effect",
+                &json!({"schema":1,"id":id,"claim":"departed:owner","result":{}})
+            )
+            .is_err()
+        );
+        let raw = format!(
+            "{{\"schema\":1,\"command\":\"claim\",\"operation_id\":\"{}\",\"preimages\":{{\"{}\":{{\"id\":\"{}\"}}}},\"document\":{{\"schema\":1,\"id\":\"{}\",\"claim\":\"one\",\"claim\":\"two\"}}}}",
+            "1".repeat(32),
+            id,
+            id,
+            id
+        );
+        assert!(ValidatedServiceEnvelope::parse(raw.as_bytes()).is_err());
+        for preimages in [
+            format!("{{\"{id}\":{{\"id\":\"{id}\"}},\"{id}\":{{\"id\":\"{id}\"}}}}"),
+            format!("{{\"{id}\":{{\"id\":\"{id}\",\"id\":\"{id}\"}}}}"),
+        ] {
+            let raw = format!(
+                "{{\"schema\":1,\"command\":\"claim\",\"operation_id\":\"{}\",\"preimages\":{},\"document\":{{\"schema\":1,\"id\":\"{}\",\"claim\":\"one\"}}}}",
+                "1".repeat(32),
+                preimages,
+                id
+            );
+            assert!(ValidatedServiceEnvelope::parse(raw.as_bytes()).is_err());
+        }
+    }
 
     /// ´test:unit:service-stage-documents-are-closed-before-staging´
     #[test]
@@ -2688,21 +3212,13 @@ mod addressed_tests {
         assert!(
             ValidatedServiceCommand::parse(ServiceAction::GatewayWithdraw, &withdrawal).is_ok()
         );
-        let mut door_withdrawal = service::door::tests::effect();
-        door_withdrawal
-            .as_object_mut()
-            .expect("door document")
-            .remove("claim");
-        door_withdrawal
-            .as_object_mut()
-            .expect("door document")
-            .remove("result");
+        let door_withdrawal = json!({"schema":1,"id":id,"effect":{"state":"refused"}});
         let door_command =
             ValidatedServiceCommand::parse(ServiceAction::DoorWithdraw, &door_withdrawal)
                 .expect("closed door withdrawal");
         assert_eq!(door_command.document(), &door_withdrawal);
         assert!(ValidatedServiceCommand::parse(ServiceAction::DoorWithdraw, &withdrawal).is_err());
-        let mut reply = door_withdrawal.clone();
+        let mut reply = json!({"schema":1,"id":id});
         reply
             .as_object_mut()
             .expect("door reply")
@@ -3437,6 +3953,278 @@ mod addressed_tests {
         (directory, review, caller, id)
     }
 
+    /// ´test:unit:addressed-audit-filing-without-approval-is-empty´
+    #[test]
+    fn addressed_audit_filing_without_approval_is_empty() {
+        let (directory, review) = empty_owner();
+        let caller = addressed_caller(directory.path());
+        let source = permission_source();
+        let filed = Request::filed(
+            request_core::request_id(b"event-one"),
+            "permission-case".to_owned(),
+            source,
+            "orchestrator".to_owned(),
+            "event-one".to_owned(),
+            request_core::parse_utc_time("2026-09-03T00:00:00.000000000Z").expect("source time"),
+        );
+        let due = || Instant::now() + Duration::from_secs(30);
+        review
+            .addressed_change(
+                &caller,
+                &ChangeDomains,
+                AddressedChange::File(&filed),
+                &BTreeMap::new(),
+                &"d".repeat(32),
+                due(),
+                |_| Ok(()),
+            )
+            .expect("filing without an approval");
+        let verdict = crate::hook::addressed_approval_verdict_fixture();
+        let audit = crate::hook::addressed_audit_approval_request_fixture(&caller, &verdict);
+        assert_eq!(
+            review.addressed_audit_approval(&audit, &ChangeDomains, due()),
+            Ok(None)
+        );
+    }
+
+    /// ´test:unit:addressed-approval-without-store-grants-nothing´
+    #[test]
+    fn addressed_approval_without_store_grants_nothing() {
+        let directory = FixtureRoot::new();
+        let journal = Journal::from_registered_root(directory.path(), Scope::Loop)
+            .expect("registered root without store");
+        let descriptor = journal.root_descriptor().expect("registered descriptor");
+        let review = Journal::from_registered_descriptor_for_review(
+            descriptor,
+            directory.path(),
+            Scope::Loop,
+        );
+        let caller = addressed_caller(directory.path());
+        let verdict = crate::hook::addressed_approval_verdict_fixture();
+        let audit = crate::hook::addressed_audit_approval_request_fixture(&caller, &verdict);
+        let use_request = crate::hook::addressed_approval_request_fixture(&caller, &verdict);
+        let due = Instant::now() + Duration::from_secs(30);
+        assert_eq!(
+            review.addressed_audit_approval(&audit, &ChangeDomains, due),
+            Ok(None)
+        );
+        assert_eq!(
+            review.addressed_consume_approval(
+                &use_request,
+                &ChangeDomains,
+                &"d".repeat(32),
+                due,
+                |_| Ok(()),
+            ),
+            Ok(None)
+        );
+        assert!(!directory.path().join("store").exists());
+    }
+
+    fn approved_owner_for_real_hook(foreign: u32) -> (FixtureRoot, PathBuf) {
+        let (directory, review) = empty_owner();
+        let extras = directory.path().with_extension("hook-extras");
+        std::fs::create_dir(&extras).expect("separate hook fixtures");
+        let checkout = extras.join("checkout");
+        std::fs::create_dir(&checkout).expect("hook checkout");
+        let cwd = checkout.to_str().expect("fixture cwd");
+        let caller = addressed_caller_at(directory.path(), cwd);
+        let mut source = permission_source();
+        source["cwd"] = json!(cwd);
+        source["request_digest"] = json!(super::super::request_digest("Bash", cwd, "printf one"));
+        source["general_rubric_digest"] = json!(crate::rubric::GENERAL_RUBRIC_DIGEST);
+        let id = request_core::request_id(b"event-one");
+        let filed = Request::filed(
+            id.clone(),
+            "permission-case".to_owned(),
+            source.clone(),
+            "orchestrator".to_owned(),
+            "event-one".to_owned(),
+            request_core::parse_utc_time("2026-09-03T00:00:00.000000000Z").expect("source time"),
+        );
+        let due = || Instant::now() + Duration::from_secs(30);
+        review
+            .addressed_change(
+                &caller,
+                &ChangeDomains,
+                AddressedChange::File(&filed),
+                &BTreeMap::new(),
+                &"d".repeat(32),
+                due(),
+                |_| Ok(()),
+            )
+            .expect("real-hook source filing");
+        let root = File::open(directory.path()).expect("registered descriptor");
+        let current = request_core::serial::open_read_only(&root)
+            .expect("checked reader")
+            .request(&id, &kinds(), &ChangeDomains, due())
+            .expect("checked source")
+            .expect("source row")
+            .current;
+        let triage = json!({"schema":1,"items":[{"id":id,"decision":{
+            "answer":{"outcome":"adjudicated-approved",
+                "request_digest":source["request_digest"]},"reason":"approved"}}]});
+        review
+            .addressed_change(
+                &caller,
+                &ChangeDomains,
+                AddressedChange::Triage(&triage),
+                &BTreeMap::from([(id, current)]),
+                &"e".repeat(32),
+                due(),
+                |_| Ok(()),
+            )
+            .expect("real-hook approval member");
+        add_foreign_history(&directory, &review, &caller, foreign);
+        (directory, checkout)
+    }
+
+    fn add_foreign_history(
+        directory: &FixtureRoot,
+        review: &super::super::ReviewJournal,
+        caller: &CallerRole,
+        foreign: u32,
+    ) {
+        if foreign != 0 {
+            let event_id = "foreign-root";
+            let mut source = permission_source();
+            source["event_id"] = json!(event_id);
+            source["command"] = json!("printf foreign");
+            source["request_digest"] = json!(super::super::request_digest(
+                "Bash",
+                "/workspace/project",
+                "printf foreign"
+            ));
+            let id = request_core::request_id(event_id.as_bytes());
+            let filed = Request::filed(
+                id.clone(),
+                "permission-case".to_owned(),
+                source,
+                "orchestrator".to_owned(),
+                event_id.to_owned(),
+                request_core::parse_utc_time("2026-09-03T00:00:00.000000000Z")
+                    .expect("source time"),
+            );
+            review
+                .addressed_change(
+                    caller,
+                    &ChangeDomains,
+                    AddressedChange::File(&filed),
+                    &BTreeMap::new(),
+                    &"a".repeat(32),
+                    Instant::now() + Duration::from_secs(30),
+                    |_| Ok(()),
+                )
+                .expect("foreign request filing");
+            let root = File::open(directory.path()).expect("registered descriptor");
+            let store = request_core::serial::open(&root).expect("writable fixture store");
+            let registry = kinds();
+            let evidence = PermissionEvidence {
+                nested: &ChangeDomains,
+            };
+            let domains = KindSchemas::new(&registry, &evidence);
+            let mut write = store
+                .begin_mutation_until(
+                    &domains,
+                    Instant::now() + Duration::from_secs(1800),
+                    Duration::from_millis(10),
+                )
+                .expect("foreign history mutation");
+            let key = Key::new(Table::Requests, vec![Field::String(id.clone())])
+                .expect("foreign current key");
+            let mut current = write
+                .checked_row(&key)
+                .expect("foreign current")
+                .expect("filed current");
+            for ordinal in 1..=u64::from(foreign) {
+                let prior = current.clone();
+                let mut next = prior.clone();
+                next["history_tip"] = json!(ordinal);
+                write
+                    .set_current(&id, Some(&prior), &next)
+                    .expect("next foreign tip");
+                let event = json!({"operation_id":"b".repeat(32),
+                    "previous":ordinal - 1,"current":next,"journal":null});
+                write
+                    .append_history(&id, ordinal, &event)
+                    .expect("next foreign event");
+                current = write
+                    .checked_row(&key)
+                    .expect("next foreign current")
+                    .expect("foreign row stays present");
+            }
+            stage_run_summary(&mut write, &filed, Some(&filed)).expect("foreign run charge");
+            write.commit().expect("foreign events committed");
+            write_foreign_legacy_evidence(directory.path(), foreign);
+        }
+    }
+
+    /// ´test:unit:addressed-approval-probe-fixture´
+    #[test]
+    #[ignore = "manual helper startup measurement"]
+    fn addressed_approval_probe_fixture() {
+        let (directory, review, caller, _id) = approved_owner();
+        let foreign = std::env::var("ADDRESSED_HOOK_FOREIGN_EVENTS")
+            .expect("explicit fixture size")
+            .parse::<u32>()
+            .expect("numeric fixture size");
+        add_foreign_history(&directory, &review, &caller, foreign);
+        let output = std::env::var("ADDRESSED_HOOK_ROOT_OUTPUT").expect("fixture root output path");
+        std::fs::write(output, directory.path().display().to_string())
+            .expect("publish fixture root to measurement driver");
+        std::mem::forget(directory);
+    }
+
+    fn write_foreign_legacy_evidence(root: &Path, count: u32) {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(root.join("escalations.jsonl"))
+            .expect("legacy evidence fixture");
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .expect("private evidence");
+        let mut writer = std::io::BufWriter::new(file);
+        for index in 0..count {
+            let mut event = permission_source();
+            event["event_id"] = json!(format!("foreign-{index}"));
+            event["command"] = json!("printf foreign");
+            event["request_digest"] = json!(super::super::request_digest(
+                "Bash",
+                "/workspace/project",
+                "printf foreign"
+            ));
+            event["tool_use_id"] = json!(format!("foreign-use-{index}"));
+            serde_json::to_writer(&mut writer, &event).expect("foreign event bytes");
+            writer.write_all(b"\n").expect("complete foreign event");
+        }
+        writer.flush().expect("foreign evidence flush");
+    }
+
+    /// ´test:unit:addressed-approval-probe-child´
+    #[test]
+    #[ignore = "manual helper startup measurement"]
+    fn addressed_approval_probe_child() {
+        let path = std::env::var("ADDRESSED_HOOK_PROBE_ROOT").expect("fixture root");
+        let root = Path::new(&path);
+        let journal =
+            Journal::from_registered_root(root, Scope::Loop).expect("registered helper custody");
+        let descriptor = journal.root_descriptor().expect("registered descriptor");
+        let review = Journal::from_registered_descriptor_for_review(descriptor, root, Scope::Loop);
+        let caller = addressed_caller(root);
+        let verdict = crate::hook::addressed_approval_verdict_fixture();
+        let request = crate::hook::addressed_audit_approval_request_fixture(&caller, &verdict);
+        assert_eq!(
+            review
+                .addressed_audit_approval(
+                    &request,
+                    &ChangeDomains,
+                    Instant::now() + Duration::from_secs(60)
+                )
+                .expect("one indexed selection"),
+            Some("event-one".to_owned())
+        );
+    }
+
     fn approval_prefix() -> KeyPrefix {
         KeyPrefix::new(
             Table::Approvals,
@@ -3457,6 +4245,855 @@ mod addressed_tests {
             ],
         )
         .expect("complete approval prefix")
+    }
+
+    /// ´test:unit:addressed-hook-escalation-files-once´
+    #[test]
+    fn addressed_hook_escalation_files_once() {
+        let (_directory, review, caller, _id) = approved_owner();
+        let record = crate::hook::addressed_escalation_fixture();
+        let due = || Instant::now() + Duration::from_secs(30);
+        let first = review
+            .addressed_file_escalation(
+                &caller,
+                &ChangeDomains,
+                &record,
+                &"9".repeat(32),
+                due(),
+                |_| Ok(()),
+            )
+            .expect("checked hook filing");
+        assert_eq!(first["filed"], 1);
+        let replay = review
+            .addressed_file_escalation(
+                &caller,
+                &ChangeDomains,
+                &record,
+                &"9".repeat(32),
+                due(),
+                |_| Ok(()),
+            )
+            .expect("same operation replays");
+        assert_eq!(replay, first);
+        assert!(
+            review
+                .addressed_file_escalation(
+                    &caller,
+                    &ChangeDomains,
+                    &record,
+                    &"a".repeat(32),
+                    due(),
+                    |_| Ok(()),
+                )
+                .is_err()
+        );
+    }
+
+    /// ´test:unit:addressed-helper-document-files-once´
+    #[test]
+    fn addressed_helper_document_files_once() {
+        let (_directory, _review, caller, _id) = approved_owner();
+        let record = crate::hook::addressed_escalation_fixture();
+        let source = super::super::escalation_value(&record).expect("hook-produced source");
+        let document = json!({"schema":1,"command":"file","operation_id":"9".repeat(32),
+            "record":source});
+        let bytes = serde_json::to_vec(&document).expect("closed helper document");
+        let due = || Instant::now() + Duration::from_secs(30);
+        let helper = caller.entry().expect("registered helper root");
+        for _ in 0..2 {
+            let answer = super::super::dispatch_addressed_hook(
+                helper,
+                &caller,
+                &ChangeDomains,
+                &bytes,
+                due(),
+                |_| Ok(()),
+            );
+            assert!(matches!(
+                answer,
+                super::super::AddressedHookReply::Applied { .. }
+            ));
+        }
+        let mut extra = document;
+        extra["unexpected"] = json!(true);
+        let extra = serde_json::to_vec(&extra).expect("extra field bytes");
+        assert!(matches!(
+            super::super::dispatch_addressed_hook(
+                helper,
+                &caller,
+                &ChangeDomains,
+                &extra,
+                due(),
+                |_| Ok(()),
+            ),
+            super::super::AddressedHookReply::Refused { .. }
+        ));
+    }
+
+    /// ´test:unit:addressed-helper-use-replays-without-second-consumption´
+    #[test]
+    fn addressed_helper_use_replays_without_second_consumption() {
+        let (_directory, _review, caller, _id) = approved_owner();
+        let helper = caller.entry().expect("registered helper root");
+        let verdict = crate::hook::addressed_approval_verdict_fixture();
+        let approval = crate::hook::addressed_approval_request_fixture(&caller, &verdict);
+        let record = super::super::escalation_value(&verdict).expect("hook verdict");
+        let document = json!({"schema":1,"command":"use","operation_id":"f".repeat(32),
+            "approval":crate::hook::HookWireApproval::from_request(&approval),
+            "verdict":record});
+        let bytes = serde_json::to_vec(&document).expect("closed use document");
+        let due = || Instant::now() + Duration::from_secs(30);
+        for _ in 0..2 {
+            let answer = super::super::dispatch_addressed_hook(
+                helper,
+                &caller,
+                &ChangeDomains,
+                &bytes,
+                due(),
+                |_| Ok(()),
+            );
+            assert!(matches!(answer,
+                super::super::AddressedHookReply::Applied { value: Value::String(ref id), .. }
+                    if id == "event-one"));
+        }
+        let mut next = document;
+        next["operation_id"] = json!("c".repeat(32));
+        let answer = super::super::dispatch_addressed_hook(
+            helper,
+            &caller,
+            &ChangeDomains,
+            &serde_json::to_vec(&next).expect("second operation"),
+            due(),
+            |_| Ok(()),
+        );
+        assert!(
+            matches!(
+                answer,
+                super::super::AddressedHookReply::Applied {
+                    value: Value::Null,
+                    ..
+                }
+            ),
+            "{answer:?}"
+        );
+    }
+
+    /// ´test:unit:addressed-hook-helper-child´
+    #[test]
+    #[ignore = "invoked only as a real helper process"]
+    fn addressed_hook_helper_child() {
+        let root = std::env::var("ADDRESSED_HOOK_HELPER_ROOT").expect("helper fixture root");
+        let output =
+            std::env::var("ADDRESSED_HOOK_HELPER_REPLY").expect("helper fixture reply path");
+        let cwd = std::env::var("ADDRESSED_HOOK_HELPER_CWD")
+            .unwrap_or_else(|_| "/workspace/project".to_owned());
+        let caller = addressed_caller_at(Path::new(&root), &cwd);
+        let mut input = Vec::new();
+        std::io::stdin()
+            .read_to_end(&mut input)
+            .expect("helper request bytes");
+        let answer = super::super::dispatch_addressed_hook(
+            caller.entry().expect("helper registry entry"),
+            &caller,
+            &ChangeDomains,
+            &input,
+            Instant::now() + Duration::from_secs(30),
+            |_| Ok(()),
+        );
+        std::fs::write(output, serde_json::to_vec(&answer).expect("closed reply"))
+            .expect("publish helper reply");
+    }
+
+    fn real_helper_round(root: &Path, input: &[u8]) -> super::super::AddressedHookReply {
+        let reply_path = root.join("addressed-helper-reply.json");
+        let _cleanup = std::fs::remove_file(&reply_path);
+        let mut child = Command::new(std::env::current_exe().expect("test helper executable"))
+            .args([
+                "--ignored",
+                "--exact",
+                "journal::owner::addressed_tests::addressed_hook_helper_child",
+            ])
+            .env("ADDRESSED_HOOK_HELPER_ROOT", root)
+            .env(
+                "ADDRESSED_HOOK_HELPER_CWD",
+                std::env::var("ADDRESSED_HOOK_HELPER_CWD")
+                    .unwrap_or_else(|_| "/workspace/project".to_owned()),
+            )
+            .env("ADDRESSED_HOOK_HELPER_REPLY", &reply_path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("real helper process");
+        child
+            .stdin
+            .take()
+            .expect("helper input pipe")
+            .write_all(input)
+            .expect("complete helper request");
+        let result = child.wait_with_output().expect("helper completion");
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        serde_json::from_slice(&std::fs::read(reply_path).expect("helper answer bytes"))
+            .expect("typed helper answer")
+    }
+
+    /// ´test:unit:addressed-helper-process-checks-its-own-custody´
+    #[test]
+    fn addressed_helper_process_checks_its_own_custody() {
+        let (directory, _review, caller, _id) = approved_owner();
+        let verdict = crate::hook::addressed_approval_verdict_fixture();
+        let approval = crate::hook::addressed_approval_request_fixture(&caller, &verdict);
+        let record = super::super::escalation_value(&verdict).expect("hook verdict");
+        let input = serde_json::to_vec(&json!({"schema":1,"command":"use",
+            "operation_id":"f".repeat(32),
+            "approval":crate::hook::HookWireApproval::from_request(&approval),
+            "verdict":record}))
+        .expect("helper request");
+        assert!(matches!(real_helper_round(directory.path(), &input),
+            super::super::AddressedHookReply::Applied { value: Value::String(ref id), .. }
+                if id == "event-one"));
+        assert!(matches!(real_helper_round(directory.path(), &input),
+            super::super::AddressedHookReply::Applied { value: Value::String(ref id), .. }
+                if id == "event-one"));
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o777))
+            .expect("damage helper custody");
+        let refused = real_helper_round(directory.path(), &input);
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("restore private fixture custody");
+        assert!(matches!(
+            refused,
+            super::super::AddressedHookReply::Refused { .. }
+        ));
+    }
+
+    /// ´test:unit:addressed-sink-replays-an-identical-helper-answer´
+    #[test]
+    fn addressed_sink_replays_an_identical_helper_answer() {
+        use crate::hook::EscalationSink as _;
+
+        let (directory, _review, caller, _id) = approved_owner();
+        let verdict = crate::hook::addressed_approval_verdict_fixture();
+        let request = crate::hook::addressed_approval_request_fixture(&caller, &verdict);
+        let mut sink = super::super::AddressedHookSink::new(
+            super::super::RoutedJournal::from_environment(),
+            |bytes: &[u8], _: Instant, _: usize| {
+                serde_json::to_vec(&real_helper_round(directory.path(), bytes))
+                    .map_err(|_| super::super::HookTransportError::PartialAnswer)
+            },
+        );
+        sink.set_lock_budget(Duration::from_secs(30));
+        assert_eq!(
+            sink.consume_approval(&request)
+                .expect("first helper answer"),
+            Some("event-one".to_owned())
+        );
+        sink.set_lock_budget(Duration::from_secs(30));
+        assert_eq!(
+            sink.consume_approval(&request)
+                .expect("saved helper answer"),
+            Some("event-one".to_owned())
+        );
+    }
+
+    /// ´test:unit:addressed-real-hook-child´
+    #[test]
+    #[ignore = "invoked only as a real hook process"]
+    fn addressed_real_hook_child() {
+        let root =
+            PathBuf::from(std::env::var("ADDRESSED_HOOK_HELPER_ROOT").expect("hook fixture root"));
+        let cwd = std::env::var("ADDRESSED_HOOK_HELPER_CWD").expect("hook fixture cwd");
+        let tool_use_id =
+            std::env::var("ADDRESSED_HOOK_TOOL_USE_ID").unwrap_or_else(|_| "use-two".to_owned());
+        let input = serde_json::to_vec(&json!({
+            "session_id":"main","cwd":cwd,"permission_mode":"manual",
+            "hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":tool_use_id,
+            "tool_input":{"command":"printf one"}
+        }))
+        .expect("real hook request");
+        let output = crate::hook_entry::execute_addressed_invocation(
+            crate::hook::Mode::Enforce,
+            &[std::ffi::OsString::from("hook")],
+            Ok(&input),
+            None,
+            &Instant::now(),
+            super::super::RoutedJournal::from_environment(),
+            |bytes: &[u8], _: Instant, _: usize| {
+                use super::super::HookTransportError as Transport;
+                let scenario = std::env::var("ADDRESSED_HOOK_REPLY_MODE").unwrap_or_default();
+                if scenario == "early-exit" {
+                    let _exited = Command::new("/bin/false")
+                        .status()
+                        .map_err(|_| Transport::ExitedEarly)?;
+                    return Err(Transport::ExitedEarly);
+                }
+                if scenario == "wrong-helper" {
+                    let _other = Command::new("/bin/true")
+                        .status()
+                        .map_err(|_| Transport::WrongHelper)?;
+                    return Err(Transport::WrongHelper);
+                }
+                let reply = real_helper_round(&root, bytes);
+                if scenario == "no-answer" {
+                    return Err(Transport::NoAnswer);
+                }
+                if scenario == "deadline" {
+                    return Err(Transport::Deadline);
+                }
+                if scenario == "wrong-answer" {
+                    return serde_json::to_vec(&super::super::AddressedHookReply::Applied {
+                        command: "use".to_owned(),
+                        operation_id: "0".repeat(32),
+                        question_digest: "0".repeat(64),
+                        value: json!("event-one"),
+                    })
+                    .map_err(|_| Transport::PartialAnswer);
+                }
+                let mut answer =
+                    serde_json::to_vec(&reply).map_err(|_| Transport::PartialAnswer)?;
+                if scenario == "half-answer" {
+                    answer.truncate(answer.len() / 2);
+                }
+                Ok(answer)
+            },
+        );
+        std::fs::write(
+            root.join(format!("hook-answer-{tool_use_id}.json")),
+            output.stdout(),
+        )
+        .expect("publish real hook response");
+        std::fs::write(
+            root.join(format!("hook-error-{tool_use_id}.txt")),
+            output.stderr(),
+        )
+        .expect("publish hook diagnostic");
+    }
+
+    fn prepared_real_hook(foreign: u32) -> (FixtureRoot, PathBuf, PathBuf, PathBuf) {
+        let (directory, checkout) = approved_owner_for_real_hook(foreign);
+        let root = directory.path();
+        let extras = checkout.parent().expect("hook fixture parent");
+        let registry = extras.join("registry");
+        std::fs::create_dir(&registry).expect("hook registry");
+        std::fs::set_permissions(&registry, std::fs::Permissions::from_mode(0o700))
+            .expect("private registry");
+        let entry = registry.join("loop-one.env");
+        std::fs::write(
+            &entry,
+            format!(
+                "LOOP_NAME=loop-one\nLOOP_SID=main\nLOOP_CWD={}\nLOOP_STATE_ROOT={}\n",
+                checkout.display(),
+                root.display()
+            ),
+        )
+        .expect("registered hook identity");
+        std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o600))
+            .expect("private entry");
+        let cli = extras.join("fake-cli.sh");
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-cli.sh");
+        std::fs::copy(source, &cli).expect("fake classifier");
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700))
+            .expect("private classifier");
+        (directory, checkout, registry, cli)
+    }
+
+    fn real_hook_command(
+        root: &Path,
+        checkout: &Path,
+        registry: &Path,
+        cli: &Path,
+        scenario: &str,
+        tool_use_id: &str,
+    ) -> Command {
+        let extras = checkout.parent().expect("hook fixture parent");
+        let mut command = Command::new(std::env::current_exe().expect("hook test executable"));
+        command
+            .args([
+                "--ignored",
+                "--exact",
+                "journal::owner::addressed_tests::addressed_real_hook_child",
+            ])
+            .env("ADDRESSED_HOOK_HELPER_ROOT", root)
+            .env("ADDRESSED_HOOK_HELPER_CWD", checkout)
+            .env("ADDRESSED_HOOK_TOOL_USE_ID", tool_use_id)
+            .env("ADDRESSED_HOOK_REPLY_MODE", scenario)
+            .env("PERMISSION_TRIAGE_LOOP_REGISTRY", registry)
+            .env("PERMISSION_TRIAGE_STATE_ROOT", root)
+            .env("PERMISSION_TRIAGE_CLI", cli)
+            .env("PERMISSION_TRIAGE_FAKE_CAPTURE", extras.join("classifier"))
+            .env("PERMISSION_TRIAGE_FAKE_RESPONSE", "suspicious")
+            .env("PERMISSION_TRIAGE_FAKE_SCOPE", "loop")
+            .env("PERMISSION_TRIAGE_MODEL_DEADLINE_MS", "2000");
+        command
+    }
+
+    fn real_hook_case(scenario: &str) -> (Value, String) {
+        let (directory, checkout, registry, cli) = prepared_real_hook(0);
+        let root = directory.path();
+        let extras = checkout.parent().expect("hook fixture parent");
+        let result = real_hook_command(root, &checkout, &registry, &cli, scenario, "use-two")
+            .output()
+            .expect("real hook process");
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let answer: Value = serde_json::from_slice(
+            &std::fs::read(root.join("hook-answer-use-two.json")).expect("hook response"),
+        )
+        .expect("hook response JSON");
+        let diagnostic =
+            std::fs::read_to_string(root.join("hook-error-use-two.txt")).unwrap_or_default();
+        std::fs::remove_dir_all(extras).expect("remove hook fixtures");
+        (answer, diagnostic)
+    }
+
+    /// ´test:unit:addressed-real-hook-uses-approval-through-helper´
+    #[test]
+    fn addressed_real_hook_uses_approval_through_helper() {
+        let (answer, diagnostic) = real_hook_case("");
+        assert_eq!(
+            answer.pointer("/hookSpecificOutput/permissionDecision"),
+            Some(&json!("allow")),
+            "{answer}; {diagnostic}"
+        );
+    }
+
+    /// ´test:unit:addressed-real-hook-files-unapproved-escalation-through-helper´
+    #[test]
+    fn addressed_real_hook_files_unapproved_escalation_through_helper() {
+        let (directory, checkout, registry, cli) = prepared_real_hook(0);
+        let root = directory.path();
+        let extras = checkout.parent().expect("hook fixture parent");
+        for tool_use_id in ["use-two", "use-three"] {
+            let result = real_hook_command(root, &checkout, &registry, &cli, "", tool_use_id)
+                .output()
+                .expect("real hook process");
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+        let answer: Value = serde_json::from_slice(
+            &std::fs::read(root.join("hook-answer-use-three.json")).expect("hook response"),
+        )
+        .expect("hook JSON");
+        assert_eq!(
+            answer.pointer("/hookSpecificOutput/permissionDecision"),
+            Some(&json!("deny")),
+            "{answer}"
+        );
+        assert!(
+            answer
+                .pointer("/hookSpecificOutput/permissionDecisionReason")
+                .and_then(Value::as_str)
+                .is_some_and(|reason| reason.starts_with("escalation:")),
+            "addressed filing completed: {answer}"
+        );
+        std::fs::remove_dir_all(extras).expect("remove hook fixtures");
+    }
+
+    /// ´test:unit:addressed-real-hook-refuses-uncertain-helper-answers´
+    #[test]
+    fn addressed_real_hook_refuses_uncertain_helper_answers() {
+        for scenario in [
+            "no-answer",
+            "half-answer",
+            "wrong-answer",
+            "early-exit",
+            "wrong-helper",
+            "deadline",
+        ] {
+            let (answer, diagnostic) = real_hook_case(scenario);
+            assert_eq!(
+                answer.pointer("/hookSpecificOutput/permissionDecision"),
+                Some(&json!("deny")),
+                "{scenario}: {answer}; {diagnostic}"
+            );
+            let reason = answer
+                .pointer("/hookSpecificOutput/permissionDecisionReason")
+                .and_then(Value::as_str)
+                .expect("refusal reason");
+            assert!(
+                reason.contains("approval may have been used"),
+                "{scenario}: {reason}"
+            );
+            assert!(reason.contains("ask again"), "{scenario}: {reason}");
+        }
+    }
+
+    /// ´test:unit:two-real-hooks-consume-only-one-approval´
+    #[test]
+    fn two_real_hooks_consume_only_one_approval() {
+        let (directory, checkout, registry, cli) = prepared_real_hook(0);
+        let root = directory.path();
+        let extras = checkout.parent().expect("hook fixture parent");
+        let first = real_hook_command(root, &checkout, &registry, &cli, "", "use-two")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("first hook process");
+        let second = real_hook_command(root, &checkout, &registry, &cli, "", "use-three")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("competing hook process");
+        let first_exit = first.wait_with_output().expect("first hook exit");
+        let second_exit = second.wait_with_output().expect("second hook exit");
+        assert!(
+            first_exit.status.success(),
+            "{}",
+            String::from_utf8_lossy(&first_exit.stderr)
+        );
+        assert!(
+            second_exit.status.success(),
+            "{}",
+            String::from_utf8_lossy(&second_exit.stderr)
+        );
+        let decisions = ["use-two", "use-three"].map(|id| {
+            let bytes =
+                std::fs::read(root.join(format!("hook-answer-{id}.json"))).expect("hook answer");
+            let answer: Value = serde_json::from_slice(&bytes).expect("hook JSON");
+            answer
+                .pointer("/hookSpecificOutput/permissionDecision")
+                .and_then(Value::as_str)
+                .expect("hook decision")
+                .to_owned()
+        });
+        assert_eq!(
+            decisions
+                .iter()
+                .filter(|decision| decision.as_str() == "allow")
+                .count(),
+            1,
+            "one approval for two hook processes: {decisions:?}"
+        );
+        std::fs::remove_dir_all(extras).expect("remove hook fixtures");
+    }
+
+    /// ´test:unit:uncertain-real-hook-repeat-never-credits-another-operation´
+    #[test]
+    fn uncertain_real_hook_repeat_never_credits_another_operation() {
+        let (directory, checkout, registry, cli) = prepared_real_hook(0);
+        let root = directory.path();
+        let extras = checkout.parent().expect("hook fixture parent");
+        for (scenario, tool_use_id, expected) in [
+            ("no-answer", "use-two", "deny"),
+            ("", "use-two", "deny"),
+            ("", "use-three", "deny"),
+        ] {
+            let result = real_hook_command(root, &checkout, &registry, &cli, scenario, tool_use_id)
+                .output()
+                .expect("real hook process");
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            let answer: Value = serde_json::from_slice(
+                &std::fs::read(root.join(format!("hook-answer-{tool_use_id}.json")))
+                    .expect("hook response"),
+            )
+            .expect("hook JSON");
+            assert_eq!(
+                answer.pointer("/hookSpecificOutput/permissionDecision"),
+                Some(&json!(expected)),
+                "{scenario}: {answer}"
+            );
+            if scenario.is_empty() && tool_use_id == "use-two" {
+                let reason = answer.to_string();
+                assert!(
+                    reason.contains(
+                        "approval was used by another attempt for this call: event event-one, operation "
+                    ),
+                    "a later hook must name the earlier consumption without granting again: {answer}"
+                );
+                let operation = reason
+                    .split("operation ")
+                    .nth(1)
+                    .and_then(|tail| tail.get(..32))
+                    .expect("the denial names the operation identity");
+                assert!(operation.bytes().all(|byte| byte.is_ascii_hexdigit()));
+            }
+        }
+        std::fs::remove_dir_all(extras).expect("remove hook fixtures");
+    }
+
+    /// ´test:unit:addressed-full-hook-measurement´
+    #[test]
+    #[ignore = "manual hook and helper latency measurement"]
+    fn addressed_full_hook_measurement() {
+        let foreign = std::env::var("ADDRESSED_HOOK_FOREIGN_EVENTS")
+            .expect("explicit history size")
+            .parse::<u32>()
+            .expect("numeric history size");
+        let (directory, checkout, registry, cli) = prepared_real_hook(foreign);
+        let root = directory.path();
+        let started = Instant::now();
+        let result = real_hook_command(root, &checkout, &registry, &cli, "", "use-two")
+            .output()
+            .expect("whole hook round");
+        let elapsed_us = started.elapsed().as_micros();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let answer: Value = serde_json::from_slice(
+            &std::fs::read(root.join("hook-answer-use-two.json")).expect("hook answer"),
+        )
+        .expect("hook JSON");
+        assert_eq!(
+            answer.pointer("/hookSpecificOutput/permissionDecision"),
+            Some(&json!("allow")),
+            "{answer}"
+        );
+        let output = std::env::var("ADDRESSED_HOOK_TIME_OUTPUT").expect("timing output path");
+        std::fs::write(output, elapsed_us.to_string()).expect("whole-path microseconds");
+        std::fs::remove_dir_all(checkout.parent().expect("hook fixture parent"))
+            .expect("remove hook fixtures");
+    }
+
+    /// ´test:unit:addressed-audit-selects-without-consuming´
+    #[test]
+    fn addressed_audit_selects_without_consuming() {
+        let (directory, review, caller, _id) = approved_owner();
+        // The later filing has the earlier event identity: selection follows
+        // the approval index's original order before its event-ID tie-breaker.
+        let second_id = request_core::request_id(b"event-aaa");
+        let mut source = permission_source();
+        source["event_id"] = json!("event-aaa");
+        source["tool_use_id"] = json!("use-later");
+        let second = Request::filed(
+            second_id.clone(),
+            "permission-case".to_owned(),
+            source.clone(),
+            "orchestrator".to_owned(),
+            "event-aaa".to_owned(),
+            request_core::parse_utc_time("2026-09-03T00:00:00.000000000Z").expect("source time"),
+        );
+        let due = || Instant::now() + Duration::from_secs(30);
+        review
+            .addressed_change(
+                &caller,
+                &ChangeDomains,
+                AddressedChange::File(&second),
+                &BTreeMap::new(),
+                &"7".repeat(32),
+                due(),
+                |_| Ok(()),
+            )
+            .expect("second approval source");
+        let root = File::open(directory.path()).expect("registered descriptor");
+        let current = request_core::serial::open_read_only(&root)
+            .expect("checked reader")
+            .request(&second_id, &kinds(), &ChangeDomains, due())
+            .expect("checked second source")
+            .expect("second source row")
+            .current;
+        let triage = json!({"schema":1,"items":[{"id":second_id,"decision":{
+            "answer":{"outcome":"adjudicated-approved",
+                "request_digest":source["request_digest"]},"reason":"approved"}}]});
+        review
+            .addressed_change(
+                &caller,
+                &ChangeDomains,
+                AddressedChange::Triage(&triage),
+                &BTreeMap::from([(second_id, current)]),
+                &"8".repeat(32),
+                due(),
+                |_| Ok(()),
+            )
+            .expect("second approval member");
+        let verdict = crate::hook::addressed_approval_verdict_fixture();
+        let audit = crate::hook::addressed_audit_approval_request_fixture(&caller, &verdict);
+        assert_eq!(
+            review
+                .addressed_audit_approval(&audit, &ChangeDomains, due())
+                .expect("checked audit selection"),
+            Some("event-one".to_owned())
+        );
+        let enforce = crate::hook::addressed_approval_request_fixture(&caller, &verdict);
+        assert_eq!(
+            review
+                .addressed_consume_approval(
+                    &enforce,
+                    &ChangeDomains,
+                    &"f".repeat(32),
+                    due(),
+                    |_| Ok(()),
+                )
+                .expect("audit left approval live"),
+            Some("event-one".to_owned())
+        );
+        assert_eq!(
+            review
+                .addressed_audit_approval(&audit, &ChangeDomains, due())
+                .expect("second approval follows consumed first"),
+            Some("event-aaa".to_owned())
+        );
+    }
+
+    /// ´test:unit:addressed-audit-does-not-read-foreign-history´
+    #[test]
+    #[cfg(debug_assertions)]
+    fn addressed_audit_does_not_read_foreign_history() {
+        use request_core::serial::{Access, start_test_trace, take_test_trace};
+
+        let (_directory, review, caller, _id) = approved_owner();
+        let due = || Instant::now() + Duration::from_secs(30);
+        for index in 0..12_u8 {
+            let event_id = format!("foreign-{index}");
+            let mut source = permission_source();
+            source["event_id"] = json!(event_id);
+            source["command"] = json!("printf foreign");
+            source["request_digest"] = json!(super::super::request_digest(
+                "Bash",
+                "/workspace/project",
+                "printf foreign"
+            ));
+            let filed = Request::filed(
+                request_core::request_id(event_id.as_bytes()),
+                "permission-case".to_owned(),
+                source,
+                "orchestrator".to_owned(),
+                event_id,
+                request_core::parse_utc_time("2026-09-03T00:00:00.000000000Z")
+                    .expect("source time"),
+            );
+            review
+                .addressed_change(
+                    &caller,
+                    &ChangeDomains,
+                    AddressedChange::File(&filed),
+                    &BTreeMap::new(),
+                    &format!("{index:032x}"),
+                    due(),
+                    |_| Ok(()),
+                )
+                .expect("foreign source filing");
+        }
+        let verdict = crate::hook::addressed_approval_verdict_fixture();
+        let audit = crate::hook::addressed_audit_approval_request_fixture(&caller, &verdict);
+        start_test_trace();
+        let selected = review
+            .addressed_audit_approval(&audit, &ChangeDomains, due())
+            .expect("indexed audit");
+        let trace = take_test_trace();
+        assert_eq!(selected.as_deref(), Some("event-one"));
+        assert_eq!(
+            trace
+                .iter()
+                .filter(|access| matches!(
+                    access,
+                    Access::RangeEntry {
+                        table: Table::Approvals,
+                        ..
+                    }
+                ))
+                .count(),
+            1,
+            "one reached approval despite foreign events"
+        );
+        assert!(trace.iter().all(|access| !matches!(
+            access,
+            Access::Range {
+                table: Table::History,
+                ..
+            } | Access::RangeEntry {
+                table: Table::History,
+                ..
+            }
+        )));
+    }
+
+    #[cfg(debug_assertions)]
+    fn access_counts(
+        trace: &[request_core::serial::Access],
+    ) -> BTreeMap<(&'static str, &'static str), usize> {
+        use request_core::serial::Access;
+        let mut counts = BTreeMap::new();
+        for access in trace {
+            let (table, kind) = match access {
+                Access::Read { table, .. } | Access::RangeEntry { table, .. } => {
+                    (table.name(), "read")
+                }
+                Access::CacheHit { table, .. } => (table.name(), "cache"),
+                Access::Write { table, .. } => (table.name(), "write"),
+                Access::Range { table, .. } => (table.name(), "range"),
+            };
+            *counts.entry((table, kind)).or_insert(0) += 1;
+        }
+        counts
+    }
+
+    #[cfg(debug_assertions)]
+    fn traced_hook_changes(foreign: u32) -> [BTreeMap<(&'static str, &'static str), usize>; 2] {
+        use request_core::serial::{start_test_trace, take_test_trace};
+        let (directory, review, caller, _id) = approved_owner();
+        add_foreign_history(&directory, &review, &caller, foreign);
+        let due = || Instant::now() + Duration::from_secs(30);
+        let record = crate::hook::addressed_escalation_fixture();
+        start_test_trace();
+        review
+            .addressed_file_escalation(
+                &caller,
+                &ChangeDomains,
+                &record,
+                &"9".repeat(32),
+                due(),
+                |_| Ok(()),
+            )
+            .expect("traced hook filing");
+        let filing = access_counts(&take_test_trace());
+        let verdict = crate::hook::addressed_approval_verdict_fixture();
+        let request = crate::hook::addressed_approval_request_fixture(&caller, &verdict);
+        start_test_trace();
+        review
+            .addressed_consume_approval(
+                &request,
+                &ChangeDomains,
+                &"f".repeat(32),
+                due(),
+                |_| Ok(()),
+            )
+            .expect("traced approval use");
+        let use_count = access_counts(&take_test_trace());
+        [filing, use_count]
+    }
+
+    /// ´test:unit:addressed-hook-filing-and-use-ignore-foreign-events´
+    #[test]
+    #[cfg(debug_assertions)]
+    fn addressed_hook_filing_and_use_ignore_foreign_events() {
+        let short = traced_hook_changes(0);
+        let long = traced_hook_changes(12);
+        for (transition, short, long) in ["filing", "approval use"]
+            .into_iter()
+            .zip(short)
+            .zip(long)
+            .map(|((name, short), long)| (name, short, long))
+        {
+            for key in short.keys().chain(long.keys()) {
+                let before = short.get(key).copied().unwrap_or(0);
+                let after = long.get(key).copied().unwrap_or(0);
+                assert_eq!(
+                    before, after,
+                    "{transition}: table={} access={} short={before} long={after}",
+                    key.0, key.1
+                );
+            }
+            assert_eq!(
+                long.get(&(Table::History.name(), "range")),
+                None,
+                "{transition}: no history range"
+            );
+        }
     }
 
     /// ´test:unit:addressed-permission-decision-binds-the-approval-member´
@@ -3854,7 +5491,12 @@ mod addressed_tests {
         let (_directory, review, caller, _id) = approved_owner();
         let verdict = crate::hook::addressed_approval_verdict_fixture();
         let approval = crate::hook::addressed_approval_request_fixture(&caller, &verdict);
+        let audit = crate::hook::addressed_audit_approval_request_fixture(&caller, &verdict);
         let due = || Instant::now() + Duration::from_secs(30);
+        let audit_error = review
+            .addressed_audit_approval(&audit, &RejectSelectedAnswer, due())
+            .expect_err("read-only audit refuses reached invalid answer");
+        assert_eq!(audit_error.class, "request-store-integrity");
         let error = review
             .addressed_consume_approval(
                 &approval,
@@ -4148,20 +5790,17 @@ mod addressed_tests {
     }
 
     fn addressed_caller(root: &Path) -> CallerRole {
+        addressed_caller_at(root, "/workspace/project")
+    }
+
+    fn addressed_caller_at(root: &Path, cwd: &str) -> CallerRole {
         let entry = format!(
-            "LOOP_NAME=loop-one\nLOOP_CWD=/workspace/project\nLOOP_SID=main\nLOOP_STATE_ROOT={}\n",
+            "LOOP_NAME=loop-one\nLOOP_CWD={cwd}\nLOOP_SID=main\nLOOP_STATE_ROOT={}\n",
             root.display()
         );
         let entries = BTreeMap::from([("loop-one.env".to_owned(), entry.into_bytes())]);
         let registry = crate::parse_registry(b"loop-one.env\n", &entries);
-        let role = crate::resolve_role(
-            Some(&registry),
-            4_000_000_000,
-            "main",
-            "/workspace/project",
-            None,
-            false,
-        );
+        let role = crate::resolve_role(Some(&registry), 4_000_000_000, "main", cwd, None, false);
         assert!(role.is_orchestrator());
         role
     }
@@ -4206,10 +5845,11 @@ mod addressed_tests {
         let root = File::open(directory.path()).expect("registered descriptor");
         let reader = request_core::serial::open_read_only(&root).expect("checked reader");
         let id = "a".repeat(64);
+        let source = super::service::tests::waiting_door_record();
         let filed = Request::filed(
             id.clone(),
             "door-after-effect".to_owned(),
-            json!({"source_id":"R:1","record":{"id":"R:1"}}),
+            json!({"source_id":source.id(),"record":source.value()}),
             "worker".to_owned(),
             "R".to_owned(),
             1,
@@ -4410,10 +6050,13 @@ mod addressed_tests {
         let ids = ["a".repeat(64), "b".repeat(64)];
         for (index, id) in ids.iter().enumerate() {
             let source = format!("R:{index}");
+            let mut record = super::service::tests::waiting_door_record().value().clone();
+            record["id"] = json!(source);
+            let record = DoorRecord::decode(record).expect("door fixture");
             let filed = Request::filed(
                 id.clone(),
                 "door-after-effect".to_owned(),
-                json!({"source_id":source,"record":{"id":source}}),
+                json!({"source_id":record.id(),"record":record.value()}),
                 "worker".to_owned(),
                 "R".to_owned(),
                 1,
@@ -4515,7 +6158,9 @@ mod addressed_tests {
                     value.as_array().is_some_and(Vec::is_empty)
                 }
                 request_core::serial::DomainValue::Payload { .. }
-                | request_core::serial::DomainValue::DecisionAnswer { .. } => value.is_object(),
+                | request_core::serial::DomainValue::DecisionAnswer { .. }
+                | request_core::serial::DomainValue::LearnedGroup
+                | request_core::serial::DomainValue::LearnedHistory => value.is_object(),
                 _ => false,
             }
         }
@@ -4831,6 +6476,17 @@ mod addressed_tests {
         )
         .expect("withdrawal decision");
         assert!(!next.claim_service("withdraw-one").expect("departed claim"));
+        let result = next.service_result.as_ref().expect("nonperformance result");
+        assert!(request_core::is_waiter_gone_completion(result));
+        assert_eq!(
+            execute_command::record::DoorReplyAssociation::from_checked_row(
+                "door-before-effect",
+                next.service_claim.as_deref(),
+                Some(result),
+                next.waiter_gone,
+            ),
+            Ok(execute_command::record::DoorReplyAssociation::Withdrawal),
+        );
         stage_current_change(&mut write, Some(&prior), &next, &"9".repeat(32), None)
             .expect("withdrawn transition");
         write.commit().expect("withdrawn batch");

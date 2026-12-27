@@ -33,6 +33,7 @@ pub mod settings;
 pub mod sign_in;
 pub mod signin_home;
 pub mod vendor_net;
+pub mod waits;
 pub mod worker_launch;
 pub mod workspace_executor;
 pub mod workspace_node;

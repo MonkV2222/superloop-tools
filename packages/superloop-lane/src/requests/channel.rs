@@ -7,8 +7,11 @@ use execute_command::record::{CompletionDisposition, completion_disposition};
 use request_core::{Collection, Decision, Kind, Request, State};
 use serde_json::{Value, json};
 
-use super::{LaneError, RequestRecord, Store, problem, read_leaf, replace_leaf};
+use super::{DoorRecord, LaneError, Store, problem, read_leaf, replace_leaf};
 use client::Client;
+use execute_command::door_record::{
+    DoorDecision, DoorProjection, same_execution_effect, unclaimed_withdrawal_effect,
+};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -44,7 +47,7 @@ fn core(error: impl std::fmt::Display) -> LaneError {
 fn door_body(body: &Value) -> bool {
     body.as_object().is_some_and(|object| object.len() == 2)
         && body["source_id"] == body["record"]["id"]
-        && RequestRecord::decode(body["record"].clone()).is_ok()
+        && DoorRecord::decode(body["record"].clone()).is_ok()
 }
 
 fn door_answer(_: &Value, answer: &Value) -> bool {
@@ -90,7 +93,7 @@ fn decode(value: Value) -> Result<Collection, LaneError> {
             row.kind.as_str(),
             "door-before-effect" | "door-after-effect"
         ) {
-            RequestRecord::decode(row.body["record"].clone())?;
+            DoorRecord::decode(row.body["record"].clone())?;
         }
     }
     collection.validate(&kinds()).map_err(core)?;
@@ -101,93 +104,38 @@ fn common_id(loop_name: &str, source: &str) -> String {
     request_core::request_id(format!("door\0{loop_name}\0{source}").as_bytes())
 }
 
-pub(super) fn source(row: &Request) -> Result<RequestRecord, LaneError> {
-    RequestRecord::decode(row.body["record"].clone())
+pub(super) fn source(row: &Request) -> Result<DoorRecord, LaneError> {
+    Ok(DoorRecord::decode(row.body["record"].clone())?)
 }
 
-fn check_source(record: &RequestRecord, saved: &RequestRecord) -> Result<(), LaneError> {
-    for field in [
-        "id",
-        "loop",
-        "run",
-        "worker_uid",
-        "class",
-        "operation",
-        "shape_key",
-        "filed_at",
-    ] {
-        if record.value()[field] != saved.value()[field] {
-            return Err(problem("requests-source-conflict", record.id()));
-        }
-    }
-    Ok(())
-}
-
-fn same_execution_effect(left: &Value, right: &Value) -> bool {
-    let mut left = left.clone();
-    let mut right = right.clone();
-    left["ending"]["final_write"] = Value::Null;
-    right["ending"]["final_write"] = Value::Null;
-    left == right
+fn check_source(record: &DoorRecord, saved: &DoorRecord) -> Result<(), LaneError> {
+    Ok(record.check_source(saved)?)
 }
 
 pub(super) fn project(
-    record: &RequestRecord,
+    record: &DoorRecord,
     row: &Request,
     at: &str,
-) -> Result<RequestRecord, LaneError> {
-    check_source(record, &source(row)?)?;
-    if !record.value()["label"].is_null() && row.decision.is_none() {
-        return Err(problem("requests-source-conflict", record.id()));
-    }
-    let mut value = record.value().clone();
-    if matches!(row.state, State::Marked) {
-        value["state"] = json!("marked");
-        value["mark_reason"] = json!("common request review");
-        value["review"] = row.review.as_ref().map_or(
-            Value::Null,
-            |review| json!({"id":review.review_id,"at":review.at}),
-        );
-    } else if let Some(decision) = &row.decision {
-        if decision.reason.len() > 1024 {
-            return Err(problem("requests-answer", &row.id));
-        }
-        let prior = &row.body["record"]["label"];
-        let label_at = prior["at"].as_str().unwrap_or(at);
-        let review_id = if row.decision_state == Some(State::Adjudicated) {
-            row.review.as_ref().map(|review| review.review_id.as_str())
-        } else {
-            None
-        };
-        value["label"] = json!({"treatment":decision.answer["outcome"],"reason":decision.reason,"adjudicator":"requests-helper","at":label_at,"request_id":record.id(),"shape_key":value["shape_key"],"would_do":value["would_do"],"review_id":review_id});
-        value["state"] = json!("adjudicated");
-        value["decision_tier"] = json!("superloop");
-        if row.decision_state == Some(State::Adjudicated) {
-            value["review"] = row.review.as_ref().map_or(
-                Value::Null,
-                |review| json!({"id":review.review_id,"at":review.at}),
-            );
-        }
-    }
-    // The common commit may be newer than the compatibility custody projection.
-    // Only the door owner can supply this validated effect evidence.
-    if row.body["record"]["effect"]["state"] != "pending" {
-        let final_write = value["effect"]["ending"]["final_write"].clone();
-        let same_effect = same_execution_effect(&value["effect"], &row.body["record"]["effect"]);
-        value["effect"] = row.body["record"]["effect"].clone();
-        if same_effect
-            && matches!(
-                final_write.as_str(),
-                Some("not-attempted" | "failed" | "succeeded-locally")
-            )
-        {
-            value["effect"]["ending"]["final_write"] = final_write;
-        }
-    }
-    RequestRecord::decode(value)
+) -> Result<DoorRecord, LaneError> {
+    let saved = source(row)?;
+    Ok(record.project(
+        &saved,
+        DoorProjection {
+            common_id: &row.id,
+            marked: row.state == State::Marked,
+            review_id: row.review.as_ref().map(|review| review.review_id.as_str()),
+            review_at: row.review.as_ref().map(|review| review.at.as_str()),
+            decision: row.decision.as_ref().map(|decision| DoorDecision {
+                outcome: &decision.answer["outcome"],
+                reason: &decision.reason,
+                adjudicated: row.decision_state == Some(State::Adjudicated),
+            }),
+            at,
+        },
+    )?)
 }
 
-fn imported(record: &RequestRecord, loop_name: &str) -> Result<Request, LaneError> {
+fn imported(record: &DoorRecord, loop_name: &str) -> Result<Request, LaneError> {
     let value = record.value();
     let after = value["mode"] == "allow" || value["state"] == "observed";
     let mut row = Request::filed(
@@ -206,17 +154,7 @@ fn imported(record: &RequestRecord, loop_name: &str) -> Result<Request, LaneErro
             .and_then(|time| time.parse().ok())
             .ok_or_else(|| core("door filing time invalid"))?,
     );
-    row.waiter_gone = !after
-        && matches!(
-            value["effect"]["reason"].as_str(),
-            Some(
-                "door-disconnect-refusal"
-                    | "door-request-deadline"
-                    | "door-abandoned"
-                    | "door-handler-ended"
-                    | "door-handler-panicked"
-            )
-        );
+    row.waiter_gone = !after && unclaimed_withdrawal_effect(&value["effect"]);
     if value["state"] == "marked" {
         row.state = State::Marked;
     }
@@ -298,7 +236,7 @@ fn project_changes(
     before: &Collection,
     next: &mut Collection,
     at: &str,
-) -> Result<Vec<RequestRecord>, LaneError> {
+) -> Result<Vec<DoorRecord>, LaneError> {
     let sources = before
         .requests
         .iter()
@@ -604,10 +542,10 @@ impl Store {
             .ok_or_else(|| core("triage count absent"))
     }
 
-    pub(super) fn collection_legacy_review(&self, id: &str) -> Result<RequestRecord, LaneError> {
+    pub(super) fn collection_legacy_review(&self, id: &str) -> Result<DoorRecord, LaneError> {
         let result =
             self.collection_command("review", None, Some(&self.collection_id(id)), false)?;
-        RequestRecord::decode(result["body"]["record"].clone())
+        Ok(DoorRecord::decode(result["body"]["record"].clone())?)
     }
 
     pub(super) fn collection_legacy_adjudicate(
@@ -616,10 +554,10 @@ impl Store {
         review: &str,
         outcome: &str,
         reason: &str,
-    ) -> Result<RequestRecord, LaneError> {
+    ) -> Result<DoorRecord, LaneError> {
         let document = json!({"schema":1,"id":self.collection_id(id),"review_id":review,"decision":{"answer":{"outcome":outcome},"reason":reason}});
         let result = self.collection_command("adjudicate", Some(&document), None, false)?;
-        RequestRecord::decode(result["body"]["record"].clone())
+        Ok(DoorRecord::decode(result["body"]["record"].clone())?)
     }
 
     fn bound_client(&self) -> Result<Option<Client>, LaneError> {
@@ -788,7 +726,7 @@ impl Store {
     #[cfg(test)]
     pub(super) fn channel_project(
         &self,
-        rows: &mut [RequestRecord],
+        rows: &mut [DoorRecord],
         collection: Option<&Collection>,
     ) -> Result<(), LaneError> {
         let index = collection.map(Self::channel_projection_index);
@@ -805,7 +743,7 @@ impl Store {
 
     pub(super) fn channel_project_indexed(
         &self,
-        rows: &mut [RequestRecord],
+        rows: &mut [DoorRecord],
         index: Option<&ProjectionIndex<'_>>,
     ) -> Result<(), LaneError> {
         let Some(index) = index else {
@@ -823,7 +761,7 @@ impl Store {
     fn channel_doors(
         &self,
         collection: &Collection,
-        runs: &[(String, u64, Vec<RequestRecord>)],
+        runs: &[(String, u64, Vec<DoorRecord>)],
         only_pending: bool,
     ) -> Result<Vec<Request>, LaneError> {
         let mut doors = Vec::new();
@@ -890,7 +828,7 @@ impl Store {
         id: Option<&str>,
         pending: bool,
         state: Option<&str>,
-        render: impl FnOnce(Value, (Vec<RequestRecord>, Value, bool)) -> Result<Value, LaneError>,
+        render: impl FnOnce(Value, (Vec<DoorRecord>, Value, bool)) -> Result<Value, LaneError>,
     ) -> Result<Value, LaneError> {
         let changing = !matches!(action, "status" | "list");
         let mut initial = None;
@@ -1209,12 +1147,7 @@ impl Store {
         }
     }
 
-    fn channel_maintenance(
-        &self,
-        changed: &[RequestRecord],
-        mut index: Value,
-        before: &Collection,
-    ) {
+    fn channel_maintenance(&self, changed: &[DoorRecord], mut index: Value, before: &Collection) {
         use std::io::Write as _;
         for record in changed {
             let prior = before
@@ -1303,7 +1236,7 @@ impl Store {
         id: &str,
         action: &str,
         document: &Value,
-        record: Option<&RequestRecord>,
+        record: Option<&DoorRecord>,
         error: LaneError,
     ) -> Result<Value, LaneError> {
         if !matches!(
@@ -1348,7 +1281,7 @@ impl Store {
         client: &Client,
         action: &str,
         document: &Value,
-        record: Option<&RequestRecord>,
+        record: Option<&DoorRecord>,
         named: Option<(&Request, &str)>,
     ) -> Result<Value, LaneError> {
         let id = document["id"]
@@ -1480,7 +1413,7 @@ impl Store {
         &self,
         source_id: &str,
         effect: &Value,
-    ) -> Result<Option<RequestRecord>, LaneError> {
+    ) -> Result<Option<DoorRecord>, LaneError> {
         let Some(client) = self.bound_client()? else {
             return Ok(None);
         };
@@ -1512,16 +1445,7 @@ impl Store {
         }
         record.record_effect(effect.clone())?;
         let (action, document) = if row.service_claim.is_none() {
-            if !matches!(
-                effect["reason"].as_str(),
-                Some(
-                    "door-disconnect-refusal"
-                        | "door-request-deadline"
-                        | "door-abandoned"
-                        | "door-handler-ended"
-                        | "door-handler-panicked"
-                )
-            ) {
+            if !unclaimed_withdrawal_effect(effect) {
                 return Err(core("unjudged effect is not a waiter refusal"));
             }
             ("withdraw", json!({"schema":1,"id":id}))
@@ -1558,6 +1482,19 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ´test:unit:imported-real-waiter-refusal-marks-unperformed-departure´
+    #[test]
+    fn imported_real_waiter_refusal_marks_unperformed_departure() {
+        let mut record =
+            crate::requests::tests::waiting("R", "aa", 3000, crate::requests::Mode::Audit);
+        let effect = crate::door::waiter_refusal_fixture();
+        assert_eq!(effect["exit_status"], 125);
+        record.record_effect(effect).expect("real refusal effect");
+        let row = imported(&record, "alpha").expect("import real refusal");
+        assert!(row.waiter_gone);
+        assert_eq!(row.kind, "door-before-effect");
+    }
 
     /// ´test:unit:uncertain-commit-reread-distinguishes-preimage-preview-and-submission´
     #[test]
@@ -1705,7 +1642,7 @@ mod tests {
         before: &Collection,
         next: &mut Collection,
         at: &str,
-    ) -> Result<Vec<RequestRecord>, LaneError> {
+    ) -> Result<Vec<DoorRecord>, LaneError> {
         let mut changed = Vec::new();
         for row in &mut next.requests {
             if row.kind.starts_with("door-") {
@@ -1779,11 +1716,11 @@ mod tests {
                 }
                 next.validate(&kinds()).unwrap();
                 let mut expected = next.clone();
-                let encode = |result: Result<Vec<RequestRecord>, LaneError>| {
+                let encode = |result: Result<Vec<DoorRecord>, LaneError>| {
                     result
                         .map(|rows| {
                             rows.into_iter()
-                                .map(RequestRecord::into_value)
+                                .map(DoorRecord::into_value)
                                 .collect::<Vec<_>>()
                         })
                         .map_err(|e| (e.kind, e.detail))
@@ -1851,7 +1788,7 @@ mod tests {
         }
     }
 
-    fn assert_doors_equivalent(store: &Store, records: &[RequestRecord], collection: &Collection) {
+    fn assert_doors_equivalent(store: &Store, records: &[DoorRecord], collection: &Collection) {
         let runs = vec![("R".to_owned(), 1, records.to_vec())];
         for only_pending in [false, true] {
             let mut expected = Vec::new();
@@ -1888,7 +1825,7 @@ mod tests {
 
     fn assert_projection_equivalent(
         store: &Store,
-        records: &[RequestRecord],
+        records: &[DoorRecord],
         collection: Option<&Collection>,
     ) {
         let mut before = records.to_vec();
@@ -1907,8 +1844,8 @@ mod tests {
         store
             .channel_project(&mut after, collection)
             .expect("new projection");
-        let bytes = |rows: &[RequestRecord]| {
-            serde_json::to_vec(&rows.iter().map(RequestRecord::value).collect::<Vec<_>>()).unwrap()
+        let bytes = |rows: &[DoorRecord]| {
+            serde_json::to_vec(&rows.iter().map(DoorRecord::value).collect::<Vec<_>>()).unwrap()
         };
         assert_eq!(
             bytes(&before),
@@ -1951,10 +1888,10 @@ mod tests {
                     .remove("agent_runner_stderr_tail");
             }
             assert_eq!(
-                RequestRecord::decode(record.clone())
+                DoorRecord::decode(record.clone())
                     .expect_err("historical record")
                     .kind,
-                "requests-rewrite-required"
+                execute_command::door_record::RecordErrorKind::RequestsRewriteRequired
             );
             record["schema"] = json!(6);
             record["agent_observations"] = Value::Null;

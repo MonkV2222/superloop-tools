@@ -4,7 +4,7 @@ This staged design makes a request-lock hold cost the rows it touches rather tha
 
 ## Measurement basis · `sec:collectionjournal:measurement-basis`
 
-The source census is anchored at tools commit 803d6bdf. Source locators below refer to that baseline unless a later implementation is explicitly named. Measurements dated 2026-11-14 use a synthetic approximately 21 MB one-line snapshot and a live journal of 21,114,757 bytes. The live population contains 6,977 after-effect rows and seven before-effect rows, with no permission or gateway rows; all three non-audit classes are in use. A synthetic acceptance also includes permission rows and legacy lines, because those exercise authority, preservation and legacy-merge paths absent from that population.
+The source census is anchored at tools commit 803d6bdf. Source locators below refer to that baseline unless a later implementation is explicitly named. Measurements use a synthetic approximately 21 MB one-line snapshot and a sample journal of 21,114,757 bytes. The sample contains 6,977 after-effect rows and seven before-effect rows, with no permission or gateway rows; all three non-audit classes are in use. A synthetic acceptance also includes permission rows and legacy lines, because those exercise authority, preservation and legacy-merge paths absent from that population.
 
 A policy publication reads the collection to evaluate effective modes; it does not rewrite the collection journal. Owner commits rewrite the journal. With three non-audit classes, the baseline filing performs eleven owner reads: the run read, mode check, capacity inventory, before and after inventories, and two publications with three class inventories each. Effects perform ten reads, waiting publication nine and explicit policy publication three. A one-class fixture understates this multiplier. Triage makes six whole reads: the lane's owner read (``channel.rs:488``), the ``channel_doors`` inventory (``:435``), the helper's preview read and, in the commit, the snapshot read, ``Transaction::open`` and ``replace`` (``permission-triage/src/journal/owner.rs:297-402``).
 
@@ -20,7 +20,7 @@ The baseline contains seven linear searches inside loops over rows, two of them 
 
 Validated collections refuse duplicate identifiers, so per-call indexes can replace these searches while retaining row order, results and exact errors. A matched-byte comparison with different row counts is load-confounded and cannot establish a scaling coefficient.
 
-The 2026-11-14 field readings put helper parsing near 1.9 s per whole read and lane inventory work near 2.2 s per call. Filing holds were 42–49 s, effects 38–43 s, waiting publication 34–36 s and explicit policy publication 10.7 s. The field costs about 1.6 times the fixture per call (a helper read of 1.85–2.0 s against the fixture's 1.2 s at 21 MB), a factor whose cause neither data set establishes; the remaining factor of about 2.6 between fixture and field holds is the class multiplier. These are workload observations, not latency guarantees; filesystem, cache state, row mix and load differ between fixture and field. The estimates below use those baseline observations. Exact read counts are the deterministic acceptance.
+The field readings put helper parsing near 1.9 s per whole read and lane inventory work near 2.2 s per call. Filing holds were 42–49 s, effects 38–43 s, waiting publication 34–36 s and explicit policy publication 10.7 s. The field costs about 1.6 times the fixture per call (a helper read of 1.85–2.0 s against the fixture's 1.2 s at 21 MB), a factor whose cause neither data set establishes; the remaining factor of about 2.6 between fixture and field holds is the class multiplier. These are workload observations, not latency guarantees; filesystem, cache state, row mix and load differ between fixture and field. The estimates below use those baseline observations. Exact read counts are the deterministic acceptance.
 
 ## Slice A: publish once, inventory once per publication, index by identity · `sec:collectionjournal:slice-a`
 
@@ -72,7 +72,7 @@ A one-class fixture predicts only the second-publication saving and must not be 
 
 **Estimate:** three to four hours with the bar. The deploy is the tools install and each door's refresh and restart, after in-flight requests finish.
 
-**Measured result (2026-11-14, field).** A refreshed door's first twenty minutes with one lane live, 46 lock-release lines and no timeout, read helper reads, other inventories and publications per line as filing 6/3/1 at 21.4–25.5 s, effect record 5/1/1 at 18.5–23.6 s, waiting publication 4/1/1 at 14.3–18.1 s, agent record 4/1/1 at 14.9–17.0 s and first mode check 1/1/0 at 3.5–4.4 s, each count constant across every occurrence, with no publication retried.
+**Measured result (field).** A refreshed door's first twenty minutes with one lane live, 46 lock-release lines and no timeout, read helper reads, other inventories and publications per line as filing 6/3/1 at 21.4–25.5 s, effect record 5/1/1 at 18.5–23.6 s, waiting publication 4/1/1 at 14.3–18.1 s, agent record 4/1/1 at 14.9–17.0 s and first mode check 1/1/0 at 3.5–4.4 s, each count constant across every occurrence, with no publication retried.
 
 ## Slice B: one owner read per hold · `sec:collectionjournal:slice-b`
 
@@ -151,7 +151,7 @@ The questions the hold actually asks, and what answers them in the target:
 
 ## Stage 2: the helper answers questions · `sec:collectionjournal:stage-2`
 
-Implementation status and remaining work: (`prob:door:collection-helper-answers-questions-within-a-declared-scope`).
+Implementation status and remaining work: (`prob:door:a-request-commands-work-follows-its-change-and-not-the-collections-size`).
 
 The stored format is unchanged; the protocol is replaced. The helper protocol carries answers, not the collection:
 
@@ -200,7 +200,7 @@ Run retirement archives that run's rows through its per-run membership (the work
 
 ## Stage 5: the door's record projections · `sec:collectionjournal:stage-5`
 
-Implementation status and remaining work: (`prob:door:door-keeps-a-store-of-its-own-records`).
+Implementation status and remaining work: (`prob:door:a-request-commands-work-follows-its-change-and-not-the-collections-size`).
 
 - One canonical record owns each request; local run records become projections instead of a separately authoritative store. This replaces ``door-requests.json`` rewritten whole per commit (``store.rs:1874``, cap ``MAX_RUN_BYTES`` at ``:49``); the chosen direction is (`dec:requeststore:addressed-state-with-serial-commits`).
 - Shapes and the learned index are maintained by applying the changed record, not derived from every run on every commit (``:1838-1846``, ``repair_shapes`` at ``:1783``).

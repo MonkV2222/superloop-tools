@@ -217,7 +217,7 @@ import json, os, sys, tomllib
 assert os.listdir(os.getcwd()) == []
 assert os.stat(os.getcwd()).st_mode & 0o777 == 0o700
 assert sys.argv[sys.argv.index('-s') + 1] == 'read-only'
-assert 'model_reasoning_effort=medium' in sys.argv
+assert sys.argv[sys.argv.index('--effort') + 1] == 'medium'
 assert sys.argv[sys.argv.index('-m') + 1] == 'configured-fixture'
 assert 'shell_tool' in sys.argv and 'plugins' in sys.argv and 'apps' in sys.argv
 assert 'mcp_servers={}' in sys.argv

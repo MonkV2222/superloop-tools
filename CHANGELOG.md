@@ -6,6 +6,108 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-27
+
+**Private Claude accounts.** If a loop already uses private Claude, stay on 0.31.0. Look for `lanes/.claude-private-active` in its entered home. This version cannot migrate that sign-in. Private dispatch would refuse `claude-pool-member-absent`. For all other loops, defer import even if the lane guide describes it. We still need to verify that renewal cannot block import completion or a repeated return. Keep the existing journals separate. Import requires host-held sources and an empty private source.
+
+**Upgrade in this order.** Before building, install exactly `superloop-lint` 0.34.0, select it through `SUPERLOOP_LINTER_BINARY` and implement `Backend::model_source` in custom backends. Stage the verified signed release under `STAGE`. Use the registered name for `LOOP`. Survey with the old programs live. Install while dispatch is paused. After installation, update boxes and doors before resuming other work. See **Host launch and sign-in source** and **Entry composition** in the lane and loop-home guides. Hold affected starts on any unexpected answer.
+
+1. **Before installation** the host account runs `STAGE/bin/superloop-lane check-signin-home --backend claude --all`. Match rows to the registry. Exit 0 confirms the required settings. Exit 1 lists exceptions. On exit 2 correct the invocation or registry. Confirm unused homes with the loop and skip them. At `activity=busy` wait for the client and helpers to finish and survey again. Follow the guide for locks, missing homes and disabled safeguards.
+   - Before the new driver can start ordinary host Claude, reconcile each used home missing rules with `STAGE/bin/superloop-lane prepare-signin-home --backend claude LOOP --reconcile --dry-run`. Review grants in `plan.rules.lists`. A `would replace existing rules` refusal stops a removal. Review the files and replace `--dry-run` with `--expect-digest HEX` from `digest`. Expect `applied` then `exclusions-ready` on resurvey.
+   - Each signing loop marked `signing=check` runs **Signing before custody** itself. Expect `signer present`. Skipping this risks losing signing access.
+   - For `boxed-codex=yes` require `--effort present` from **Boxed Codex image check**. A missing option refuses dispatch. Hold rebuilt boxes through pilot installation.
+   - For door loops finish steps 1–4 of the lane guide’s **Door record and behavior deployment wave** before replacement.
+   - Before dispatch, teach readers to accept `RATE-LIMITED` at exit 1, trailing model fields and shorter Claude session details. Update readers of Claude’s revised diagnostic. Treat reset hints as display text. Check for partial work and keep the thread for resumption. Supply `-m MODEL` for new host Codex runs and the first resume of an older run without a saved selection.
+2. **Install together.** Pause dispatch and stop watchers. Run `superloop-install --map MAP --build-root BUILD --release-tag TAG --release-commit COMMIT`. Require `RUN-REPORT exit=0` and equal hashes from `sha256sum STAGE/bin/superloop-lane "$(command -v superloop-lane)"`. Require a matched lane and entry before any launch or pool command. Restart persistent `superloop-lane driver follow RUN` and `superloop-lane driver status RUN` readers. An old reader can prompt duplicate dispatch. Let running host steps finish under their original driver.
+   - For each box marked `box=yes` run `superloop-lane install --pilot LOOP --dry-run`. Refresh the proxy alone or install the full generation at idle as in the lane guide. Require an unblocked preview with `changed=0`. For every door run `superloop-lane install-door LOOP --dry-run` and complete steps 5–10 of the wave before resuming.
+   - Before using named host steps (`--lane` with `--log`), run `superloop enter LOOP -- /bin/true` once for each loop on the host. Entry creates the `waits` directory. With no open steps, `superloop-lane waits LOOP` then prints `LOOP awaits nothing.` Keep watchers for steps launched without `--lane`. Keep the lane binary beside the entry for session checks.
+   - When replacing permission hooks, drain synchronous classifier calls and switch at a session boundary. The installed hook keeps its journal. No conversion or activation is needed.
+3. **After installation** each loop checks its Podman store at idle before the next reboot. After a reboot the guide requires a previously saved inventory of containers and images. In a fresh `superloop enter LOOP -- /bin/sh` follow **Existing Podman stores** in the loop-home guide. Require `runtime ready` before any move. After reboot a loop can meet exit 125. The boot-ID refusal preserves the store. Follow **If reboot came first**. Skip compute accounts.
+4. **Any time later**, run `superloop-lane prepare-signin-home --backend codex LOOP --reconcile --dry-run` for the SSH keepalive. Review both homes, then replace `--dry-run` with `--expect-digest HEX` using `digest`. Preview again after each apply and expect `changed` to reach zero. Replace managed `Key=value` with `Key value` if refused. Run `ssh -G -F "$HOME/.config/loops/LOOP/BACKEND/ssh_config" NODE-worker` for each managed alias with `BACKEND` set to `claude` and `codex`. Expect `serveraliveinterval 30` and `serveralivecountmax 4`. Review earlier wildcard stanzas if either differs.
+
+### Fixed
+
+- Harvest could bind a later attempt to an old checkpoint after a refused comparison. It now saves agreement and the measured removal plan together. After a refusal, checkpoint changed files and repeat the gate only if no agreement exists. With an earlier agreement, preserve the home and records and follow the lane guide before any new checkpoint.
+
+- Four contention tests could hang when setup failed before a worker reached the barrier. Each worker now reaches the barrier and reports its setup error. If one of these tests now fails, correct the setup fault it names and run it again.
+
+- Git could convert text to CRLF and break byte comparisons. Fresh checkouts now use LF even with `core.autocrlf=true`. Use a fresh checkout for affected tests. Give each byte-exact fixture its own `-text` row.
+
+- Outside Unix, Clippy could reject the file publisher’s inert mode operations. The stubs now state why they share a fallible interface with Unix. Rerun Clippy on the affected target.
+
+- A slow hook run for a refused audience could write a `slow_run` log entry and create a session directory for it. It now leaves neither. No action is needed.
+
+- The owner reconciliation test missed dependencies under `[target]` because `manifest_reach` read only unconditional tables. It now reads them all regardless of the build host. Rerun the test before changing a manifest to settle a mismatch.
+
+- After a workspace action, `requests list`, `wait` and `status` now show the reply’s final write result and timing. Earlier `unknown` results can be permanent if another write already saved them. At idle, follow ``alg:superlooplane:door-rollout-sequence`` in the lane guide. Stop the door service, run `install-door LOOP --dry-run` and `install-door LOOP`, require a second preview with no changes, restart the service and repin each listed run before resumption.
+
+- The private directory stdin test now resolves ``/bin/sh`` so it can check descriptor inheritance on systems without dash. Closes ``prob:gates:fixtures-find-the-posix-shell-instead-of-assuming-dash``.
+
+- The private Claude entry also excludes the registered signing and forge directories from shell and file-tool reads.
+
+- Loop entries put XDG_RUNTIME_DIR on boot-cleared storage. Existing Podman databases can keep both previous paths.
+
+- A signer inside the entry can still use the default GnuPG home. Entries before custody now set `GNUPGHOME` to the registered loop path even when it is absent. (``prob:homes:pre-custody-entry-always-selects-registered-gpg-home``)
+
+- A forgotten lane home keeps a worker sign-in unseen. Census now reports unrecorded lane homes, apparent bytes and projected sign-in markers even for small directories. It follows no links and leaves the homes in place. (``prob:lanes:census-lists-lane-homes-without-reservations``)
+
+- A retired home can keep a worker's sign-in unseen. A hidden projection used to read as `not-visible-to-caller`. Retirement measures worker sign-in entries by metadata through the container namespace when the owner cannot see them. Preview and application identify any retained projection. (``prob:lanes:retirement-sees-a-sign-in-projection-a-killed-helper-left``)
+
+- A watcher that previously gave `usage_error` and `invalid command-line arguments` for a vanished run directory now reports `run_missing` with exit 1. Invalid arguments and ordinary files still give usage errors. (``prob:watchers:worker-monitor-usage-error-after-a-finished-round``)
+
+- A dead driver can read as alive. Driver status, follow, resume and retirement check recorded process start ticks to distinguish a reused PID from a running step. Older locks retain PID-only evidence. (``prob:watchers:driver-follow-review-residuals``)
+
+- The installer contract now exercises a separate shape root on both passes of a staged map installation.
+
+- Codex dispatch now passes `--effort`. After a stop signal the driver keeps warnings in `stderr.txt` and reports the observed exit instead of treating a warning as the cause.
+
+- Missing forge or signing home exclusions now refuse ordinary host Claude dispatch. The check establishes the presence of the rendered entries. Review owner exceptions and project overrides separately. The file tool still lacks an explicit denial for sibling loop homes. Keep access to those paths withheld.
+
+- `superloop-install --destdir /` replaces live files without asking for a release. `superloop-install` refuses `--destdir /` and equivalent `DESTDIR` values with `live_destdir` before writing. Use a separate staging directory for a rehearsal. (``prob:build:install-primitive-follow-ups``)
+
+- For host Claude, the driver ends programs a step leaves in its process group, even after ordinary exit. If permission is denied or reaping reaches its three-second limit, the result stands and the report adds `cleanup=incomplete visible_pids=N`. Before harvest or redispatch the host account checks `ps -e -o pgid,pid,user,stat,comm` for the group in `stderr.txt`. Require a successful listing with full host visibility and no matching PGID. Hold on doubt even at zero visible PIDs. Private entries have two seconds to forward termination. Helpers in the private client’s group can survive ordinary exit. Detached helpers and programs started in another container can survive.
+
+- Worker SSH connections now detect a silent server after about two minutes. (``prob:homes:provisioned-node-stanza-carries-a-keepalive``)
+
+- A door effect with output or input bytes, or with a child's exit status other than the door's refusal status 125, is no longer treated as an unperformed withdrawal when the lane imports it or publishes its effect.
+
+- The Codex driver guide attributed the shared pool writer to the wrong backend. Claude supplies the structured pool state. For host Codex account windows use `pool-state --backend codex LOOP`. Closes ``prob:docs:codex-driver-readme-names-pool-writer``.
+
+### Changed
+
+- Once migration and renewal are safe, a reviewed one-time import moves each Claude member's renewable source into loop-private custody, where selection and per-member usage readings govern dispatch. Keep the hold above. Host Claude and Codex loops that skip import retain their sign-ins. The first private dispatch changes the host `lane-pool.json` to schema 2 with `members` and `legacy`. A private capped-member refusal follows run-directory allocation, names that directory and carries `cause=pool-reading` so the loop can distinguish the prior reading from a tooling fault. A completed first-loop return moves the pool back to its registered host home.
+
+- Codex now prints `RATE-LIMITED` instead of `FAILED` for a terminal usage stop (`spec:output:codex-lane-report`). The report keeps its field order. Compatibility: accept the new verdict at exit 1, check for partial work and keep the thread for resumption. Either boxed client can settle a limited round without a reply. Update readers of Claude’s revised diagnostic. Treat the quoted reset hint in `rate-limit.txt` as display text. A single recognized full window can supply a measured reset.
+
+- Host runs now reuse the recorded model. For a new Codex run or the first resume of an older one, supply `-m MODEL`. Older Claude and Agy runs adopt the last observed model. Use `-m change:MODEL` to replace a selection or repair a damaged record. Drivers refuse a failed step-policy write before spawning. Report readers should allow the trailing model fields and shorter Claude session details. Custom backends now supply `Backend::model_source`.
+
+### Added
+
+- With `--lane` and `--log`, `driver-host` records the run and deadline before launching a detached host step. Named continuations reject reused steps before registration. The host checks the effective directory even when `--step-letter-sha256` precedes it in the ordinary form. Owners can take an investigated uncertain result by explicit confirmation. `superloop-lane waits` lists named host steps across restarts. Take an ended step with `seen` and remove it from the list with `close`. `superloop-lane wait` returns a batch for the loop, `later` renews a live check, and `waits LOOP --summary` gives the session its coverage line.
+
+- [The security guide](https://github.com/coraxloop/superloop-tools/blob/main/SECURITY.md) explains when to report privately and what to leave out.
+
+- The [contributing guide](https://github.com/coraxloop/superloop-tools/blob/main/CONTRIBUTING.md) explains how to report a fault, suggest a change or offer a fix and what replies to expect.
+
+- The README explains how to judge a change first needed on another system and how tools find files and programs without guessing their paths.
+
+- Library callers can look up an indexed approval by address without consuming it and record ordinary verdicts in a separate private stream.
+
+- Read the plan and backlog beside the installed changelog to see what comes next and find reported problems by the words on screen. Search the installed backlog decisions by an old label to see what happened to it.
+
+- If an interruption leaves you reconstructing which steps were running, start with `waits LOOP` for named host steps. The recovery design (``open:lanes:wait-and-step-recovery-design``) separates launch receipts from resuming the worker. Follow the remaining recovery work in the plan.
+
+- Since 0.31.0, 74 work items entered the backlog and 292 left it. The ten chapters now group 311 remaining items by what can be settled together.
+
+- Run `pool-state --backend codex LOOP` to see the last account windows saved by host Codex. After switching sign-ins, use only a reading from a step started after the switch. The default Claude JSON stays unchanged.
+
+- Codex can select the newest listed model in a family once. Use `-m series:sol` on the host or `Model: series:sol` in a boxed letter (`--model series:sol` if omitted). A missing or invalid catalogue gives `model-catalogue`. No match or a tie at the newest version gives `model-series-unresolved`. Dispatch checks the cache again after a dry run. Later steps keep the literal across catalogue updates. Host reports include `model_catalogue_fetched_at` on selection. Boxed launches keep that evidence in the launch report. An older host driver treats a series record as damaged. Use `-m change:MODEL` to resume with a literal.
+
+### Known limits
+
+- A failed settings write can leave a prepared step unable to resume. The next resume fails with `MissingReport`. This remains open (`prob:lanelifecycle:recover-prepared-settings-publication-failure`). See ``prob:lifecycle:recover-prepared-settings-publication-failure``.
+- After a completed first-loop pool return, a second import is unsupported. The settled host import journal and private pool records require a reviewed reset before another move.
+
 ## [0.31.0] - 2026-12-23
 
 ### Fixed
@@ -951,7 +1053,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Notice in-place repairs of refused mail, reconsider missed changes hourly, and leave not-yet-due refused senders out of unrelated wakes (``proto:loophome:mail-change-wakeup``).
 
-- Make the door admission final-interval test use a controlled clock, so a stalled test cannot skip its release event. Production keeps the same real-clock budget and polling order (`prob:gates:load-sensitive-tests-made-deterministic`).
+- Make the door admission final-interval test use a controlled clock, so a stalled test cannot skip its release event. Production keeps the same real-clock budget and polling order (``prob:gates:load-sensitive-tests-made-deterministic``).
 
 - A refused resumed launch before driver dispatch restores its original settled reservation and permits the same round name to be retried only when process absence is proven and the attempt's own files are removed. The refusal ends with `rollback: restored` or `retained:` and a reason; for `retained:`, leave the run and its files alone: nothing yet recovers a retained attempt, a crash during a resumed launch or a run stranded before this change. Derived environment and credential refreshes are kept. The preparing record includes the settled bytes, so a settled record above about half the 4 MiB bound refuses to resume with `round-rollback: preparing reservation is N bytes; limit is 4194304 bytes`. The helper-parent update takes the mailbox lock, and refusal evidence is written before absence checks, as `.round-refusal-RUN-NONCE.json` in the runs root, which retirement does not yet inventory; rollback's raw records use the placement-aware reader. Compatibility: the added reservation members are accepted by existing readers; a running launcher keeps its old code (``test:unit:live-round-rollback-restores-exact-bytes-last``; ``test:unit:live-round-rollback-waits-for-process-absence``; ``test:unit:live-round-parent-publication-takes-mailbox-lock``; ``test:unit:live-round-before-image-preserves-placement-floor``; ``test:unit:live-round-raw-reader-preserves-placement-floor``).
 
@@ -1021,13 +1123,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - The release suite (`meson test --suite release`) now refuses a build whose record names a compiler or wrapper override, even an empty one: `RUSTC`, `RUSTC_WRAPPER` or `RUSTC_WORKSPACE_WRAPPER`, their `CARGO_BUILD_` forms, or `rustc`, `rustc-wrapper` or `rustc-workspace-wrapper` under `[build]` in a Cargo configuration the build read, a compiler cache wrapper included. Unset the variable or remove the key, then remove the build directory's `workspace-build.json` before building. Compiler flags are now read with each Cargo source's own token boundaries, so a unit separator inside plain `RUSTFLAGS` no longer hides `--cfg test`, and no path is parsed as shell syntax (``test:integration:test-release-flag-sources``).
 
-- Request-schema conversion (`superloop-lane requests rewrite`) now refuses a custody file whose converted form exceeds the 8 MiB run-file limit in both the dry run and the apply, before writing custody or a pending journal; the apply previously wrote the pending journal and the custody files before it and then stopped at that file, leaving a conversion that every resume refused. The refusal (`requests-rewrite-refusal`) names the custody file, its converted bytes and the limit, and exactly 8 MiB is accepted. A conversion an earlier build left stopped at such a file now refuses before any further write and cannot complete with this release; keep its journal and custody files as they are (``test:unit:rewrite-checks-converted-custody-byte-bound-before-publication``).
+- Request-schema conversion (`superloop-lane requests rewrite`) now refuses a custody file whose converted form exceeds the 1 MiB run-file limit in both the dry run and the apply, before writing custody or a pending journal; the apply previously wrote the pending journal and the custody files before it and then stopped at that file, leaving a conversion that every resume refused. The refusal (`requests-rewrite-refusal`) names the custody file, its converted bytes and the limit, and exactly 1 MiB is accepted. A conversion an earlier build left stopped at such a file now refuses before any further write and cannot complete with this release; keep its journal and custody files as they are (``test:unit:rewrite-checks-converted-custody-byte-bound-before-publication``).
 
 - The release suite (`meson test --suite release`) now refuses unless the build directory's `workspace-build.json`, written by the workspace build itself, lists exactly the scanned binaries with their sizes and SHA-256 digests and records no `--test`, `--cfg test` or `--cfg=test` in the compiler-flag variables or the Cargo configuration that build read; Python optimization settings no longer remove its checks, and Meson's timeout now also stops the compiler processes the test starts. A retained build directory writes the record at its first build after this change; after changing compiler flags, wrappers or the toolchain for a retained build directory, remove its `workspace-build.json` before building so that the workspace build runs again and records them. The record stays in the build directory and is not installed (``test:integration:test-release-build-record``; ``test:integration:test-release-admission``).
 
 - Request-schema conversion (`superloop-lane requests rewrite`) now refuses a helper collection whose commit input exceeds the helper's 64 MiB input cap in both the dry run and the apply, before writing custody or a pending journal, even when applying an older preview; the refusal names the collection, the measured bytes and the cap (``test:unit:rewrite-refuses-helper-input-before-publication``).
 
-- Request-schema conversion (`superloop-lane requests rewrite`) now admits plans up to 128 MiB, up from 32 MiB, so loops with larger retired request stores can preview and apply their conversion; a loop whose preview was refused with `plan exceeds bound` reruns the dry run, and oversized-plan refusals now report the measured bytes and bound. Record shapes and the door and helper readers are unchanged (``test:unit:rewrite-converts-plan-above-old-bound``; ``test:unit:rewrite-plan-bound-reports-measured-bytes``).
+- Request-schema conversion (`superloop-lane requests rewrite`) now admits plans up to 121 MiB, up from 32 MiB, so loops with larger retired request stores can preview and apply their conversion; a loop whose preview was refused with `plan exceeds bound` reruns the dry run, and oversized-plan refusals now report the measured bytes and bound. Record shapes and the door and helper readers are unchanged (``test:unit:rewrite-converts-plan-above-old-bound``; ``test:unit:rewrite-plan-bound-reports-measured-bytes``).
 
 - The generic repository's public pack verifies: its root documentation partition owns the generated ``docs/public-pack-provenance.toml``, and its publication manifest classifies that member with a reserved exact row and declares the unpublished-label register through `public.unpublished`, which the public-set readers released in 0.4.2 accept. With those declarations, the pack and linter built for this closure passed all eight verification checks against the supplied 41-entry external register with zero occurrences (``prob:pack:pack-verify-burn-evidence-rule``).
 
@@ -1680,7 +1782,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `superloop-claude-hook` and `permission-triage-hook` for handling harness events and command permissions.
 - GPL-3.0-or-later code and CC0-1.0 documents, with no backwards compatibility before 1.0.
 
-[Unreleased]: https://github.com/coraxloop/superloop-tools/compare/v0.31.0...HEAD
+[Unreleased]: https://github.com/coraxloop/superloop-tools/compare/v0.34.0...HEAD
+[0.34.0]: https://github.com/coraxloop/superloop-tools/compare/v0.31.0...v0.34.0
 [0.31.0]: https://github.com/coraxloop/superloop-tools/compare/v0.30.1...v0.31.0
 [0.30.1]: https://github.com/coraxloop/superloop-tools/compare/v0.30.0...v0.30.1
 [0.30.0]: https://github.com/coraxloop/superloop-tools/compare/v0.29.0...v0.30.0

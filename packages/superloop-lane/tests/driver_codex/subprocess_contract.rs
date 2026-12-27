@@ -20,6 +20,282 @@ const RUNTIME_DIAGNOSTIC: &[u8] = b"codex-lane: runtime_failure: lane execution 
 const INTERNAL_DIAGNOSTIC: &[u8] = b"codex-lane: internal_failure: unexpected internal failure\n";
 
 /// # Panics
+/// Panics if the host re-resolves a saved family or selects a hidden or tied row.
+/// ´test:integration:codex-series-selection-survives-catalogue-replacement´
+#[test]
+fn codex_series_selection_survives_catalogue_replacement() {
+    let harness = Harness::new("series");
+    let command = harness.command();
+    let driver = Path::new(command.get_program());
+    let cache = harness.home().join(".codex/models_cache.json");
+    fs::create_dir_all(cache.parent().expect("home")).expect("catalogue home");
+    let target = harness.repo().join("runs/retry-series");
+    let start = |name: &str, model: &str| {
+        let mut command = harness.command_without_model(driver, "start");
+        if name == "retry-series" {
+            command.arg("-d").arg(&target);
+        }
+        command
+            .env("ORACLE_EXIT", "0")
+            .args(["-t60", "-n", name, "-m", model]);
+        output(&mut command, &[OsStr::new("hello")])
+    };
+    let missing = start("retry-series", "series:sol");
+    assert!(String::from_utf8_lossy(&missing.stdout).contains("refusal=model-catalogue"));
+    assert!(!target.exists());
+    assert!(start("literal", "literal").status.success());
+    for bytes in [
+        "{",
+        r#"{"models":[],"models":[],"client_version":"1","fetched_at":"2020-01-01T00:00:00Z"}"#,
+        r#"{"models":[],"client_version":2,"fetched_at":"bad"}"#,
+    ] {
+        fs::write(&cache, bytes).expect("invalid cache");
+        assert!(
+            String::from_utf8_lossy(&start("invalid", "series:sol").stdout)
+                .contains("refusal=model-catalogue")
+        );
+    }
+    fs::write(&cache, vec![b' '; 4 * 1024 * 1024 + 1]).expect("oversized cache");
+    assert!(
+        String::from_utf8_lossy(&start("large", "series:sol").stdout)
+            .contains("refusal=model-catalogue")
+    );
+    for selector in ["series:", "series:SOL", "series:a.b", "change:series:sol"] {
+        assert!(
+            String::from_utf8_lossy(&start("bad", selector).stdout)
+                .contains("refusal=model-selector-invalid")
+        );
+    }
+    let publish = |names: &[&str]| {
+        let models = names
+            .iter()
+            .map(|name| serde_json::json!({"slug":name,"visibility":"list"}))
+            .collect::<Vec<_>>();
+        let mut value = serde_json::json!({"models":models,"client_version":"1","fetched_at":"2020-01-01T00:00:00Z"});
+        value["models"]
+            .as_array_mut()
+            .expect("rows")
+            .push(serde_json::json!({"slug":"gpt-99-sol","visibility":"hide"}));
+        fs::write(&cache, value.to_string()).expect("publish cache");
+    };
+    for rows in [vec!["gpt-6-astra"], vec!["gpt-6-sol", "gpt-6.0-sol"]] {
+        publish(&rows);
+        assert!(
+            String::from_utf8_lossy(&start("retry-series", "series:sol").stdout)
+                .contains("refusal=model-series-unresolved")
+        );
+    }
+    publish(&["gpt-6-sol", "gpt-6.0-sol", "gpt-6.2-sol", "gpt-6.10-sol"]);
+    assert!(!target.exists());
+    let first = start("retry-series", "series:sol");
+    assert!(first.status.success(), "{first:?}");
+    assert!(String::from_utf8_lossy(&first.stdout).ends_with(" model=gpt-6.10-sol model_requested=series:sol model_catalogue_fetched_at=2020-01-01T00:00:00Z\n"));
+    publish(&["gpt-7-sol"]);
+    let run = target;
+    let mut resume = harness.command_without_model(driver, "resume");
+    resume
+        .env("ORACLE_EXIT", "0")
+        .args(["-t60", "-rsession-1", "-d"])
+        .arg(run)
+        .args(["-nnext", "-mseries:sol"]);
+    let result = output(&mut resume, &[OsStr::new("hello")]);
+    assert!(result.status.success(), "{result:?}");
+    assert!(
+        String::from_utf8_lossy(&result.stdout)
+            .ends_with(" model=gpt-6.10-sol model_requested=series:sol\n")
+    );
+    assert!(String::from_utf8_lossy(&harness.read("argv")).contains("-m\ngpt-6.10-sol\n"));
+}
+
+/// # Panics
+/// Panics if a refused selector allocates a fresh directory or consumes its name.
+/// ´test:integration:host-model-selector-refusal-preserves-fresh-name´
+#[test]
+fn host_model_selector_refusal_preserves_fresh_name() {
+    let harness = Harness::new("model-refusal");
+    let default_command = harness.command();
+    let driver = Path::new(default_command.get_program());
+    let mut missing = harness.command_without_model(driver, "start");
+    let result = output(
+        &mut missing,
+        &[
+            OsStr::new("-t60"),
+            OsStr::new("-nmissing"),
+            OsStr::new("hello"),
+        ],
+    );
+    assert_eq!(result.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&result.stdout).contains("refusal=model-required"));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("model-required:"));
+    assert_eq!(harness.read("argv"), b"");
+    assert!(!harness.run_dir("missing").exists());
+    let mut corrected = harness.command_without_model(driver, "start");
+    corrected.env("ORACLE_EXIT", "0");
+    let result = output(
+        &mut corrected,
+        &[
+            OsStr::new("-t60"),
+            OsStr::new("-nmissing"),
+            OsStr::new("-mcorrected"),
+            OsStr::new("hello"),
+        ],
+    );
+    assert!(result.status.success(), "{result:?}");
+    assert!(
+        harness
+            .run_dir("missing")
+            .join("model-selection.json")
+            .exists()
+    );
+
+    for (name, model) in [("fresh-change", "change:new"), ("series", "series:INVALID")] {
+        let mut invalid = harness.command_without_model(driver, "start");
+        invalid.args(["-t60", "-n", name, "-m", model]);
+        let result = output(&mut invalid, &[OsStr::new("hello")]);
+        assert_eq!(result.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&result.stdout).contains("refusal=model-selector-invalid"));
+        assert!(String::from_utf8_lossy(&result.stderr).contains("model-selector-invalid:"));
+        assert!(!harness.run_dir(name).exists());
+    }
+}
+
+/// # Panics
+/// Panics if selection is missing or changes without an explicit request.
+/// ´test:integration:host-model-selection-controls-child-arguments´
+#[test]
+fn host_model_selection_controls_child_arguments() {
+    let harness = Harness::new("model-selection");
+    let default_command = harness.command();
+    let driver = Path::new(default_command.get_program());
+    let marker = harness.root().join("child-model-record.json");
+    let mut fresh = harness.command_without_model(driver, "start");
+    fresh
+        .env("ORACLE_MODEL_RECORD", &marker)
+        .env("ORACLE_EXIT", "0");
+    let result = output(
+        &mut fresh,
+        &[
+            OsStr::new("-t60"),
+            OsStr::new("-moriginal"),
+            OsStr::new("-nfirst"),
+            OsStr::new("hello"),
+        ],
+    );
+    assert!(result.status.success(), "{result:?}");
+    let run_dir = harness.run_dir("first");
+    assert!(String::from_utf8_lossy(&result.stdout).ends_with(" model=original\n"));
+    let path = run_dir.join("model-selection.json");
+    assert_eq!(
+        fs::read(&path).expect("selection"),
+        fs::read(&marker).expect("selection before child")
+    );
+    let record = |model: &str, requested: &str| serde_json::json!({"model":model,"requested":requested,"basis":"driver","catalogue":null});
+    fs::write(&path, record("concrete", "original").to_string()).expect("alias evidence");
+    let resume = |name: &str, model: Option<&str>| {
+        let mut command = harness.command_without_model(driver, "resume");
+        command
+            .env("ORACLE_EXIT", "0")
+            .args(["-t60", "-r", "session-1", "-d"])
+            .arg(&run_dir)
+            .args(["-n", name]);
+        if let Some(model) = model {
+            command.args(["-m", model]);
+        }
+        output(&mut command, &[OsStr::new("hello")])
+    };
+    for (name, request) in [
+        ("omitted", None),
+        ("equal", Some("concrete")),
+        ("spelling", Some("original")),
+    ] {
+        let result = resume(name, request);
+        assert!(result.status.success(), "{result:?}");
+        assert!(String::from_utf8_lossy(&harness.read("argv")).contains("-m\nconcrete\n"));
+        assert!(
+            String::from_utf8_lossy(&result.stdout)
+                .ends_with(" model=concrete model_requested=original\n")
+        );
+    }
+    let result = resume("mismatch", Some("different"));
+    assert_eq!(result.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&result.stdout).contains("refusal=model-resume-mismatch"));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("model-resume-mismatch:"));
+    assert!(
+        String::from_utf8_lossy(&result.stdout)
+            .ends_with(" refusal=model-resume-mismatch model=concrete model_requested=original\n")
+    );
+    assert!(resume("mismatch", Some("concrete")).status.success());
+    let result = resume("change", Some("change:new"));
+    assert!(result.status.success(), "{result:?}");
+    assert!(
+        String::from_utf8_lossy(&result.stdout)
+            .ends_with(" model=new model_changed_from=concrete\n")
+    );
+    let changed = fs::read(&path).expect("replacement");
+    let value: serde_json::Value = serde_json::from_slice(&changed).expect("record JSON");
+    assert_eq!(value["model"], "new");
+    assert_eq!(value["changed_from"], "concrete");
+    assert_eq!(value["changed_step"], "change");
+    let repeated = resume("repeat", Some("change:new"));
+    assert!(repeated.status.success());
+    assert!(String::from_utf8_lossy(&repeated.stdout).ends_with(" model=new\n"));
+    assert_eq!(fs::read(&path).expect("unchanged record"), changed);
+    fs::remove_file(&path).expect("simulate legacy run");
+    assert_eq!(resume("legacy-omitted", None).status.code(), Some(2));
+    assert!(resume("legacy-omitted", Some("legacy")).status.success());
+    let adopted: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).expect("adopted record")).expect("JSON record");
+    assert_eq!(adopted["basis"], "caller-adopted");
+    fs::write(&path, b"invalid").expect("malformed record");
+    let result = resume("malformed", None);
+    assert_eq!(result.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("settings-evidence:"));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("model-selection.json"));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("-m change:MODEL"));
+    let recovered = resume("malformed", Some("change:recovered"));
+    assert!(recovered.status.success(), "{recovered:?}");
+    assert!(
+        String::from_utf8_lossy(&recovered.stdout)
+            .ends_with(" model=recovered model_changed_from=unknown\n")
+    );
+}
+
+/// # Panics
+/// Panics if a change published before preparation is lost or reported twice.
+/// ´test:integration:codex-unprepared-model-change-is-reported-on-next-step´
+#[test]
+fn codex_unprepared_model_change_is_reported_on_next_step() {
+    let harness = Harness::new("pending-model-change");
+    let run = harness.seed_resume("run", b"0\n");
+    let path = run.join("model-selection.json");
+    fs::write(&path, br#"{"model":"new","requested":"new","basis":"driver","catalogue":null,"changed_from":"old","changed_step":"lost"}"#).expect("change before preparation");
+    fs::write(run.join(".codex-lane.lock"), b"4294967295\n")
+        .expect("dead holder before preparation");
+    let command = harness.command();
+    let driver = Path::new(command.get_program());
+    for (name, suffix) in [
+        ("next", " model=new model_changed_from=old\n"),
+        ("later", " model=new\n"),
+    ] {
+        let mut resume = harness.command_without_model(driver, "resume");
+        resume
+            .env("ORACLE_EXIT", "0")
+            .args(["-t60", "-r", "session-1", "-d"])
+            .arg(&run)
+            .args(["-n", name]);
+        let result = output(&mut resume, &[OsStr::new("hello")]);
+        assert!(result.status.success(), "{result:?}");
+        assert!(
+            String::from_utf8_lossy(&result.stdout).ends_with(suffix),
+            "{result:?}"
+        );
+    }
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(path).expect("selection")).expect("JSON selection");
+    assert_eq!(record["changed_step"], "next");
+}
+
+/// # Panics
 /// Panics if a missing fixture registry changes the driver's fallback or
 /// prevents the backend from running after its priority warning.
 /// ´test:integration:driver-priority-unresolved-registry-continues´
@@ -124,10 +400,32 @@ fn boxed_codex_charter_is_not_observable_from_driver() {
     let harness = Harness::new("boxed-charter-observation");
     let mut command = harness.command();
     suspend_helper_runtime(&harness, &mut command);
+    let runtime_argv = harness.repo().join("runs/box/launch/runtime.argv");
+    fs::write(
+        &runtime_argv,
+        replace_all(
+            fs::read(&runtime_argv).expect("runtime vector"),
+            b"20260828T120000Z-lane",
+            b"20260828T120000Z-dispatch",
+        ),
+    )
+    .expect("dispatch runtime vector");
     command.env_remove("CODEX_HOME");
-    let result = output(&mut command, &[OsStr::new("-t60"), OsStr::new("prompt")]);
+    let result = output(
+        &mut command,
+        &[
+            OsStr::new("-t60"),
+            OsStr::new("-ndispatch"),
+            OsStr::new("-mmanaged-model"),
+            OsStr::new("-ehigh"),
+            OsStr::new("prompt"),
+        ],
+    );
     assert_eq!(result.status.code(), Some(0), "{result:?}");
-    let boxed_run = harness.repo().join("runs/box/20260828T120000Z-lane");
+    let boxed_run = harness.repo().join("runs/box/20260828T120000Z-dispatch");
+    let report =
+        fs::read_to_string(boxed_run.join("run-report.txt")).expect("first managed report");
+    assert!(report.ends_with(" model=managed-model\n"), "{report}");
     let saved: serde_json::Value = serde_json::from_slice(
         &fs::read(boxed_run.join("backend-settings.json")).expect("boxed evidence"),
     )
@@ -502,7 +800,7 @@ fn attempt_wall_reaches_the_driver_report_as_a_failure() {
         .expect("box directory")
         .join("20260828T120000Z-wall");
     let expected = format!(
-        "RUN-REPORT lane=wall exit=1 wall=0s budget=2s verdict=FAILED dir={} cause=attempt-wall attempt_elapsed_seconds=9 attempt_bound_seconds=8\n",
+        "RUN-REPORT lane=wall exit=1 wall=0s budget=2s verdict=FAILED dir={} cause=attempt-wall attempt_elapsed_seconds=9 attempt_bound_seconds=8 model=fixture-model\n",
         directory.display()
     );
     assert_eq!(without_settings(&result.stdout), expected.as_bytes());
@@ -540,7 +838,7 @@ fn host_child_neither_receives_nor_publishes_an_attempt_end() {
         b"attempt-wall wall_seconds=9 bound_seconds=8\n"
     );
     let expected = format!(
-        "RUN-REPORT lane=host exit=1 wall=0s budget=2s verdict=FAILED dir={} cause=client-ended-without-turn-result client_status=runtime-exit-1 client_cause=unknown-to-driver\n",
+        "RUN-REPORT lane=host exit=1 wall=0s budget=2s verdict=FAILED dir={} cause=client-ended-without-turn-result client_status=runtime-exit-1 client_cause=unknown-to-driver model=fixture-model\n",
         directory.display()
     );
     assert_eq!(without_settings(&result.stdout), expected.as_bytes());
@@ -599,10 +897,17 @@ fn without_settings(bytes: &[u8]) -> Vec<u8> {
         let digest = fields
             .split(" settings_sha256=")
             .nth(1)
-            .expect("settings digest");
+            .expect("settings digest")
+            .split_whitespace()
+            .next()
+            .expect("digest word");
         assert_eq!(digest.len(), 64);
         assert!(digest.bytes().all(|byte| byte.is_ascii_hexdigit()));
-        result.drain(start..end);
+        let settings_end = start
+            + fields.find(" settings_sha256=").expect("digest field")
+            + " settings_sha256=".len()
+            + digest.len();
+        result.drain(start..settings_end);
     }
     result
 }
@@ -1324,7 +1629,7 @@ fn the_awake_clock_not_the_boot_clock_drives_step_budget() {
     );
 
     assert_eq!(result.status.code(), Some(0));
-    let expected = b"RUN-REPORT lane=lane exit=0 wall=Ns budget=1s verdict=ok dir=$RUN_DIR\n";
+    let expected = b"RUN-REPORT lane=lane exit=0 wall=Ns budget=1s verdict=ok dir=$RUN_DIR model=fixture-model\n";
     assert_eq!(normalize(&harness, &run_dir, &result.stdout), expected);
 }
 
@@ -1614,7 +1919,7 @@ fn suspend_divergence_is_data_beside_the_earned_verdict() {
     assert_eq!(result.status.code(), Some(0));
     assert_eq!(result.stderr, Vec::<u8>::new());
     let expected =
-        b"RUN-REPORT lane=lane exit=0 wall=Ns budget=60s verdict=ok suspend_gap=900s dir=$RUN_DIR\n";
+        b"RUN-REPORT lane=lane exit=0 wall=Ns budget=60s verdict=ok suspend_gap=900s dir=$RUN_DIR model=fixture-model\n";
     assert_eq!(normalize(&harness, &run_dir, &result.stdout), expected);
     assert_eq!(
         normalize(
@@ -2187,11 +2492,13 @@ fn model_capacity_stops_at_the_fourth_attempt() {
         .split(" settings_sha256=")
         .nth(1)
         .expect("settings digest")
-        .trim();
+        .split_whitespace()
+        .next()
+        .expect("digest word");
     assert_eq!(
         report,
         format!(
-            "RUN-REPORT lane=lane exit=1 wall=420s budget=600s verdict=FAILED dir={} capacity_attempts=4 capacity_waits=60,120,240s cause=model-at-capacity backend_program={} settings={} settings_sha256={digest}\n",
+            "RUN-REPORT lane=lane exit=1 wall=420s budget=600s verdict=FAILED dir={} capacity_attempts=4 capacity_waits=60,120,240s cause=model-at-capacity backend_program={} settings={} settings_sha256={digest} model=fixture-model\n",
             run_dir.display(),
             evidence["program"].as_str().expect("program"),
             evidence["settings"]["path"].as_str().expect("path")
@@ -2406,7 +2713,7 @@ fn budget_expiry_leaves_codex_running_until_natural_completion() {
     let result = driver.wait_with_output().expect("natural completion");
     assert_eq!(result.status.code(), Some(0));
     let expected =
-        b"RUN-REPORT lane=lane exit=0 wall=Ns budget=10s verdict=OVER-BUDGET dir=$RUN_DIR\n";
+        b"RUN-REPORT lane=lane exit=0 wall=Ns budget=10s verdict=OVER-BUDGET dir=$RUN_DIR model=fixture-model\n";
     assert_eq!(normalize(&harness, &run_dir, &result.stdout), expected);
     assert_eq!(
         normalize(
@@ -2566,7 +2873,7 @@ fn codex_a_finished_turn_can_idle_past_budget_and_exit_naturally() {
 
     assert_eq!(result.status.code(), Some(0));
     let expected =
-        b"RUN-REPORT lane=lane exit=0 wall=Ns budget=1s verdict=OVER-BUDGET dir=$RUN_DIR\n";
+        b"RUN-REPORT lane=lane exit=0 wall=Ns budget=1s verdict=OVER-BUDGET dir=$RUN_DIR model=fixture-model\n";
     assert_eq!(normalize(&harness, &run_dir, &result.stdout), expected);
     assert_eq!(
         normalize(
@@ -2644,7 +2951,7 @@ fn codex_a_driver_asked_to_stop_takes_its_child_with_it() {
         .expect("codex-lane subprocess ends");
 
     assert_eq!(result.status.code(), Some(1));
-    let expected = b"RUN-REPORT lane=lane exit=1 wall=Ns budget=10s verdict=FAILED dir=$RUN_DIR cause=driver-signal-SIGTERM\n";
+    let expected = b"RUN-REPORT lane=lane exit=1 wall=Ns budget=10s verdict=FAILED dir=$RUN_DIR cause=driver-signal-SIGTERM model=fixture-model\n";
     assert_eq!(normalize(&harness, &run_dir, &result.stdout), expected);
     assert!(
         !Path::new("/proc").join(child.to_string()).exists(),
@@ -3102,8 +3409,159 @@ fn undeclared_child_status_is_mapped_to_shared_failure() {
     );
 
     assert_eq!(result.status.code(), Some(1));
-    let expected = b"RUN-REPORT lane=lane exit=1 wall=Ns budget=60s verdict=FAILED dir=$RUN_DIR cause=client-ended-without-turn-result client_status=runtime-exit-7 client_cause=unknown-to-driver\n";
+    let expected = b"RUN-REPORT lane=lane exit=1 wall=Ns budget=60s verdict=FAILED dir=$RUN_DIR cause=client-ended-without-turn-result client_status=runtime-exit-7 client_cause=unknown-to-driver model=fixture-model\n";
     assert_eq!(normalize(&harness, &run_dir, &result.stdout), expected);
+
+    let signal = Harness::new("signaled-client");
+    let mut command = signal.command();
+    command.env("ORACLE_MODE", "killed-after-warning");
+    let result = output(&mut command, &[OsStr::new("-t60"), OsStr::new("prompt")]);
+    assert_eq!(result.status.code(), Some(1));
+    let report = String::from_utf8_lossy(&result.stdout);
+    assert!(report.contains("client_status=signal-9"), "{report}");
+    assert!(!report.contains("vendor deprecation warning"));
+    assert!(!String::from_utf8_lossy(&result.stderr).contains("vendor deprecation warning"));
+}
+
+fn check_unrelated_failure() {
+    let harness = Harness::new("full-account");
+    let run = harness.run_dir("lane");
+    let mut command = harness.command();
+    command.env("ORACLE_MODE", "full-account");
+    let result = output(
+        &mut command,
+        &[OsStr::new("-t"), OsStr::new("60"), OsStr::new("prompt")],
+    );
+    assert!(String::from_utf8_lossy(&result.stdout).contains("verdict=FAILED"));
+    assert!(!run.join("rate-limit.txt").exists());
+    let reading = fs::read_to_string(run.join("codex-reading.json")).expect("reading");
+    assert!(reading.contains("10080"), "{reading}");
+}
+
+/// ´test:integration:series-usage-stop-keeps-report-order´
+#[test]
+fn series_usage_stop_keeps_report_order() {
+    let harness = Harness::new("series-stop");
+    let cache = harness.home().join(".codex/models_cache.json");
+    fs::create_dir_all(cache.parent().expect("home")).expect("catalogue home");
+    let catalogue = serde_json::json!({"models":[{"slug":"gpt-6.10-sol","visibility":"list"}],"client_version":"1","fetched_at":"2020-01-01T00:00:00Z"});
+    fs::write(cache, catalogue.to_string()).expect("catalogue");
+    let default = harness.command();
+    let mut command = harness.command_without_model(Path::new(default.get_program()), "start");
+    command
+        .env("ORACLE_MODE", "usage-stop")
+        .env("ORACLE_EXIT", "1")
+        .env(
+            "ORACLE_STREAM",
+            r#"{"type":"turn.failed","error":{"message":"You've hit your usage limit."}}"#,
+        )
+        .args(["-t60", "-nlimited", "-mseries:sol"]);
+    let result = output(&mut command, &[OsStr::new("prompt")]);
+    assert_eq!(result.status.code(), Some(1));
+    let report = String::from_utf8_lossy(&result.stdout);
+    let (_, after_verdict) = report
+        .split_once(" verdict=RATE-LIMITED ")
+        .expect("verdict");
+    let (_, after_cause) = after_verdict
+        .split_once("cause=rate-limit ")
+        .expect("cause");
+    assert!(after_cause.ends_with(" model=gpt-6.10-sol model_requested=series:sol model_catalogue_fetched_at=2020-01-01T00:00:00Z\n"), "{report}");
+}
+
+/// A usage stop may follow work even when the client exits successfully.
+/// ´test:integration:codex-usage-stop-preserves-client-text´
+#[test]
+fn codex_usage_stop_preserves_client_text() {
+    check_unrelated_failure();
+    let pair = r#"{"type":"error","message":"You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 26th, 2026 9:58 PM."}
+{"type":"turn.failed","error":{"message":"You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 26th, 2026 9:58 PM."}}"#;
+    for (suffix, expected) in [
+        (" Try again at 9:58 PM.", "Try again at 9:58 PM"),
+        ("", "Reset unknown."),
+    ] {
+        let harness = Harness::new("short-stop");
+        let run = harness.run_dir("lane");
+        let stream = serde_json::json!({"type":"turn.failed","error":{"message":format!("You've hit your usage limit.{suffix}")}});
+        let mut command = harness.command();
+        command
+            .env("ORACLE_MODE", "usage-stop")
+            .env("ORACLE_EXIT", "1")
+            .env("ORACLE_STREAM", stream.to_string());
+        let result = output(
+            &mut command,
+            &[OsStr::new("-t"), OsStr::new("60"), OsStr::new("prompt")],
+        );
+        assert!(String::from_utf8_lossy(&result.stderr).contains(expected));
+        let sidecar = fs::read_to_string(run.join("rate-limit.txt")).expect("stop");
+        assert_eq!(sidecar.contains("reset_hint"), !suffix.is_empty());
+        assert!(!harness.root().join("codex-home/lane-pool.json").exists());
+    }
+    for limited in [true, false] {
+        let harness = Harness::new("resume-stop");
+        let previous = format!(
+            "{}\n{}\n{pair}\n",
+            r#"{"type":"thread.started","thread_id":"session-1"}"#,
+            r#"{"type":"item.completed","item":{"type":"agent_message","text":"old"}}"#
+        );
+        let run = harness.seed_resume("run", format!("{}\n", previous.len()).as_bytes());
+        fs::write(run.join("events.jsonl"), previous).expect("prior events");
+        fs::write(run.join("rate-limit.txt"), "status=rejected\n").expect("prior");
+        let mut command = harness.command();
+        command
+            .env("ORACLE_MODE", "usage-stop")
+            .env("ORACLE_EXIT", "1")
+            .env("ORACLE_STREAM", if limited { pair } else { "{}" });
+        let result = output(
+            &mut command,
+            &[
+                OsStr::new("-t"),
+                OsStr::new("60"),
+                OsStr::new("-r"),
+                OsStr::new("session-1"),
+                OsStr::new("-d"),
+                argument(&run),
+                OsStr::new("-n"),
+                OsStr::new("work"),
+                OsStr::new("PROCEED"),
+            ],
+        );
+        let diagnostic = String::from_utf8_lossy(&result.stderr);
+        if limited {
+            let (_, rest) = diagnostic.split_once("rate_limited:").expect("limit");
+            assert!(rest.contains("step_message_withheld"), "{diagnostic}");
+        } else {
+            assert!(String::from_utf8_lossy(&result.stdout).contains("verdict=FAILED"));
+            assert!(!run.join("rate-limit.txt").exists());
+        }
+    }
+    for exit in ["0", "1"] {
+        for count in [1, 2] {
+            let harness = Harness::new("usage-stop");
+            let run = harness.run_dir("lane");
+            let mut command = harness.command();
+            command
+                .env("ORACLE_MODE", "usage-stop")
+                .env("ORACLE_EXIT", exit)
+                .env("ORACLE_STREAM", [pair; 2][..count].join("\n"));
+            let result = output(
+                &mut command,
+                &[OsStr::new("-t"), OsStr::new("60"), OsStr::new("prompt")],
+            );
+            assert_eq!(result.status.code(), Some(1));
+            let report = String::from_utf8_lossy(&result.stdout);
+            assert_eq!(report.lines().count(), 1);
+            assert!(report.contains("verdict=RATE-LIMITED"), "{report}");
+            assert!(report.contains("cause=rate-limit"));
+            let evidence = fs::read_to_string(run.join("rate-limit.txt")).expect("limit");
+            assert!(evidence.ends_with(" reset_hint=\"Dec 26th, 2026 9:58 PM\"\n"));
+            assert!(!evidence.contains("resets_at"));
+            assert!(
+                String::from_utf8_lossy(&result.stderr).contains(
+                    "Try again at Dec 26th, 2026 9:58 PM (client text, zone unspecified)."
+                )
+            );
+        }
+    }
 }
 
 /// A zero-exit failed turn retains its terminal failure verdict.
@@ -3120,7 +3578,7 @@ fn zero_exit_failed_turn_retains_failure_verdict() {
         &[OsStr::new("-t"), OsStr::new("60"), OsStr::new("prompt")],
     );
     assert_eq!(result.status.code(), Some(1));
-    let expected = b"RUN-REPORT lane=lane exit=1 wall=Ns budget=60s verdict=FAILED dir=$RUN_DIR\n";
+    let expected = b"RUN-REPORT lane=lane exit=1 wall=Ns budget=60s verdict=FAILED dir=$RUN_DIR model=fixture-model\n";
     assert_eq!(normalize(&harness, &run_dir, &result.stdout), expected);
 }
 
@@ -3286,7 +3744,7 @@ fn resume_recovers_dead_pid_lock_and_archives_crash() {
     assert_eq!(
         fs::read(run_dir.join("steps/gate/run-report.txt")).expect("read archived crash report"),
         format!(
-            "RUN-REPORT lane=gate exit=1 wall=0s budget=0s verdict=CRASHED-HOST-EXIT pid={dead_pid} dir={}\n",
+            "RUN-REPORT lane=gate exit=1 wall=0s budget=0s verdict=CRASHED-HOST-EXIT pid={dead_pid} dir={} model=unknown\n",
             run_dir.display()
         )
         .as_bytes()
@@ -3442,10 +3900,11 @@ fn custom_exec_flags_precede_resume_subcommand() {
         .expect("model argument");
     let effort = lines
         .iter()
-        .position(|line| *line == "model_reasoning_effort=high")
+        .position(|line| *line == "--effort")
         .expect("effort argument");
     assert!(model < resume);
     assert!(effort < resume);
+    assert_eq!(lines[effort + 1], "high");
     assert_eq!(lines[resume + 1], "session-1");
     assert_eq!(lines.last(), Some(&"-"));
 }

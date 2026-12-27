@@ -2353,12 +2353,7 @@ impl Plan {
                     .ok_or_else(|| LaneError::input("plan-json", "Codex exec is absent"))?;
                 argv.splice(
                     (exec + 1)..=exec,
-                    [
-                        json!("-m"),
-                        json!(model),
-                        json!("-c"),
-                        json!(format!("model_reasoning_effort={effort}")),
-                    ],
+                    [json!("-m"), json!(model), json!("--effort"), json!(effort)],
                 );
             }
             crate::settings::RuntimeForm::ClaudePrint => {

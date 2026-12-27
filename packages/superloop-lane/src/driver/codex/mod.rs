@@ -142,6 +142,31 @@ impl Backend for CodexBackend {
         std::env::var("LANE_BOXED_RUNTIME").as_deref() == Ok("1")
     }
 
+    fn resolve_series(
+        &self,
+        family: &str,
+    ) -> Result<lane_lifecycle::ResolvedSeries, (&'static str, String)> {
+        let home = self
+            .config_dir()
+            .ok_or_else(|| catalogue_error("CODEX_HOME is required"))?;
+        resolve_series(&home, family).map_err(|(kind, detail)| {
+            (
+                kind,
+                format!("{detail}; pass -m MODEL to bypass the selected CODEX_HOME catalogue"),
+            )
+        })
+    }
+
+    fn model_source(&self) -> lane_lifecycle::ModelSource {
+        use lane_lifecycle::ModelSource;
+
+        if self.boxed_runtime() {
+            ModelSource::Boxed
+        } else {
+            ModelSource::Driver
+        }
+    }
+
     fn command(&self, config: &Config, run_dir: &Path) -> Result<Command, String> {
         if self.boxed_runtime() {
             let run_root = std::env::var_os("LANE_RUN_DIR")
@@ -194,16 +219,59 @@ impl Backend for CodexBackend {
             command.arg("-m").arg(model);
         }
         if let Some(effort) = config.effort() {
-            command.arg("-c").arg(format!(
-                "model_reasoning_effort={}",
-                effort.to_str().ok_or("effort is not UTF-8")?
-            ));
+            command.arg("--effort").arg(effort);
         }
         if let Some(session) = config.session() {
             command.arg("resume").arg(session);
         }
         command.arg("-");
         Ok(command)
+    }
+
+    fn observe_usage(
+        &self,
+        events: &[u8],
+        bound: Option<&str>,
+        start: u64,
+        run: &Path,
+    ) -> Option<RateLimitState> {
+        let home = self.config_dir()?;
+        let mut thread = bound.map(str::to_owned);
+        for line in events.split(|byte| *byte == b'\n') {
+            if let Ok(event) = serde_json::from_slice::<serde_json::Value>(line)
+                && event["type"] == "thread.started"
+            {
+                let id = event["thread_id"].as_str()?;
+                if thread.as_deref().is_some_and(|prior| prior != id) {
+                    return None;
+                }
+                thread = Some(id.to_owned());
+            }
+        }
+        let reading = thread
+            .and_then(|id| crate::launch::thread_files::rollout(&home, &id))
+            .and_then(|file| last_turn(&file, start))
+            .unwrap_or_default();
+        let Ok(mut bytes) = serde_json::to_vec(&reading) else {
+            return None;
+        };
+        bytes.push(b'\n');
+        let _step = lane_lifecycle::write_observation(&run.join(READING), &bytes);
+        publish_newer(&home, &reading, &bytes);
+        let mut full = reading
+            .windows
+            .iter()
+            .filter(|row| row.used_percent >= 100.0);
+        let row = full.next()?;
+        if full.next().is_some() {
+            return None;
+        }
+        Some(RateLimitState::new(
+            "rejected".to_owned(),
+            Some(window_name(row.window_minutes)?.to_owned()),
+            None,
+            Some(row.resets_at),
+        ))
     }
 
     fn thread_id(&self, events: &[u8]) -> Option<String> {
@@ -286,13 +354,27 @@ impl Backend for CodexBackend {
         }
     }
 
-    fn rate_limit_rejection(&self, _events: &[u8]) -> Option<RateLimitRejection> {
-        // No recorded Codex transcript carries an event for the vendor's
-        // usage limit, so this shape is not known to state a refusal.
-        // Answering None keeps a refused Codex dispatch a FAILED step, which
-        // is a worse report than the Claude driver's but a true one; the
-        // alternative is to invent a shape and classify on a guess.
-        None
+    fn rate_limit_rejection(&self, events: &[u8]) -> Option<RateLimitRejection> {
+        // Only the final complete event speaks for this turn.
+        let event: serde_json::Value = serde_json::from_slice(last_complete_line(events)?).ok()?;
+        if event["type"] != "turn.failed" {
+            return None;
+        }
+        let message = event["error"]["message"].as_str()?;
+        if !message.starts_with("You’ve hit your usage limit.")
+            && !message.starts_with("You've hit your usage limit.")
+        {
+            return None;
+        }
+        let state = RateLimitState::new("rejected".to_owned(), None, None, None);
+        let rejection = RateLimitRejection::from_state(state)?;
+        let Some((prefix, hint)) = message.rsplit_once("ry again at ") else {
+            return Some(rejection);
+        };
+        if !prefix.ends_with(['t', 'T']) {
+            return Some(rejection);
+        }
+        Some(rejection.with_reset_hint(hint.strip_suffix('.').unwrap_or(hint)))
     }
 
     fn rate_limit_state(&self, _events: &[u8]) -> Option<RateLimitState> {
@@ -368,6 +450,348 @@ where
 #[must_use]
 pub fn execute(config: &Config, prompt: &[u8]) -> LaneResult {
     lane_lifecycle::execute(&CodexBackend, config, prompt)
+}
+
+fn catalogue_error(reason: &str) -> (&'static str, String) {
+    ("model-catalogue", reason.to_owned())
+}
+
+fn series_version(slug: &str, family: &str) -> Option<(u64, u64)> {
+    let (version, name) = slug.strip_prefix("gpt-")?.split_once('-')?;
+    if name != family {
+        return None;
+    }
+    let (major, minor) = version.split_once('.').unwrap_or((version, "0"));
+    if !major
+        .bytes()
+        .chain(minor.bytes())
+        .all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    Some((major.parse().ok()?, minor.parse().ok()?))
+}
+
+#[derive(serde::Deserialize)]
+struct Catalogue {
+    fetched_at: String,
+    client_version: String,
+    models: Vec<CatalogueRow>,
+}
+
+#[derive(serde::Deserialize)]
+struct CatalogueRow {
+    slug: String,
+    visibility: String,
+}
+
+pub(crate) fn resolve_series(
+    home: &Path,
+    family: &str,
+) -> Result<lane_lifecycle::ResolvedSeries, (&'static str, String)> {
+    let cache = read_catalogue(home)?;
+    choose_series(cache, family)
+}
+
+fn read_catalogue(home: &Path) -> Result<Catalogue, (&'static str, String)> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    const LIMIT: u64 = 4 * 1024 * 1024;
+    let path = home.join("models_cache.json");
+    let refusal = |reason: &str| catalogue_error(&format!("{}: {reason}", path.display()));
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+        .open(&path)
+        .map_err(|error| refusal(&error.to_string()))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| refusal(&error.to_string()))?;
+    if !metadata.is_file() {
+        return Err(refusal("not a regular file"));
+    }
+    if metadata.len() > LIMIT {
+        return Err(refusal("file exceeds 4 MiB"));
+    }
+    let mut bytes = Vec::new();
+    file.take(LIMIT)
+        .read_to_end(&mut bytes)
+        .map_err(|error| refusal(&error.to_string()))?;
+    let cache: Catalogue =
+        serde_json::from_slice(&bytes).map_err(|error| refusal(&error.to_string()))?;
+    if lane_lifecycle::parse_utc_instant(&cache.fetched_at).is_none() {
+        return Err(refusal("invalid UTC fetched_at"));
+    }
+    Ok(cache)
+}
+
+fn choose_series(
+    cache: Catalogue,
+    family: &str,
+) -> Result<lane_lifecycle::ResolvedSeries, (&'static str, String)> {
+    let mut best = None;
+    let mut tied = false;
+    for row in cache.models {
+        if row.visibility != "list" {
+            continue;
+        }
+        let Some(version) = series_version(&row.slug, family) else {
+            continue;
+        };
+        match best.as_ref().map(|(prior, _)| version.cmp(prior)) {
+            Some(std::cmp::Ordering::Less) => (),
+            Some(std::cmp::Ordering::Equal) => tied = true,
+            _ => {
+                best = Some((version, row.slug));
+                tied = false;
+            }
+        }
+    }
+    let (_, model) = best.filter(|_| !tied).ok_or_else(|| {
+        (
+            "model-series-unresolved",
+            if tied {
+                format!("series:{family} has a tie at the newest version in the catalogue fetched at {}", cache.fetched_at)
+            } else {
+                format!("no match for series:{family} in the catalogue fetched at {}", cache.fetched_at)
+            },
+        )
+    })?;
+    Ok(lane_lifecycle::ResolvedSeries {
+        model,
+        catalogue: serde_json::json!({"fetched_at":cache.fetched_at,"client_version":cache.client_version}),
+    })
+}
+
+const READING: &str = "codex-reading.json";
+
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+pub(crate) struct Reading {
+    windows: Vec<Allowance>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct Allowance {
+    window_minutes: u64,
+    used_percent: f64,
+    observed_at: String,
+    resets_at: u64,
+}
+
+impl Reading {
+    fn newest(&self) -> Option<&str> {
+        self.windows
+            .iter()
+            .map(|row| row.observed_at.as_str())
+            .max()
+    }
+}
+
+fn publish_newer(home: &Path, reading: &Reading, bytes: &[u8]) {
+    if reading.newest().is_some() && reading.newest() > snapshot(home).newest() {
+        let _home = lane_lifecycle::write_observation(&home.join(READING), bytes);
+    }
+}
+
+fn snapshot(home: &Path) -> Reading {
+    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+
+    let Ok(file) = File::options()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+        .open(home.join(READING))
+    else {
+        return Reading::default();
+    };
+    if !file.metadata().is_ok_and(|meta| {
+        meta.is_file()
+            && meta.uid() == nix::unistd::Uid::effective().as_raw()
+            && meta.mode() & 0o777 == 0o600
+            && meta.nlink() == 1
+            && meta.len() <= 65536
+    }) {
+        return Reading::default();
+    }
+    let mut reading: Reading = serde_json::from_reader(file.take(65536)).unwrap_or_default();
+    let now = current_stamp();
+    reading
+        .windows
+        .retain(|row| valid_stamp(&row.observed_at) && row.observed_at <= now);
+    reading
+}
+
+const fn window_name(minutes: u64) -> Option<&'static str> {
+    match minutes {
+        10080 => Some("seven_day"),
+        300 => Some("five_hour"),
+        _ => None,
+    }
+}
+
+pub(crate) fn allowance_table(home: &Path, name: &str) -> String {
+    use std::fmt::Write as _;
+
+    let reading = snapshot(home);
+    let mut table = String::new();
+    let width = name.len().max(4);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let _header = writeln!(
+        table,
+        "{:width$}  member  {:18}  {:9}  {:24}  resets UTC",
+        "loop", "window", "used", "observed UTC"
+    );
+    let mut lengths = vec![10080, 300];
+    lengths.extend(
+        reading
+            .windows
+            .iter()
+            .map(|row| row.window_minutes)
+            .filter(|length| window_name(*length).is_none()),
+    );
+    for minutes in lengths {
+        let label =
+            window_name(minutes).map_or_else(|| format!("unknown ({minutes} min)"), str::to_owned);
+        let _prefix = write!(table, "{name:width$}  active  {label:18}  ");
+        if let Some(row) = reading.windows.iter().find(|row| {
+            row.window_minutes == minutes
+                && valid_stamp(&row.observed_at)
+                && (0.0..=100.0).contains(&row.used_percent)
+                && row.resets_at <= 253_402_300_799
+        }) {
+            let _values = writeln!(
+                table,
+                "{:9}  {}  {}{}",
+                format!("{}%", row.used_percent),
+                row.observed_at,
+                lane_lifecycle::iso8601_utc(row.resets_at),
+                if row.resets_at <= now {
+                    " (expired)"
+                } else {
+                    ""
+                }
+            );
+        } else {
+            table.push_str("unknown    unknown                   unknown\n");
+        }
+    }
+    table
+}
+
+fn current_stamp() -> String {
+    let elapsed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let mut stamp = lane_lifecycle::iso8601_utc(elapsed.as_secs());
+    stamp.pop();
+    format!("{stamp}.{:03}Z", elapsed.subsec_millis())
+}
+
+fn valid_stamp(stamp: &str) -> bool {
+    stamp.len() == 24
+        && stamp
+            .bytes()
+            .zip(b"0000-00-00T00:00:00.000Z")
+            .all(|(byte, expected)| {
+                if *expected == b'0' {
+                    byte.is_ascii_digit()
+                } else {
+                    byte == *expected
+                }
+            })
+}
+
+fn last_turn(file: &File, start: u64) -> Option<Reading> {
+    use std::fmt::Write as _;
+    use std::os::unix::fs::FileExt as _;
+
+    let now = current_stamp();
+    let mut lower = lane_lifecycle::iso8601_utc(start / 1000);
+    lower.pop();
+    write!(lower, ".{:03}Z", start % 1000).ok()?;
+    let mut end = file.metadata().ok()?.len();
+    let mut pending = Vec::new();
+    let mut turn = None;
+    let mut reading = Reading::default();
+    let mut block = vec![0; 65536];
+    'scan: for _ in 0..16 {
+        let size = usize::try_from(end.min(65536)).ok()?;
+        end -= size as u64;
+        file.read_exact_at(&mut block[..size], end).ok()?;
+        for &byte in block[..size].iter().rev() {
+            if byte != b'\n' {
+                pending.push(byte);
+                continue;
+            }
+            if pending.is_empty() {
+                continue;
+            }
+            pending.reverse();
+            let event: serde_json::Value = serde_json::from_slice(&pending).ok()?;
+            pending.clear();
+            let stamp = event["timestamp"].as_str()?;
+            if stamp < lower.as_str() && valid_stamp(stamp) {
+                break 'scan;
+            }
+            if !valid_stamp(stamp) || stamp > now.as_str() {
+                return None;
+            }
+            if event["type"] != "event_msg" {
+                continue;
+            }
+            let payload = &event["payload"];
+            match payload["type"].as_str()? {
+                "task_complete" if turn.is_none() && reading.windows.is_empty() => {
+                    turn = Some(payload["turn_id"].as_str()?.to_owned());
+                }
+                "task_complete" => return None,
+                "task_started" => {
+                    let id = payload["turn_id"].as_str()?;
+                    return turn
+                        .as_deref()
+                        .is_none_or(|last| last == id)
+                        .then_some(reading);
+                }
+                "token_count" => {
+                    let limits = &payload["rate_limits"];
+                    if limits["limit_id"] != "codex"
+                        || limits.get("limit_name") != Some(&serde_json::Value::Null)
+                    {
+                        continue;
+                    }
+                    for slot in ["primary", "secondary"] {
+                        let window = &payload["rate_limits"][slot];
+                        if let (Some(minutes), Some(used), Some(reset)) = (
+                            window["window_minutes"].as_u64(),
+                            window["used_percent"].as_f64(),
+                            window["resets_at"].as_u64(),
+                        ) && minutes > 0
+                            && (0.0..=100.0).contains(&used)
+                            && reset <= 253_402_300_799
+                            && !reading
+                                .windows
+                                .iter()
+                                .any(|row| row.window_minutes == minutes)
+                        {
+                            reading.windows.push(Allowance {
+                                window_minutes: minutes,
+                                used_percent: used,
+                                observed_at: stamp.to_owned(),
+                                resets_at: reset,
+                            });
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if end == 0 {
+            break;
+        }
+    }
+    Some(reading)
 }
 
 #[cfg(test)]
@@ -498,6 +922,128 @@ mod tests {
             .expect("terminal result");
         assert!(terminal.is_error());
         assert_eq!(terminal.duration_ms(), None);
+    }
+
+    /// ´test:unit:usage-stop-requires-the-final-failed-turn´
+    #[test]
+    fn usage_stop_requires_the_final_failed_turn() {
+        let failed = |message: &str| {
+            serde_json::json!({"type":"turn.failed","error":{"message":message}}).to_string() + "\n"
+        };
+        let stop = failed("You've hit your usage limit. Try again at 9:58 PM.");
+        assert!(CodexBackend.rate_limit_rejection(stop.as_bytes()).is_some());
+        for events in [
+            failed("You've hit your usage limit for MODEL."),
+            failed("429 after retries"),
+            format!("{stop}{{\"type\":\"turn.completed\"}}\n"),
+            format!("{stop}{{\"type\":\"item.completed\"}}\n"),
+            serde_json::json!({"type":"error","message":"You’ve hit your usage limit."})
+                .to_string()
+                + "\n",
+            serde_json::json!({"type":"item.completed","item":{"text":stop}}).to_string() + "\n",
+        ] {
+            assert!(
+                CodexBackend
+                    .rate_limit_rejection(events.as_bytes())
+                    .is_none()
+            );
+        }
+    }
+
+    /// ´test:unit:only-the-last-turn-supplies-windows´
+    #[test]
+    fn only_the_last_turn_supplies_windows() {
+        use std::io::{Seek as _, SeekFrom, Write as _};
+
+        let mut file = tempfile::tempfile().expect("record");
+        file.seek(SeekFrom::Start(144 * 1024 * 1024)).expect("size");
+        writeln!(file).expect("prior boundary");
+        let mut event = |kind: &str, windows: serde_json::Value| {
+            let line = serde_json::json!({
+                "timestamp":"2026-12-24T16:05:02.173Z", "type":"event_msg",
+                "payload":{"type":kind,"turn_id":"turn","rate_limits":windows}
+            });
+            writeln!(file, "{line}").expect("event");
+        };
+        event("task_started", serde_json::Value::Null);
+        event(
+            "item",
+            serde_json::Value::String("x".repeat(2 * 1024 * 1024)),
+        );
+        event(
+            "token_count",
+            serde_json::json!({"limit_id":"codex","limit_name":null,"secondary":{"window_minutes":10080,"used_percent":100.0,"resets_at":1_798_322_334}}),
+        );
+        event(
+            "token_count",
+            serde_json::json!({"limit_id":"codex","primary":{"window_minutes":10080,"used_percent":1.0,"resets_at":1_798_322_334}}),
+        );
+        for (id, name) in [("premium", None), ("codex", Some("model"))] {
+            event(
+                "token_count",
+                serde_json::json!({"limit_id":id,"limit_name":name,"primary":{"window_minutes":10080,"used_percent":10.0,"resets_at":1_798_322_334}}),
+            );
+        }
+        event("token_count", serde_json::Value::Null);
+        event("task_complete", serde_json::Value::Null);
+        let length = file.metadata().expect("size").len();
+        let start = std::time::Instant::now();
+        let reading = super::last_turn(&file, 0).expect("turn");
+        assert_eq!(
+            reading.windows.len(),
+            1,
+            "144 MiB tail {:?}",
+            start.elapsed()
+        );
+        file.set_len(length - 1).expect("remove newline");
+        let mut tail = vec![0; 1024];
+        std::os::unix::fs::FileExt::read_exact_at(&file, &mut tail, length - 1025).expect("tail");
+        let last = tail
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .expect("boundary");
+        file.set_len(length - 1024 + last as u64).expect("kill");
+        assert_eq!(super::last_turn(&file, 0).expect("open").windows.len(), 1);
+        let home = tempfile::tempdir().expect("home");
+        let table = super::allowance_table(home.path(), "alpha");
+        assert!(table.contains("seven_day           unknown"));
+        lane_lifecycle::write_observation(
+            &home.path().join(super::READING),
+            &serde_json::to_vec(&reading).expect("snapshot"),
+        )
+        .expect("publish");
+        assert!(super::allowance_table(home.path(), "alpha").contains("seven_day           100%"));
+        let snapshot = serde_json::to_vec(&reading).expect("bytes");
+        super::publish_newer(&home.path().join(super::READING), &reading, &snapshot);
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| super::publish_newer(home.path(), &reading, &snapshot));
+            }
+        });
+        assert_eq!(super::snapshot(home.path()).windows.len(), 1);
+        let future = String::from_utf8(snapshot)
+            .expect("json")
+            .replace("2026-", "9999-");
+        let path = home.path().join(super::READING);
+        lane_lifecycle::write_observation(&path, future.as_bytes()).expect("future");
+        assert!(super::snapshot(home.path()).windows.is_empty());
+        let record = tempfile::tempfile().expect("future record");
+        let mut bytes = vec![0; 4096];
+        std::os::unix::fs::FileExt::read_exact_at(
+            &file,
+            &mut bytes,
+            file.metadata().expect("length").len() - 4096,
+        )
+        .expect("events");
+        let text = String::from_utf8_lossy(&bytes).replace("2026-", "9999-");
+        writeln!(&record, "{text}").expect("future events");
+        assert!(super::last_turn(&record, 0).is_none());
+        assert!(
+            super::last_turn(&file, 1_798_128_302_174)
+                .expect("old")
+                .windows
+                .is_empty()
+        );
     }
 
     /// ´test:unit:an-unfinished-codex-region-has-no-terminal-result´

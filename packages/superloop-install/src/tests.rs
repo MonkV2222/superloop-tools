@@ -35,11 +35,28 @@ fn root_check_rejects_nonabsolute_and_unnormalized_inputs() {
         }
     }
     let fixture = Fixture::new();
+    let alias = fixture.temporary.path().join("live-alias");
+    std::os::unix::fs::symlink("/", &alias).expect("root alias");
+    fixture.source("source.md", COPY_BYTES);
+    fs::write(&fixture.map, copy_map("source.md", "target.md", "0644")).expect("map");
+    for stage in [
+        Path::new("/"),
+        Path::new("/./"),
+        Path::new("/tmp/.."),
+        &alias,
+    ] {
+        for dry_run in [true, false] {
+            let mut request = fixture.request(dry_run);
+            request.destdir = Some(stage);
+            let error = install(request).expect_err("live staging");
+            assert_eq!(error.reason().as_str(), "live_destdir");
+            assert!(error.touched().is_empty());
+            assert!(!fixture.root.join("target.md").exists());
+        }
+    }
     let normalized = fixture.root.join("../destination-root");
     let mut request = fixture.request(true);
     request.root_override = Some(&normalized);
-    fixture.source("source.md", COPY_BYTES);
-    fs::write(&fixture.map, copy_map("source.md", "target.md", "0644")).expect("map");
     assert!(
         install(request).is_ok(),
         "production entry normalizes before checking"

@@ -59,8 +59,51 @@ pub struct DoorReplyEvidence<'a> {
     pub named_request_id: &'a str,
     pub checked_request_id: &'a str,
     pub effect: EffectPublication,
-    pub result_recorded: bool,
+    pub association: DoorReplyAssociation<'a>,
     pub final_write: FinalWriteObservation,
+}
+
+/// The checked owner facts associating a terminal reply with its effect.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DoorReplyAssociation<'a> {
+    ClaimedResult { result: &'a serde_json::Value },
+    Withdrawal,
+    NonServiceEnding,
+}
+
+impl<'a> DoorReplyAssociation<'a> {
+    /// Classify checked owner facts without accepting a caller's association flag.
+    ///
+    /// # Errors
+    /// Refuses a claimed row without its immutable result or an unclaimed service
+    /// row that has not been withdrawn.
+    pub fn from_checked_row(
+        kind: &str,
+        claim: Option<&str>,
+        result: Option<&'a serde_json::Value>,
+        waiter_gone: bool,
+    ) -> Result<Self, DoorReplyEvidenceError> {
+        match (kind, claim, result, waiter_gone) {
+            ("door-before-effect", Some(_), Some(result), true)
+                if is_waiter_gone_completion(result) =>
+            {
+                Ok(Self::Withdrawal)
+            }
+            ("door-before-effect", Some(_), Some(result), _) if !result.is_null() => {
+                Ok(Self::ClaimedResult { result })
+            }
+            ("door-before-effect", Some(_), _, _) => Err(DoorReplyEvidenceError::ResultNotRecorded),
+            ("door-before-effect", None, None, true) => Ok(Self::Withdrawal),
+            ("door-after-effect", None, None, _) => Ok(Self::NonServiceEnding),
+            _ => Err(DoorReplyEvidenceError::AssociationMismatch),
+        }
+    }
+}
+
+/// Whether a stored result is the owner's exact waiter-gone nonperformance value.
+#[must_use]
+pub fn is_waiter_gone_completion(result: &serde_json::Value) -> bool {
+    result == &serde_json::json!({"outcome":"refused","reason":"waiter-gone","performed":false})
 }
 
 /// A fault in the supplied observation or its checked association.
@@ -69,15 +112,16 @@ pub enum DoorReplyEvidenceError {
     InvalidObservation,
     RequestMismatch,
     ResultNotRecorded,
+    AssociationMismatch,
 }
 
-/// Validate a local final-write observation against a checked recorded result.
+/// Validate a local final-write observation against a checked ending association.
 ///
 /// This checks supplied domain facts only. The owner still verifies its named
 /// precondition and operation identity, and C1 observes the transport itself.
 ///
 /// # Errors
-/// Refuses a mismatched request or an effect without a recorded result.
+/// Refuses a mismatched request, pending effect or unproved association.
 pub fn validate_door_reply_evidence(
     evidence: DoorReplyEvidence<'_>,
 ) -> Result<FinalWriteObservation, DoorReplyEvidenceError> {
@@ -86,7 +130,12 @@ pub fn validate_door_reply_evidence(
     {
         return Err(DoorReplyEvidenceError::RequestMismatch);
     }
-    if evidence.effect != EffectPublication::Recorded || !evidence.result_recorded {
+    if evidence.effect != EffectPublication::Recorded {
+        return Err(DoorReplyEvidenceError::ResultNotRecorded);
+    }
+    if let DoorReplyAssociation::ClaimedResult { result } = evidence.association
+        && result.is_null()
+    {
         return Err(DoorReplyEvidenceError::ResultNotRecorded);
     }
     Ok(evidence.final_write)

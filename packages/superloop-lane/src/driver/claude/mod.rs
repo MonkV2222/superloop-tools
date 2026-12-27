@@ -34,6 +34,7 @@ pub struct ClaudeBackend {
     private_custody: bool,
     workspace: Mutex<Option<workspace::WorkspaceGrant>>,
     charter_digest: Mutex<Option<String>>,
+    pool_selection: Mutex<Option<(String, u64)>>,
 }
 
 pub(crate) const SESSION_SETTINGS: &str = "{\"syncClaudeAiPlugins\":false,\"disableClaudeAiConnectors\":true,\"sandbox\":{\"enabled\":true,\"failIfUnavailable\":true}}\n";
@@ -42,9 +43,19 @@ pub(crate) const PRIVATE_SETTINGS: &str = "{\"syncClaudeAiPlugins\":false,\"disa
 pub(crate) fn private_settings(destination: &Path) -> Result<String, String> {
     let mut settings: Value = serde_json::from_str(PRIVATE_SETTINGS)
         .map_err(|error| format!("invalid private settings template: {error}"))?;
+    let hidden = settings["sandbox"]["filesystem"]["denyRead"]
+        .as_array_mut()
+        .ok_or("private settings sandbox exclusions absent")?;
+    let roots = crate::routes::SIGN_IN_ROOTS
+        .into_iter()
+        .chain(["~/.config/custody"]);
+    hidden.extend(roots.clone().map(Value::from));
     let denies = settings["permissions"]["deny"]
         .as_array_mut()
         .ok_or("private settings deny list absent")?;
+    for path in roots {
+        denies.push(Value::String(format!("Read({path}/**)")));
+    }
     for path in [
         destination.join("session-settings.json"),
         destination.join(".claude/settings.json"),
@@ -111,6 +122,24 @@ impl ClaudeBackend {
         if path != expected {
             return Err("claude-custody-publish: destination differs from run binding".into());
         }
+        let member = report["authority"]["member"].as_str().ok_or(
+            "claude-pool-member-absent: complete pool import before private Claude publication",
+        )?;
+        let generation = report["authority"]["selection_generation"]
+            .as_u64()
+            .ok_or("claude-custody-publish: generation absent")?;
+        *self
+            .pool_selection
+            .lock()
+            .map_err(|_| "claude-custody-publish: selection lock poisoned")? =
+            Some((member.to_owned(), generation));
+        lane_lifecycle::atomic_write(
+            &run_dir.join("claude-pool-selection.json"),
+            serde_json::json!({"member":member,"selection_generation":generation})
+                .to_string()
+                .as_bytes(),
+        )
+        .map_err(|error| format!("claude-custody-publish: selection evidence: {error}"))?;
         let digest = report["charter_sha256"]
             .as_str()
             .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
@@ -189,8 +218,20 @@ impl ClaudeUsageError {
 }
 
 impl Backend for ClaudeBackend {
-    fn isolate_process_group(&self) -> bool {
+    fn pool_selection_required(&self) -> bool {
         self.private_custody
+    }
+
+    fn pool_selection(&self) -> Option<(String, u64)> {
+        self.pool_selection.lock().ok()?.clone()
+    }
+
+    fn isolate_process_group(&self) -> bool {
+        true
+    }
+
+    fn reap_process_group(&self) -> bool {
+        true
     }
 
     fn hard_budget(&self) -> bool {
@@ -221,6 +262,7 @@ impl Backend for ClaudeBackend {
         matches!(
             code,
             "claude-charter-source"
+                | "claude-home-settings"
                 | "claude-charter-link"
                 | "claude-home-path"
                 | "claude-home-owner-mode"
@@ -244,6 +286,11 @@ impl Backend for ClaudeBackend {
     fn command(&self, config: &Config, run_dir: &Path) -> Result<Command, String> {
         if !self.private_custody && !config.pure() && std::env::var_os("LANE_RUN_DIR").is_none() {
             let home = self.home.as_deref().ok_or("claude-home-absent")?;
+            let name = self
+                .loop_name
+                .as_deref()
+                .ok_or("claude-home-unregistered-loop")?;
+            crate::signin_home::claude::require_exclusions(home, name)?;
             crate::signin_home::prepare_claude_charter(home)?;
         }
         if self.private_custody && !config.pure() {
@@ -368,6 +415,28 @@ impl Backend for ClaudeBackend {
         } else {
             Ok(command)
         }
+    }
+
+    fn model_source(&self) -> lane_lifecycle::ModelSource {
+        use lane_lifecycle::ModelSource;
+
+        // Claude receives boxed selection from entry but does not use Codex's boxed runtime helper.
+        if std::env::var("LANE_BOXED_RUNTIME").as_deref() == Ok("1") {
+            ModelSource::Boxed
+        } else {
+            ModelSource::Client
+        }
+    }
+
+    fn client_model_init(&self, line: &[u8]) -> Option<(String, Option<String>)> {
+        let event: Value = serde_json::from_slice(line).ok()?;
+        if event["type"] != "system" || event["subtype"] != "init" {
+            return None;
+        }
+        Some((
+            event["session_id"].as_str()?.to_owned(),
+            event["model"].as_str().map(str::to_owned),
+        ))
     }
 
     fn thread_id(&self, events: &[u8]) -> Option<String> {
@@ -632,14 +701,22 @@ where
         .unwrap_or(0);
     let (home, loop_name, private_home) =
         home::resolve(&arguments).map_err(|error| ClaudeUsageError::Home(error, budget))?;
+    crate::signin_home::claude_pool_import::refuse_pending_return(&home)
+        .map_err(|error| ClaudeUsageError::Home(error, budget))?;
+    let private_custody =
+        std::env::var_os("LANE_CLAUDE_CUSTODY").as_deref() == Some(std::ffi::OsStr::new("private"));
+    if !private_custody {
+        crate::signin_home::claude_pool_import::refuse_host_after_import(&home)
+            .map_err(|error| ClaudeUsageError::Home(error, budget))?;
+    }
     let backend = ClaudeBackend {
         home: Some(home),
         loop_name,
         private_home,
-        private_custody: std::env::var_os("LANE_CLAUDE_CUSTODY").as_deref()
-            == Some(std::ffi::OsStr::new("private")),
+        private_custody,
         workspace: Mutex::default(),
         charter_digest: Mutex::default(),
+        pool_selection: Mutex::default(),
     };
     let mut config = lane_lifecycle::parse_args(arguments).map_err(ClaudeUsageError::Shared)?;
     validate_resume(&backend, &mut config).map_err(ClaudeUsageError::Shared)?;
@@ -662,6 +739,26 @@ mod tests {
             serde_json::from_str(super::PRIVATE_SETTINGS).expect("private settings JSON");
         assert!(value["sandbox"].get("excludedCommands").is_none());
         assert!(value["permissions"]["allow"].is_null());
+        let generated =
+            super::private_settings(std::path::Path::new("/fixture")).expect("settings");
+        let settings: serde_json::Value = serde_json::from_str(&generated).expect("JSON");
+        for path in crate::routes::SIGN_IN_ROOTS
+            .into_iter()
+            .chain(["~/.config/custody"])
+        {
+            assert!(
+                settings["sandbox"]["filesystem"]["denyRead"]
+                    .as_array()
+                    .expect("paths")
+                    .contains(&serde_json::json!(path))
+            );
+            assert!(
+                settings["permissions"]["deny"]
+                    .as_array()
+                    .expect("rules")
+                    .contains(&serde_json::json!(format!("Read({path}/**)")))
+            );
+        }
     }
     use super::{Backend as _, ClaudeBackend};
 

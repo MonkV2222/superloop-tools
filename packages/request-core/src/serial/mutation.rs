@@ -345,6 +345,7 @@ impl Opened {
             touched_run_members: BTreeSet::new(),
             touched_unresolved: BTreeSet::new(),
             touched_operations: BTreeSet::new(),
+            checked_rows: std::cell::RefCell::new(BTreeMap::new()),
             #[cfg(test)]
             accessed_keys: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
             #[cfg(test)]
@@ -357,6 +358,8 @@ impl Opened {
 }
 
 /// A checked write transaction. Domain-specific methods choose the affected rows.
+type CheckedRowCache = std::cell::RefCell<BTreeMap<(&'static str, Vec<u8>), Option<Value>>>;
+
 pub struct Mutation<'a> {
     transaction: WriteTransaction,
     identity: &'a str,
@@ -381,6 +384,7 @@ pub struct Mutation<'a> {
     touched_run_members: BTreeSet<Vec<u8>>,
     touched_unresolved: BTreeSet<Vec<u8>>,
     touched_operations: BTreeSet<String>,
+    checked_rows: CheckedRowCache,
     #[cfg(test)]
     accessed_keys: std::rc::Rc<std::cell::RefCell<Vec<Key>>>,
     #[cfg(test)]
@@ -410,18 +414,18 @@ struct FollowupAt {
     meaning: PermissionFollowup,
 }
 
-/// An owned approval member and checked evidence from one write transaction.
+/// An owned approval member and checked evidence from one transaction snapshot.
 ///
 /// The visit includes source and disposition history and the current row.
 /// Private fields allow later correlation evidence without changing the visitor signature.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ApprovalVisit {
-    key: Key,
-    value: Value,
-    source: Value,
-    disposition: Value,
-    current: Value,
-    correlation: PermissionEscalation,
+    pub(super) key: Key,
+    pub(super) value: Value,
+    pub(super) source: Value,
+    pub(super) disposition: Value,
+    pub(super) current: Value,
+    pub(super) correlation: PermissionEscalation,
 }
 
 impl ApprovalVisit {
@@ -470,17 +474,35 @@ enum Preparation {
 }
 
 impl Mutation<'_> {
+    // Every table write in a mutation goes through replace_checked, which
+    // refreshes this cache after the write. Commit's own writes follow its
+    // last read. A door command touches about twenty rows; a future bulk
+    // mutation should evict a written key instead of retaining every value.
     pub(super) fn row(&self, key: &Key) -> Result<Option<Value>, Error> {
+        let address = (key.table().name(), key.encode());
+        if let Some(value) = self.checked_rows.borrow().get(&address) {
+            #[cfg(debug_assertions)]
+            super::test_trace::record(super::Access::CacheHit {
+                table: key.table(),
+                key: address.1.clone(),
+            });
+            return Ok(value.clone());
+        }
         #[cfg(test)]
         self.accessed_keys.borrow_mut().push(key.clone());
         let table = self
             .transaction
             .open_table(definition(key.table()))
             .map_err(unavailable)?;
-        let encoded = key.encode();
-        table
-            .get(encoded.as_slice())
-            .map_err(unavailable)?
+        let encoded = address.1.clone();
+        let value = table.get(encoded.as_slice()).map_err(unavailable)?;
+        #[cfg(debug_assertions)]
+        super::test_trace::record(super::Access::Read {
+            table: key.table(),
+            key: encoded.clone(),
+            bytes: value.as_ref().map_or(0, |guard| guard.value().len()),
+        });
+        let checked = value
             .map(|guard| {
                 checked(
                     self.identity,
@@ -490,7 +512,11 @@ impl Mutation<'_> {
                     self.domains,
                 )
             })
-            .transpose()
+            .transpose()?;
+        self.checked_rows
+            .borrow_mut()
+            .insert(address, checked.clone());
+        Ok(checked)
     }
 
     #[cfg(test)]
@@ -671,24 +697,24 @@ impl Mutation<'_> {
                 current_missing_proposed,
             )
         })?;
-        if *key_event_id != identity.event_id {
-            return Err(escalation_agreement_fault(
-                "approval escalation binding differs",
-                approval_key,
-                id,
-                proposed || source_proposed,
-            ));
-        }
-        if current["run"] != identity.event_id {
+        if !super::approval_binding_agrees(id, ordinal, key_event_id, source, &current, &identity) {
             let current_proposed = self
                 .previous_requests
                 .get(id)
                 .is_some_and(|prior| prior.as_ref() != Some(&current));
             return Err(escalation_agreement_fault(
                 "approval escalation binding differs",
-                &current_key,
+                if *key_event_id == identity.event_id {
+                    &current_key
+                } else {
+                    approval_key
+                },
                 id,
-                current_proposed || source_proposed,
+                if *key_event_id == identity.event_id {
+                    current_proposed || source_proposed
+                } else {
+                    proposed || source_proposed
+                },
             ));
         }
         Ok((identity, current))
@@ -712,6 +738,12 @@ impl Mutation<'_> {
                 return Err(Error::new("request-store-schema", "approval match prefix"));
             }
             let (lower, upper) = prefix.bounds();
+            #[cfg(debug_assertions)]
+            super::test_trace::record(super::Access::Range {
+                table: Table::Approvals,
+                lower: lower.clone(),
+                upper: upper.clone(),
+            });
             #[cfg(test)]
             this.accessed_ranges
                 .borrow_mut()
@@ -728,6 +760,12 @@ impl Mutation<'_> {
                 let (key, value) = {
                     let (key_guard, value_guard) = entry.map_err(unavailable)?;
                     let encoded = key_guard.value();
+                    #[cfg(debug_assertions)]
+                    super::test_trace::record(super::Access::RangeEntry {
+                        table: Table::Approvals,
+                        key: encoded.to_vec(),
+                        bytes: value_guard.value().len(),
+                    });
                     let value = checked(
                         this.identity,
                         Table::Approvals,
@@ -868,6 +906,12 @@ impl Mutation<'_> {
                 return Err(unavailable("membership inspection deadline"));
             }
             let (lower, upper) = prefix.bounds();
+            #[cfg(debug_assertions)]
+            super::test_trace::record(super::Access::Range {
+                table: prefix.table(),
+                lower: lower.clone(),
+                upper: upper.clone(),
+            });
             #[cfg(test)]
             this.accessed_ranges
                 .borrow_mut()
@@ -888,6 +932,12 @@ impl Mutation<'_> {
                 }
                 let (key_guard, value_guard) = entry.map_err(unavailable)?;
                 let encoded = key_guard.value();
+                #[cfg(debug_assertions)]
+                super::test_trace::record(super::Access::RangeEntry {
+                    table: prefix.table(),
+                    key: encoded.to_vec(),
+                    bytes: value_guard.value().len(),
+                });
                 let value = checked(
                     this.identity,
                     prefix.table(),
@@ -942,6 +992,21 @@ impl Mutation<'_> {
     /// # Errors
     /// Refuses damaged evidence, reused identity, absent outcome history or I/O.
     pub fn replay(&self, id: &str, input: &Value) -> Result<Option<Value>, Error> {
+        let Some(operation) = self.checked_operation(id)? else {
+            return Ok(None);
+        };
+        if operation["input"] != *input {
+            return Err(conflict("operation identity reused with different input"));
+        }
+        Ok(Some(operation))
+    }
+
+    /// Read a committed operation and validate its named outcome history, even
+    /// when a caller must explain why a new input cannot reuse its identity.
+    ///
+    /// # Errors
+    /// Refuses damaged evidence, a still-uncommitted operation or I/O.
+    pub fn checked_operation(&self, id: &str) -> Result<Option<Value>, Error> {
         if self.touched_operations.contains(id) {
             return Err(conflict("operation has not committed"));
         }
@@ -949,9 +1014,6 @@ impl Mutation<'_> {
         let Some(operation) = self.row(&key)? else {
             return Ok(None);
         };
-        if operation["input"] != *input {
-            return Err(conflict("operation identity reused with different input"));
-        }
         let outcomes = operation["outcomes"]
             .as_array()
             .ok_or_else(|| conflict("operation outcomes absent"))?;
@@ -1110,6 +1172,8 @@ impl Mutation<'_> {
         let new_bytes = next
             .map(|value| envelope(self.identity, key, value, self.domains))
             .transpose()?;
+        #[cfg(debug_assertions)]
+        let written_bytes = new_bytes.as_ref().map_or(0, Vec::len);
         let old_charge = before
             .as_ref()
             .map(|value| entry_charge(key, value))
@@ -1158,6 +1222,15 @@ impl Mutation<'_> {
         } else {
             table.remove(encoded.as_slice()).map_err(unavailable)?;
         }
+        #[cfg(debug_assertions)]
+        super::test_trace::record(super::Access::Write {
+            table: key.table(),
+            key: encoded.clone(),
+            bytes: written_bytes,
+        });
+        self.checked_rows
+            .borrow_mut()
+            .insert((key.table().name(), encoded.clone()), next.cloned());
         self.charge_delta = charge_delta;
         if let Some(prior) = approval_before {
             self.previous_approvals
@@ -2020,6 +2093,7 @@ impl Mutation<'_> {
     }
 
     fn check_final_operations(&self) -> Result<(), Error> {
+        let mut named_requests = BTreeSet::new();
         for id in &self.touched_operations {
             let key = Key::new(Table::Operations, vec![Field::String(id.clone())])?;
             let operation = self
@@ -2032,6 +2106,7 @@ impl Mutation<'_> {
                 let request = outcome["request_id"]
                     .as_str()
                     .ok_or_else(|| conflict("operation request identity"))?;
+                named_requests.insert(request.to_owned());
                 let current_key = Key::new(Table::Requests, vec![Field::String(request.into())])?;
                 let current = self.row(&current_key)?.ok_or_else(|| {
                     Error::new("request-store-integrity", "operation request absent")
@@ -2040,6 +2115,11 @@ impl Mutation<'_> {
                     return Err(conflict("operation outcome is not a final tip"));
                 }
             }
+        }
+        // A recovery touching several requests must name each one in an outcome.
+        if !self.touched_operations.is_empty() && !self.touched_requests.is_subset(&named_requests)
+        {
+            return Err(conflict("changed request has no operation outcome"));
         }
         Ok(())
     }
@@ -2376,6 +2456,12 @@ impl Mutation<'_> {
         metadata_table
             .insert(encoded_generation.as_slice(), generation_bytes.as_slice())
             .map_err(unavailable)?;
+        #[cfg(debug_assertions)]
+        super::test_trace::record(super::Access::Write {
+            table: Table::Metadata,
+            key: encoded_generation,
+            bytes: generation_bytes.len(),
+        });
         drop(metadata_table);
         let mut policy_table = self
             .transaction
@@ -2386,6 +2472,12 @@ impl Mutation<'_> {
         policy_table
             .insert(encoded_capacity.as_slice(), capacity_bytes.as_slice())
             .map_err(unavailable)?;
+        #[cfg(debug_assertions)]
+        super::test_trace::record(super::Access::Write {
+            table: Table::Policy,
+            key: encoded_capacity,
+            bytes: capacity_bytes.len(),
+        });
         drop(policy_table);
         self.transaction
             .commit()

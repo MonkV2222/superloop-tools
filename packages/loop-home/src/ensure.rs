@@ -200,6 +200,7 @@ pub fn standard_roots(caller_home: &Path, name: &str) -> Vec<StandardRoot> {
         (loop_home.join("direct"), Loop, 0o700, Created),
         (loop_home.join("policy"), RootOwner::Policy, 0o2750, Created),
         (loop_home.join("runs"), Owner, 0o711, Created),
+        (loop_home.join("waits"), Owner, 0o700, Created),
         (custody, Owner, 0o700, Created),
         (custody_home.clone(), Owner, 0o700, Created),
         (custody_home.join("lanes"), Owner, 0o700, Created),

@@ -19,6 +19,26 @@ pub enum DoorMode {
 }
 
 impl DoorMode {
+    /// Decode a stored mode spelling.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::from_record(Some(value)).ok()
+    }
+
+    /// Validate the mode against the registered floor through shared policy.
+    ///
+    /// # Errors
+    /// Refuses a setting below the registry grant.
+    pub fn within(self, floor: Self) -> Result<Self, crate::door_record::RecordError> {
+        let binding = crate::door_record::binding(
+            &serde_json::json!({"mode":self.as_str(),"floor":floor.as_str()}),
+        );
+        crate::door_record::accept(
+            mode_floor(&binding, self, floor).map_err(crate::door_record::shape_error)?,
+        )?;
+        Ok(self)
+    }
+
     /// Decode a required stored mode without silently relaxing or repairing it.
     ///
     /// # Errors

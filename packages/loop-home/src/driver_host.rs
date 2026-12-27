@@ -14,13 +14,32 @@ use crate::driver_launch::{DriverBackend, select_host_driver_backend};
 use crate::registry::{Registry, RunsRootMatchError};
 use crate::{LoopError, load_registry, registry_path};
 
-const USAGE: &str = "driver-host requires LOOP --backend codex|claude|agy [--host-settings ABSOLUTE_PATH] -- ARGS...";
+const USAGE: &str = "driver-host requires LOOP --backend codex|claude|agy [--lane LANE [--worker WORKER] --log PATH] [--host-settings ABSOLUTE_PATH] -- ARGS...";
 
 struct Request<'a> {
     loop_name: &'a str,
     backend: DriverBackend,
     host_settings: Option<&'a Path>,
+    named: Option<crate::waits::Named<'a>>,
     arguments: &'a [OsString],
+}
+
+fn named_options<'a>(
+    lane: Option<&'a str>,
+    worker: Option<&'a str>,
+    log: Option<&'a str>,
+) -> Result<Option<crate::waits::Named<'a>>, LoopError> {
+    match (lane, worker, log) {
+        (None, None, None) => Ok(None),
+        (Some(lane), worker, Some(log)) => Ok(Some(crate::waits::Named {
+            lane,
+            worker: worker.unwrap_or(lane),
+            log: Path::new(log),
+        })),
+        _ => Err(LoopError::refusal(
+            "driver-host needs --lane and --log together, with optional --worker",
+        )),
+    }
 }
 
 fn parse(arguments: &[OsString]) -> Result<Request<'_>, LoopError> {
@@ -33,6 +52,9 @@ fn parse(arguments: &[OsString]) -> Result<Request<'_>, LoopError> {
     crate::validate_name(loop_name)?;
     let mut backend = None;
     let mut host_settings = None;
+    let mut lane: Option<&str> = None;
+    let mut worker = None;
+    let mut log = None;
     let mut words = rest.iter();
     while let Some(word) = words.next() {
         if word == "--" {
@@ -47,8 +69,28 @@ fn parse(arguments: &[OsString]) -> Result<Request<'_>, LoopError> {
                 loop_name,
                 backend,
                 host_settings,
+                named: named_options(lane, worker, log)?,
                 arguments,
             });
+        }
+        let slot = match word.to_str() {
+            Some("--lane") => Some(&mut lane),
+            Some("--worker") => Some(&mut worker),
+            Some("--log") => Some(&mut log),
+            _ => None,
+        };
+        if let Some(slot) = slot {
+            let value = words
+                .next()
+                .and_then(|v| v.to_str())
+                .ok_or_else(|| LoopError::refusal(USAGE))?;
+            if slot.replace(value).is_some() {
+                return Err(LoopError::refusal(format!(
+                    "repeated {}",
+                    word.to_string_lossy()
+                )));
+            }
+            continue;
         }
         if word == "--backend" {
             if backend.is_some() {
@@ -196,15 +238,10 @@ fn verify_effective_root(
     caller_home: &Path,
     registry: &Registry,
     root: &Path,
-    selected: &[String],
+    effective: &[OsString],
 ) -> Result<(), LoopError> {
-    let effective = selected[5..]
-        .iter()
-        .map(OsString::from)
-        .chain(request.arguments.iter().cloned())
-        .collect::<Vec<_>>();
     let selected_root =
-        driver_arguments::selected_runs_root(Some(root), &effective).ok_or_else(|| {
+        driver_arguments::selected_runs_root(Some(root), effective).ok_or_else(|| {
             LoopError::refusal("session arguments after -- need an absolute effective runs root")
         })?;
     if selected_root != root {
@@ -270,7 +307,10 @@ fn private_claude_state(
 }
 
 #[allow(clippy::too_many_lines)]
-fn prepare(request: &Request<'_>, caller_home: &Path) -> Result<Command, LoopError> {
+fn prepare(
+    request: &Request<'_>,
+    caller_home: &Path,
+) -> Result<(Command, Option<crate::waits::Launch>), LoopError> {
     if std::env::var_os("LANE_RUN_DIR").is_some()
         || std::env::var_os("LANE_BOXED_RUNTIME").is_some()
     {
@@ -308,7 +348,12 @@ fn prepare(request: &Request<'_>, caller_home: &Path) -> Result<Command, LoopErr
     }
     let selected = select_host_driver_backend(&settings.driver_argv, request.backend)?;
     validate_driver_start(&selected, &settings.path)?;
-    verify_effective_root(request, caller_home, &registry, root, &selected)?;
+    let mut arguments = selected[5..]
+        .iter()
+        .map(OsString::from)
+        .chain(request.arguments.iter().cloned())
+        .collect::<Vec<_>>();
+    verify_effective_root(request, caller_home, &registry, root, &arguments)?;
     let owner = nix::unistd::Uid::effective().as_raw();
     let driver = Path::new(&selected[0]);
     selected_executable(
@@ -366,7 +411,12 @@ fn prepare(request: &Request<'_>, caller_home: &Path) -> Result<Command, LoopErr
     }
     available_directory(&temporary, "session TMPDIR", None)?;
     let mut command = Command::new(driver);
-    command.args(&selected[1..]).args(request.arguments);
+    command.args(&selected[1..5]);
+    let launch = request
+        .named
+        .map(|named| named.prepare(&record, request.backend.name(), root, &mut arguments))
+        .transpose()?;
+    command.args(arguments);
     command.env_remove("LANE_DRIVER_ARGV");
     command.env_remove("LANE_BACKEND_ARGV");
     command.env_remove("LANE_SETTINGS_EVIDENCE");
@@ -401,12 +451,13 @@ fn prepare(request: &Request<'_>, caller_home: &Path) -> Result<Command, LoopErr
         DriverBackend::Claude => command.env("CLAUDE_CONFIG_DIR", vendor_home),
         DriverBackend::Agy => command.env("AGY_HOME", vendor_home),
     };
-    Ok(command)
+    Ok((command, launch))
 }
 
 /// Dispatch an owner-side host worker without entering the loop identity.
-pub fn entry<E: io::Write>(
+pub fn entry<O: io::Write, E: io::Write>(
     arguments: &[OsString],
+    output: &mut O,
     error: &mut E,
     priority: &mut impl FnMut(&str, &mut E) -> Option<String>,
 ) -> u8 {
@@ -414,7 +465,7 @@ pub fn entry<E: io::Write>(
         let caller_home = crate::app::caller_home(std::env::var_os("HOME").as_deref())?;
         prepare(&request, &caller_home).map(|command| (request.loop_name, command))
     });
-    let (loop_name, mut command) = match result {
+    let (loop_name, (mut command, launch)) = match result {
         Ok(prepared) => prepared,
         Err(failure) => {
             let _written = writeln!(error, "{}", failure.message());
@@ -425,6 +476,18 @@ pub fn entry<E: io::Write>(
         command.env("HOST_NICENESS_CHAIN", marker);
     } else {
         command.env_remove("HOST_NICENESS_CHAIN");
+    }
+    if let Some(launch) = launch {
+        return match launch.start(&mut command) {
+            Ok(line) => {
+                let _written = writeln!(output, "{line}");
+                0
+            }
+            Err(failure) => {
+                let _written = writeln!(error, "{}", failure.message());
+                failure.status()
+            }
+        };
     }
     let failure = command.exec();
     let _written = writeln!(

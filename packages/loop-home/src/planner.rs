@@ -323,7 +323,7 @@ fn entry_plan_inner(
             ""
         };
         format!(
-            "gpg_dir=\"$h\"/.config/gpg-loops/{}\ngpg_environment=\n{absent_keyring}if [ -d \"$gpg_dir\" ]; then gpg_environment=\"GNUPGHOME=$gpg_dir\"; fi\n",
+            "gpg_dir=\"$h\"/.config/gpg-loops/{}\n{absent_keyring}gpg_environment=\"GNUPGHOME=$gpg_dir\"\n",
             shell_word(&record.name),
         )
     } else {
@@ -387,8 +387,17 @@ fn entry_plan_inner(
     );
     let command_uid = record.uid;
     let command_name = &record.name;
+    // The loop creates its own boot-local directory after dropping privileges.
+    // The sticky parent prevents replacement of a validated, loop-owned entry.
+    // A migrated database keeps both paths under the real .run directory.
+    // Recreate only link targets inside the checked runtime after a reboot.
+    let setup_runtime = r#"d=$XDG_RUNTIME_DIR; /usr/bin/mkdir -m 700 -- "$d" 2>/dev/null || :; if [ -L "$d" ] || [ ! -d "$d" ] || [ "$(LC_ALL=C /usr/bin/stat -c %u:%a:%F -- "$d")" != "$(/usr/bin/id -u):700:directory" ]; then echo superloop: runtime-directory-refused: ask the owner to check the boot-local path "$d" and its owner and mode 0700 >&2; exit 1; fi; for part in containers libpod; do origin=$HOME/.run/$part; if [ ! -L "$origin" ] && { [ -e "$origin.before-runtime" ] || [ -L "$origin.before-runtime" ]; }; then echo superloop: runtime-directory-refused: partial move at "$origin" with "$origin.before-runtime" saved, hold the store for review >&2; exit 1; fi; if [ -L "$HOME/.run/$part" ]; then child=$d/$part; if [ "$(/usr/bin/readlink -n -- "$HOME/.run/$part" && echo end)" != "${child}end" ]; then echo superloop: runtime-directory-refused: expected "$HOME/.run/$part" to point to "$child" >&2; exit 1; fi; /usr/bin/mkdir -m 700 -- "$child" 2>/dev/null || :; if [ -L "$child" ] || [ ! -d "$child" ]; then echo superloop: runtime-directory-refused: check the migrated store target "$child" >&2; exit 1; fi; fi; done; exec "$@""#;
+    let command_line = format!(
+        "/bin/sh -c {} runtime-entry {command_line}",
+        single_literal(setup_runtime)
+    );
     let execution = format!(
-        "mail_group=$({} _mail-group {} {})\ngroup_option=--clear-groups\nif [ -n \"$mail_group\" ]; then group_option=--groups=$mail_group; fi\nexec {setpriv} --reuid={} --regid={} \"$group_option\" {env_program} -i HOME=\"$h\" USER={} LOGNAME={} SHELL=/bin/bash PATH=\"{entered_path}\" TERM={} LANG={} TMPDIR={cache_home}/tmp/files XDG_RUNTIME_DIR=\"$h/.run\" XDG_CONFIG_HOME=\"$h/.config\" XDG_CACHE_HOME={cache_home}/cache XDG_DATA_HOME=\"$h/.local/share\" XDG_STATE_HOME=\"$h/.local/state\" {}{}{}",
+        "mail_group=$({} _mail-group {} {})\ngroup_option=--clear-groups\nif [ -n \"$mail_group\" ]; then group_option=--groups=$mail_group; fi\nexec {setpriv} --reuid={} --regid={} \"$group_option\" {env_program} -i HOME=\"$h\" USER={} LOGNAME={} SHELL=/bin/bash PATH=\"{entered_path}\" TERM={} LANG={} TMPDIR={cache_home}/tmp/files XDG_RUNTIME_DIR=/dev/shm/superloop-{command_uid} XDG_CONFIG_HOME=\"$h/.config\" XDG_CACHE_HOME={cache_home}/cache XDG_DATA_HOME=\"$h/.local/share\" XDG_STATE_HOME=\"$h/.local/state\" {}{}{}",
         shell_word(&executable.to_string_lossy()),
         shell_word(&caller_home.to_string_lossy()),
         shell_word(&record.name),

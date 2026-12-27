@@ -1,8 +1,9 @@
 //! Prepare and inspect the loop-owned Codex sign-in source.
 
-mod claude;
+pub(crate) mod claude;
 mod claude_fs;
 mod claude_move;
+pub mod claude_pool_import;
 mod claude_rewrite;
 mod claude_scan;
 mod reconcile;
@@ -1097,7 +1098,7 @@ fn create(settings: &Settings) -> Result<String> {
     let quoted_probe = format!("'{}'", probe.to_string_lossy().replace('\'', "'\\''"));
     let _written = writeln!(
         std::io::stderr().lock(),
-        "Owner: sign in once in the canonical mode-0700 root with CODEX_HOME={quoted_home} superloop-runtime exec -- login; prepare again to bind the lane home, then probe with the roster's explicit model and effort:\nCODEX_HOME={quoted_home} superloop-runtime exec -- exec -m MODEL -c model_reasoning_effort=EFFORT -C {quoted_probe} --skip-git-repo-check -s read-only 'Reply with the single word OK.' < /dev/null"
+        "Owner: sign in once in the canonical mode-0700 root with CODEX_HOME={quoted_home} superloop-runtime exec -- login; prepare again to bind the lane home, then probe with the roster's explicit model and effort:\nCODEX_HOME={quoted_home} superloop-runtime exec -- exec -m MODEL --effort EFFORT -C {quoted_probe} --skip-git-repo-check -s read-only 'Reply with the single word OK.' < /dev/null"
     );
     Ok(format!(
         "CODEX-HOME {} READY{}{}",
@@ -1115,10 +1116,84 @@ fn create(settings: &Settings) -> Result<String> {
     ))
 }
 
+// Use exactly the ordinary host driver's registry and selected owner home.
+// Boxed and custody dispatch select their execution homes separately.
+fn claude_overview() -> Result<(u8, String)> {
+    let owner = crate::caller_home().map_err(|error| error.to_string())?;
+    let path = loop_home::registry_path(std::env::var_os("ENTER_LOOP_REGISTRY").as_deref(), &owner);
+    let registry = loop_home::load_registry(&path).map_err(|error| error.message().to_owned())?;
+    let (active, evidence) = claude_scan::overview();
+    let mut rows = vec![format!("process-evidence={evidence}")];
+    let mut status = 0;
+    for row in registry.rows(&owner) {
+        let host = if loop_home::workers_settings::read_host_execution_settings(
+            &owner, &row, None, "claude", None,
+        )
+        .is_ok()
+        {
+            "configured"
+        } else {
+            "review"
+        };
+        let name = row.name;
+        let home = claude_home(&owner, &name);
+        let result = match claude::require_exclusions(&home, &name) {
+            Ok(()) => "exclusions-ready".to_owned(),
+            Err(error) => {
+                status = 1;
+                let reason = error
+                    .strip_prefix("claude-home-path: absent component ")
+                    .map_or_else(
+                        || error.clone(),
+                        |part| format!("claude-home-absent: missing {part}"),
+                    );
+                reason.replace(['\n', '\r'], " ")
+            }
+        };
+        let paths = claude_rewrite::spellings(&owner, &name, "destination");
+        let activity = if paths.iter().any(|path| active.contains(path.as_bytes())) {
+            "busy"
+        } else if evidence == "complete" {
+            "idle"
+        } else {
+            "unconfirmed"
+        };
+        let config = owner.join(".config/loops").join(&name);
+        let pilot = match fs::symlink_metadata(config.join("install-generation.json")) {
+            Ok(meta) if meta.is_file() => "yes",
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => "no",
+            _ => "unknown",
+        };
+        let signing = match fs::symlink_metadata(loop_home::custody_tier(&owner, &name)) {
+            Ok(meta) if meta.is_dir() => "custody",
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => "check",
+            _ => "unknown",
+        };
+        let boxed = match crate::read_worker_settings(&owner, &name) {
+            Ok(settings) if settings.backend_argv.contains_key("codex") => "yes",
+            Ok(_) => "no",
+            Err(_)
+                if fs::symlink_metadata(config.join("workers.toml"))
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                "no"
+            }
+            Err(_) => "unknown",
+        };
+        rows.push(format!(
+            "{name} activity={activity} signing={signing} box={pilot} boxed-codex={boxed} host-claude={host} {result}"
+        ));
+    }
+    Ok((status, rows.join("\n")))
+}
+
 /// Dispatch the sign-in preparation and inspection forms from the built lane binary.
 #[must_use]
 pub fn command(args: &[String], check: bool) -> u8 {
     let result = (|| {
+        if check && args == ["--backend", "claude", "--all"] {
+            return claude_overview();
+        }
         if args.windows(2).any(|pair| pair == ["--backend", "claude"]) {
             return claude::run(args, check).map(|out| (0, out));
         }

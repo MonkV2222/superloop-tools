@@ -172,6 +172,184 @@ fn estate_record(label: &str) -> EscalationRecord {
     verdict.record().clone()
 }
 
+/// ´test:crate:addressed-ordinary-verdict-keeps-legacy-evidence-read-only´
+#[test]
+fn addressed_ordinary_verdict_keeps_legacy_evidence_read_only() {
+    let directory = FixtureDirectory::new("addressed-verdict");
+    let mut journal = Journal::from_state_root(&directory.state_root());
+    let record = crate::hook::addressed_approval_verdict_fixture();
+    journal.record(&record).expect("legacy fixture verdict");
+    let legacy = fs::read(directory.state_root().join("escalations.jsonl"))
+        .expect("legacy verdict evidence");
+    let legacy_lock = directory.state_root().join("escalations.lock");
+    fs::write(&legacy_lock, format!("{}\n", std::process::id()))
+        .expect("simulated held legacy lock");
+    journal
+        .append_addressed_verdict(&record)
+        .expect("addressed append has its own lock");
+    fs::remove_file(legacy_lock).expect("release simulated lock");
+    assert_eq!(
+        fs::read(directory.state_root().join("escalations.jsonl"))
+            .expect("old evidence still readable"),
+        legacy
+    );
+    let addressed =
+        fs::read(directory.state_root().join("verdicts.jsonl")).expect("new scoped audit stream");
+    assert_eq!(addressed, legacy);
+    let root = directory.state_root();
+    let descriptor = File::open(&root).expect("registered audit root");
+    let inspected = Journal::from_registered_descriptor_for_review(descriptor, &root, Scope::Loop)
+        .read_audit_verdicts()
+        .expect("both audit streams remain inspectable");
+    assert_eq!(inspected.len(), 2);
+    assert_eq!(inspected[0].source, "escalations.jsonl");
+    assert_eq!(inspected[1].source, "verdicts.jsonl");
+}
+
+/// ´test:crate:addressed-verdict-inspection-skips-separated-torn-line´
+#[test]
+fn addressed_verdict_inspection_skips_separated_torn_line() {
+    let directory = FixtureDirectory::new("addressed-verdict-torn");
+    let root = directory.state_root();
+    let journal = Journal::from_state_root(&root);
+    let record = crate::hook::addressed_approval_verdict_fixture();
+    journal
+        .append_addressed_verdict(&record)
+        .expect("first complete verdict");
+    let path = root.join("verdicts.jsonl");
+    OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .expect("verdict stream")
+        .write_all(b"{\"event\":")
+        .expect("torn tail");
+    journal
+        .append_addressed_verdict(&record)
+        .expect("append separates the torn tail");
+    let descriptor = File::open(&root).expect("registered audit root");
+    let inspected = Journal::from_registered_descriptor_for_review(descriptor, &root, Scope::Loop)
+        .read_audit_verdicts()
+        .expect("malformed complete line is skipped");
+    assert_eq!(inspected.len(), 2);
+    assert!(inspected.iter().all(|item| item.source == "verdicts.jsonl"));
+}
+
+/// ´test:crate:addressed-verdict-rejects-authority-and-wrong-scope´
+#[test]
+fn addressed_verdict_rejects_authority_and_wrong_scope() {
+    let directory = FixtureDirectory::new("addressed-verdict-refusals");
+    let journal = Journal::from_state_root(&directory.state_root());
+    assert!(matches!(
+        journal.append_addressed_verdict(&crate::hook::addressed_escalation_fixture()),
+        Err(JournalError::RecordShape("escalation is request authority"))
+    ));
+    let estate = estate_record("estate-verdict");
+    assert!(matches!(
+        journal.append_addressed_verdict(&estate),
+        Err(JournalError::RecordShape(
+            "verdict scope differs from journal"
+        ))
+    ));
+    assert!(!directory.state_root().join("verdicts.jsonl").exists());
+}
+
+/// ´test:crate:real-hook-request-reaches-addressed-audit-sink´
+#[test]
+fn real_hook_request_reaches_addressed_audit_sink() {
+    struct AddressedSink(Journal);
+
+    impl EscalationSink for AddressedSink {
+        type Error = JournalError;
+
+        fn record(&mut self, record: &EscalationRecord) -> Result<(), Self::Error> {
+            self.0.append_addressed_verdict(record)
+        }
+    }
+
+    let directory = FixtureDirectory::new("hook-addressed-audit");
+    let root = directory.state_root();
+    fs::create_dir(&root).expect("registered scope root");
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).expect("private scope root");
+    let journal =
+        Journal::from_registered_root(&root, Scope::Estate).expect("registered estate scope");
+    let mut sink = AddressedSink(journal);
+    let input = serde_json::to_vec(&json!({
+        "session_id":"fixture","cwd":"/unregistered","permission_mode":"manual",
+        "hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"audit-use",
+        "tool_input":{"command":"printf audit"}
+    }))
+    .expect("real hook request bytes");
+    let _output = crate::hook::execute_invocation(
+        crate::hook::Mode::Audit,
+        &[std::ffi::OsString::from("hook")],
+        Ok(&input),
+        None,
+        &std::time::Instant::now(),
+        &mut sink,
+    );
+    let bytes = fs::read(root.join("estate-verdicts.jsonl"))
+        .expect("real hook verdict reached addressed audit stream");
+    assert_eq!(
+        bytes
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .count(),
+        1
+    );
+    assert!(!root.join("estate-escalations.jsonl").exists());
+}
+
+/// ´test:crate:addressed-hook-entry-child´
+#[test]
+#[ignore = "invoked only as a hook process fixture"]
+fn addressed_hook_entry_child() {
+    let input = serde_json::to_vec(&json!({
+        "session_id":"fixture","cwd":"/unregistered","permission_mode":"manual",
+        "hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"audit-use",
+        "tool_input":{"command":"printf audit"}
+    }))
+    .expect("real hook input");
+    let output = crate::hook_entry::execute_addressed_invocation(
+        crate::hook::Mode::Audit,
+        &[std::ffi::OsString::from("hook")],
+        Ok(&input),
+        None,
+        &std::time::Instant::now(),
+        crate::journal::RoutedJournal::from_environment(),
+        |_: &[u8], _: std::time::Instant, _: usize| {
+            Err(crate::journal::HookTransportError::WrongHelper)
+        },
+    );
+    assert_eq!(output.status(), 0);
+}
+
+/// ´test:crate:addressed-hook-entry-writes-prepared-audit-file´
+#[test]
+fn addressed_hook_entry_writes_prepared_audit_file() {
+    let directory = FixtureDirectory::new("addressed-hook-entry");
+    let root = directory.state_root();
+    fs::create_dir(&root).expect("private estate root");
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).expect("private estate mode");
+    let result = std::process::Command::new(std::env::current_exe().expect("hook test executable"))
+        .args([
+            "--ignored",
+            "--exact",
+            "tests::journal::addressed_hook_entry_child",
+        ])
+        .env("PERMISSION_TRIAGE_STATE_ROOT", &root)
+        .env_remove("PERMISSION_TRIAGE_LOOP_REGISTRY")
+        .env_remove("PERMISSION_TRIAGE_OWNER_RUBRIC")
+        .output()
+        .expect("real hook process");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(root.join("estate-verdicts.jsonl").exists());
+    assert!(!root.join("estate-escalations.jsonl").exists());
+}
+
 fn lines(path: &Path) -> Vec<Value> {
     let bytes = fs::read(path.join("escalations.jsonl")).expect("journal is readable");
     bytes

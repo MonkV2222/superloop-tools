@@ -10,18 +10,33 @@ use std::path::{Path, PathBuf};
 /// separator, prompt marker or positional word ends option interpretation.
 #[must_use]
 pub fn option_value(arguments: &[OsString], selected: u8) -> Option<&OsStr> {
+    scan(arguments, selected)?.0
+}
+
+/// Index of the first marker or operand after complete driver options.
+#[must_use]
+pub fn operand_index(arguments: &[OsString]) -> Option<usize> {
+    scan(arguments, 0).map(|(_, index)| index)
+}
+
+fn scan(arguments: &[OsString], selected: u8) -> Option<(Option<&OsStr>, usize)> {
     let mut words = arguments.iter();
     let mut found = None;
     while let Some(word) = words.next() {
         let bytes = word.as_bytes();
         match bytes {
             b"--ignore-pool" => continue,
-            b"--pool-threshold" | b"--gateway-lane" | b"--step-letter" => {
+            b"--pool-threshold"
+            | b"--gateway-lane"
+            | b"--step-letter"
+            | b"--step-letter-sha256" => {
                 words.next()?;
                 continue;
             }
-            b"--" | b"-" => break,
-            _ if !bytes.starts_with(b"-") => break,
+            b"--" | b"-" => return Some((found, arguments.len() - words.len() - 1)),
+            _ if !bytes.starts_with(b"-") => {
+                return Some((found, arguments.len() - words.len() - 1));
+            }
             _ => {}
         }
         let Some(index) = bytes
@@ -47,7 +62,7 @@ pub fn option_value(arguments: &[OsString], selected: u8) -> Option<&OsStr> {
             found = Some(value);
         }
     }
-    found
+    Some((found, arguments.len()))
 }
 
 /// Read a continuation directory's parent as the effective root.

@@ -3,7 +3,7 @@
 #[cfg(test)]
 mod dead_pid;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fmt::Write as _;
@@ -19,11 +19,20 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use nix::fcntl::{Flock, FlockArg};
 use nix::libc;
 use nix::sys::signal::{SigSet, Signal};
 
 pub mod execution_settings;
+mod model_selection;
+pub use model_selection::{ModelSource, ResolvedSeries};
 mod observation;
+use model_selection::{
+    ModelReport, ModelSelection, annotate_model_and_session, annotate_run_model,
+    model_observation_notice, model_record_notice, model_refusal, recover_client_model,
+    select_client_resume, select_host_model, settle_client_model, validate_model_selector,
+    with_run_model,
+};
 pub use observation::{escape_name as escape_mailbox_name, parse_utc_instant};
 
 /// Ratified no-growth window for a step that is already over budget.
@@ -203,6 +212,11 @@ pub trait Backend {
     fn isolate_process_group(&self) -> bool {
         false
     }
+    /// Adopt orphaned helpers so cleanup can wait for the whole step group.
+    fn reap_process_group(&self) -> bool {
+        false
+    }
+
     /// End a private-authority step at its admitted lifetime budget.
     fn hard_budget(&self) -> bool {
         false
@@ -217,6 +231,25 @@ pub trait Backend {
     /// Whether this step invokes the box helper through a runtime argument file.
     fn boxed_runtime(&self) -> bool {
         false
+    }
+
+    /// Identify the authority supplying the model for this step.
+    fn model_source(&self) -> ModelSource;
+
+    /// Resolve a fresh host series to a literal and catalogue provenance.
+    ///
+    /// # Errors
+    /// Returns a classed diagnostic if the catalogue cannot supply a unique model.
+    fn resolve_series(&self, _family: &str) -> Result<ResolvedSeries, (&'static str, String)> {
+        Err((
+            "model-selector-invalid",
+            "use a native client alias or literal model".into(),
+        ))
+    }
+
+    /// Extract thread identity and model from a complete client init line.
+    fn client_model_init(&self, _line: &[u8]) -> Option<(String, Option<String>)> {
+        None
     }
 
     /// Resolve the child program from its configured argument vector.
@@ -238,6 +271,21 @@ pub trait Backend {
     /// Names the program or backend-specific configuration that refused.
     fn command(&self, config: &Config, run_dir: &Path) -> Result<Command, String>;
 
+    /// True when authority selection must precede the host pool reading.
+    fn pool_selection_required(&self) -> bool {
+        false
+    }
+
+    /// Member and generation selected by this step's authority publication.
+    fn pool_selection(&self) -> Option<(String, u64)> {
+        None
+    }
+
+    /// Permit a reviewed, uniquely attributed pre-import flat reading.
+    fn pool_legacy_association(&self, _member: &str) -> bool {
+        false
+    }
+
     /// Select the child's standard input after the durable prompt is prepared.
     ///
     /// # Errors
@@ -253,6 +301,17 @@ pub trait Backend {
 
     /// Extract the durable thread identifier from an event stream.
     fn thread_id(&self, events: &[u8]) -> Option<String>;
+
+    /// Collect optional local usage evidence after the child has exited.
+    fn observe_usage(
+        &self,
+        _events: &[u8],
+        _bound: Option<&str>,
+        _start: u64,
+        _run: &Path,
+    ) -> Option<RateLimitState> {
+        None
+    }
 
     /// Extract the last nonempty assistant message from an event stream.
     fn last_message(&self, events: &[u8]) -> Option<Vec<u8>>;
@@ -306,11 +365,7 @@ pub trait Backend {
         None
     }
 
-    /// Read a refused dispatch from one step's own event region.
-    ///
-    /// A backend whose event shape is not known to carry a refusal answers
-    /// `None` for every transcript, which leaves its refused dispatches
-    /// indistinguishable from steps that ran and failed.
+    /// Read evidence of a provider usage stop from this step alone.
     fn rate_limit_rejection(&self, events: &[u8]) -> Option<RateLimitRejection>;
 
     /// Read the last pool state one step's own event region records.
@@ -607,7 +662,7 @@ impl RateLimitState {
         self.resets_at
     }
 
-    /// Whether this state is the pool refusing a dispatch.
+    /// Whether this state is a provider stopping a step at a usage limit.
     #[must_use]
     pub fn rejected(&self) -> bool {
         self.status == "rejected"
@@ -619,20 +674,35 @@ impl RateLimitState {
     }
 }
 
-/// A dispatch the pool refused, as the step's own event recorded it.
-///
-/// The type exists only for a state whose status is a refusal, so holding one
-/// is the evidence that this step never got to run.
+/// Evidence that the provider stopped a step at a usage limit after possibly doing work.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RateLimitRejection {
     state: RateLimitState,
+    reset_hint: Option<String>,
 }
 
 impl RateLimitRejection {
     /// Accept one pool state as a refusal, or reject it as something else.
     #[must_use]
     pub fn from_state(state: RateLimitState) -> Option<Self> {
-        state.rejected().then_some(Self { state })
+        state.rejected().then_some(Self {
+            state,
+            reset_hint: None,
+        })
+    }
+
+    /// Keep safe client text solely for display alongside this stop.
+    #[must_use]
+    pub fn with_reset_hint(mut self, hint: &str) -> Self {
+        if hint.len() <= 32
+            && hint.bytes().any(|byte| byte.is_ascii_digit())
+            && hint
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b" ,:".contains(&byte))
+        {
+            self.reset_hint = Some(hint.to_owned());
+        }
+        self
     }
 
     /// The pool state this refusal carries.
@@ -1196,7 +1266,7 @@ pub enum Verdict {
     StalledKilled,
     /// Historical protocol runaway kill; no new report writes this value.
     RunawayKilled,
-    /// The pool refused the dispatch, so no work was done.
+    /// The provider stopped the step at a usage limit. Work may have taken effect.
     RateLimited,
 }
 
@@ -1690,6 +1760,16 @@ fn valid_resume_boundary(
         // dead holder to find. The state is the same and so is the repair.
         None => roll_back_unprepared(run_dir, None)?,
     };
+    check_resume_boundary(backend, run_dir, session, name)?;
+    Ok(recovery)
+}
+
+fn check_resume_boundary(
+    backend: &dyn Backend,
+    run_dir: &Path,
+    session: &str,
+    name: &str,
+) -> Result<(), ResumeRefusal> {
     let report = run_dir.join("run-report.txt");
     if !report.is_file() {
         return Err(ResumeRefusal::MissingReport(report));
@@ -1721,7 +1801,7 @@ fn valid_resume_boundary(
         Ok(false) => Err(ResumeRefusal::ThreadMismatch(thread_path)),
         Ok(true) | Err(_) => Ok(()),
     }?;
-    Ok(recovery)
+    Ok(())
 }
 
 fn recover_dead_lock(
@@ -1734,19 +1814,7 @@ fn recover_dead_lock(
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(_error) => return Err(ResumeRefusal::LiveLock { path, pid: None }),
     };
-    let (pid, child) = parse_lock(&bytes).ok_or_else(|| ResumeRefusal::LiveLock {
-        path: path.clone(),
-        pid: None,
-    })?;
-    refuse_unless_dead(&path, pid)?;
-    // A dead driver whose child is still alive is not a crashed step: the work
-    // is still being done, the transcript is still growing, and a CRASHED
-    // report written over it would settle a step that has not ended and
-    // publish a finish nobody reached. The lock is live for as long as the
-    // process it names is, whichever of the two that is.
-    if let Some(child) = child {
-        refuse_unless_dead(&path, child)?;
-    }
+    let pid = confirm_abandoned(&path, &bytes)?;
     let report_path = run_dir.join("run-report.txt");
     let rollback = if report_path.is_file() {
         // A report naming another step settles nothing about the one
@@ -1785,6 +1853,9 @@ fn recover_dead_lock(
             path: path.clone(),
             pid: Some(pid),
         })?;
+    if let Err(error) = recover_client_model(backend, run_dir, &prior_name) {
+        model_record_notice(backend, run_dir, &error);
+    }
     if let Some((events, result)) = transcript_terminal_result(backend, run_dir, false) {
         if !result.is_error()
             && backend.reconstruction_requires_recorded_mode()
@@ -1815,7 +1886,16 @@ fn recover_dead_lock(
         })?;
         return Ok(Some(CrashRecovery::Reconstructed { path, pid }));
     }
-    let report = crashed_report_bytes(&prior_name, pid, run_text);
+    let mut report = crashed_report_bytes(&prior_name, pid, run_text);
+    let events = step_events(run_dir, Some(backend));
+    annotate_run_model(
+        &mut report,
+        backend,
+        run_text,
+        &prior_name,
+        None,
+        events.as_deref(),
+    );
     atomic_write(&report_path, &report)
         .and_then(|()| remove_optional(run_dir.join(RECONSTRUCTED_FILE)))
         .and_then(|()| fs::remove_file(&path))
@@ -1838,6 +1918,7 @@ fn settle_missing_step_policy(
 ) -> ResumeRefusal {
     let mut report = report_bytes(prior_name, 1, 0, 0, Verdict::Failed, 0, run_text);
     annotate_refusal(&mut report, "agy-step-policy-missing");
+    annotate_run_model(&mut report, backend, run_text, prior_name, None, None);
     let _ignored = OpenOptions::new()
         .create(true)
         .append(true)
@@ -1972,6 +2053,7 @@ fn undo_preparation(run_dir: &Path, prior: &str, step: &str) -> io::Result<()> {
         ("last-message.txt", "last-message.txt"),
         ("feed-offset.txt", ".feed-offset"),
         ("reconstructed.txt", RECONSTRUCTED_FILE),
+        ("codex-reading.json", "codex-reading.json"),
         (RATE_LIMIT_FILE, RATE_LIMIT_FILE),
         (CAPACITY_ATTEMPTS_FILE, CAPACITY_ATTEMPTS_FILE),
         ("kill-evidence.txt", "kill-evidence.txt"),
@@ -2057,7 +2139,7 @@ fn attempt_events(path: &Path, start: u64) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-fn record_step_policy(config: &Config, run_dir: &Path) -> io::Result<()> {
+fn record_step_policy(config: &Config, run_dir: &Path, host_model: bool) -> io::Result<()> {
     let path = run_dir.join("backend-settings.json");
     let mut evidence = backend_settings_record(&path)?;
     evidence["step_policy"] = serde_json::json!({
@@ -2066,6 +2148,24 @@ fn record_step_policy(config: &Config, run_dir: &Path) -> io::Result<()> {
         "sandbox": config.sandbox().as_bytes(),
         "workdir": config.workdir().as_os_str().as_bytes(),
     });
+    if host_model {
+        let selection = ModelSelection::read(run_dir)?;
+        let requested = selection.as_ref().map_or_else(
+            || config.model().and_then(OsStr::to_str),
+            |record| record.requested.as_deref(),
+        );
+        let changed_from = selection
+            .as_ref()
+            .filter(|record| record.changed_step.as_deref() == Some(config.name()))
+            .map(|record| record.changed_from.as_deref().unwrap_or("unknown"));
+        evidence["step_policy"]["model"] =
+            serde_json::json!(config.model().and_then(OsStr::to_str));
+        evidence["step_policy"]["model_requested"] = serde_json::json!(requested);
+        evidence["step_policy"]["model_changed_from"] = serde_json::json!(changed_from);
+    } else if config.model().is_some() {
+        evidence["step_policy"]["model"] =
+            serde_json::json!(config.model().and_then(OsStr::to_str));
+    }
     atomic_write(&path, evidence.to_string().as_bytes())
 }
 
@@ -2389,6 +2489,10 @@ fn reconstruct_finish(
             .open(run_dir.join("stderr.txt"))?;
         writeln!(stderr, "{}: {notice}", backend.name())?;
     }
+    let model = ModelReport::read(backend, run_dir, prior_name, None, Some(events));
+    if status == 0 {
+        model_observation_notice(backend, run_dir, &model);
+    }
     let (wall, derivation) =
         result
             .duration_ms()
@@ -2415,16 +2519,38 @@ fn reconstruct_finish(
     {
         annotate_refusal(&mut report, &token);
     }
+    annotate_model_and_session(&mut report, &model, None, false, None, backend, run_dir);
     atomic_write(&run_dir.join("run-report.txt"), &report)?;
     fs::remove_file(run_dir.join(backend.lock_file()))?;
     sync_directory(run_dir)
 }
 
-fn refuse_unless_dead(path: &Path, pid: u32) -> Result<(), ResumeRefusal> {
+fn confirm_abandoned(path: &Path, bytes: &[u8]) -> Result<u32, ResumeRefusal> {
+    let (driver, helper) =
+        superloop_cli_common::bound_roots::lock_holders(bytes).ok_or_else(|| {
+            ResumeRefusal::LiveLock {
+                path: path.to_owned(),
+                pid: None,
+            }
+        })?;
+    // A surviving helper can still append to the event stream.
+    refuse_unless_dead(path, driver)?;
+    if let Some(helper) = helper {
+        refuse_unless_dead(path, helper)?;
+    }
+    Ok(driver.pid)
+}
+
+fn refuse_unless_dead(
+    path: &Path,
+    holder: superloop_cli_common::bound_roots::LockPid,
+) -> Result<(), ResumeRefusal> {
     refuse_unless_dead_observed(
         path,
-        pid,
-        superloop_cli_common::bound_roots::pid_live_from_proc(pid),
+        holder.pid,
+        holder.observe(superloop_cli_common::bound_roots::pid_live_from_proc(
+            holder.pid,
+        )),
     )
 }
 
@@ -2495,6 +2621,13 @@ fn execute_with_clock(
     clock: &mut Clock,
 ) -> LaneResult {
     let initial_parent = nix::unistd::getppid();
+    let source = backend.model_source();
+    let selector = match validate_model_selector(config, source, backend) {
+        Ok(selector) => selector,
+        Err((class, detail)) => {
+            return model_refusal(backend, config, refused_dir(config), class, &detail);
+        }
+    };
     let execution_evidence = match backend.execution_evidence() {
         Ok(evidence) => evidence,
         Err(detail) => {
@@ -2502,7 +2635,7 @@ fn execute_with_clock(
                 fallback_report(2, config.budget, config.name(), refused_dir(config), 0);
             refusal.stderr_diagnostic =
                 Some(diagnostic_line(backend.name(), "missing-setting", &detail));
-            return refusal;
+            return with_run_model(refusal, backend, config, refused_dir(config));
         }
     };
     // The pool state is read before anything is allocated, so a dispatch the
@@ -2510,10 +2643,12 @@ fn execute_with_clock(
     // still a terminal path of an agent-text command, so it ends in one
     // report line naming whatever directory the step can name, with the
     // classed reason on standard error beside it.
-    if let Some(diagnostic) = pool_refusal(backend, config) {
+    if !backend.pool_selection_required()
+        && let Some(diagnostic) = pool_refusal(backend, config)
+    {
         let mut refusal = fallback_report(2, config.budget, config.name(), refused_dir(config), 0);
         refusal.stderr_diagnostic = Some(diagnostic);
-        return refusal;
+        return with_run_model(refusal, backend, config, refused_dir(config));
     }
     let Ok(mut run_dir) = resolve_run_dir(config) else {
         return fallback_result(
@@ -2567,19 +2702,59 @@ fn execute_with_clock(
     }
 
     let Ok(lock) = StepLock::acquire(backend, &run_dir) else {
-        let result = fallback_result(
-            1,
-            config.budget,
-            runtime_diagnostic(backend.name()),
-            config.name(),
+        let result = with_run_model(
+            fallback_result(
+                1,
+                config.budget,
+                runtime_diagnostic(backend.name()),
+                config.name(),
+                &run_text,
+                0,
+            ),
+            backend,
+            config,
             &run_text,
-            0,
         );
         if fresh {
             let _ignored = atomic_write(&run_dir.join("run-report.txt"), result.report());
         }
         return result;
     };
+    if source != ModelSource::Boxed
+        && let Some(session) = config.session()
+        && let Err(error) = check_resume_boundary(backend, &run_dir, session, config.name())
+    {
+        return with_run_model(
+            fallback_result(
+                2,
+                config.budget,
+                error.diagnostic(backend.name()),
+                config.name(),
+                &run_text,
+                0,
+            ),
+            backend,
+            config,
+            &run_text,
+        );
+    }
+    let mut effective = config.clone();
+    let selection = match source {
+        ModelSource::Driver => select_host_model(&mut effective, &run_dir, selector),
+        ModelSource::Client if !fresh => {
+            select_client_resume(backend, &mut effective, &run_dir, selector)
+        }
+        ModelSource::Client | ModelSource::Boxed => Ok(()),
+    };
+    if let Err((class, detail)) = selection {
+        let result = model_refusal(backend, config, &run_text, class, &detail);
+        if fresh {
+            let _ignored = atomic_write(&run_dir.join("run-report.txt"), result.report());
+        }
+        backend.step_released(&run_dir);
+        drop(lock);
+        return result;
+    }
     let prepared = if fresh {
         prepare_fresh(config, prompt, &run_dir)
     } else {
@@ -2587,7 +2762,7 @@ fn execute_with_clock(
     };
     if let Err(kind) = prepared {
         let status = kind.status();
-        let report = report_bytes(
+        let mut report = report_bytes(
             config.name(),
             status,
             0,
@@ -2595,6 +2770,14 @@ fn execute_with_clock(
             Verdict::Failed,
             0,
             &run_text,
+        );
+        annotate_run_model(
+            &mut report,
+            backend,
+            &run_text,
+            config.name(),
+            config.model().and_then(OsStr::to_str),
+            None,
         );
         if fresh || kind.live() {
             let _ignored = atomic_write(&run_dir.join("run-report.txt"), &report);
@@ -2617,16 +2800,20 @@ fn execute_with_clock(
     {
         backend.step_released(&run_dir);
         drop(lock);
-        return fallback_result(
-            1,
-            config.budget,
-            diagnostic_line(backend.name(), "settings-evidence", &error.to_string()),
-            config.name(),
+        return with_run_model(
+            fallback_result(
+                1,
+                config.budget,
+                diagnostic_line(backend.name(), "settings-evidence", &error.to_string()),
+                config.name(),
+                &run_text,
+                0,
+            ),
+            backend,
+            config,
             &run_text,
-            0,
         );
     }
-    let mut effective = config.clone();
     if effective.pure
         && let Err(reason) = backend.configure_pure(&mut effective, &run_dir)
     {
@@ -2645,6 +2832,14 @@ fn execute_with_clock(
         {
             annotate_refusal(&mut report, &token);
         }
+        annotate_run_model(
+            &mut report,
+            backend,
+            &run_text,
+            config.name(),
+            config.model().and_then(OsStr::to_str),
+            None,
+        );
         let _ignored = atomic_write(&run_dir.join("run-report.txt"), &report);
         backend.step_released(&run_dir);
         drop(lock);
@@ -2661,7 +2856,7 @@ fn execute_with_clock(
     }
 
     let Ok(start) = clock.sample() else {
-        let report = report_bytes(
+        let mut report = report_bytes(
             effective.name(),
             1,
             0,
@@ -2669,6 +2864,14 @@ fn execute_with_clock(
             Verdict::Failed,
             0,
             &run_text,
+        );
+        annotate_run_model(
+            &mut report,
+            backend,
+            &run_text,
+            config.name(),
+            config.model().and_then(OsStr::to_str),
+            None,
         );
         let _ignored = atomic_write(&run_dir.join("run-report.txt"), &report);
         backend.step_released(&run_dir);
@@ -2684,6 +2887,10 @@ fn execute_with_clock(
     let starting_size = file_size(&events_path);
     let stderr_path = run_dir.join("stderr.txt");
     let mut stderr_start = file_size(&stderr_path);
+    // The vendor event has no observation timestamp. An event timestamp would
+    // order overlapping runs more precisely; dispatch start is available now
+    // and conservatively keeps an older run from replacing a newer reading.
+    let pool_order_ms = epoch_milliseconds();
     let mut child_result = run_child(
         backend,
         &effective,
@@ -2866,6 +3073,24 @@ fn execute_with_clock(
     }
     // Only this step's region can supply its terminal result or refusal.
     let step_region = step_events(&run_dir, Some(backend));
+    let model_error = if fresh {
+        settle_client_model(
+            backend,
+            &run_dir,
+            step_region.as_deref().unwrap_or_default(),
+            config.model().and_then(OsStr::to_str).map(str::to_owned),
+        )
+        .err()
+    } else {
+        None
+    };
+    let model = ModelReport::read(
+        backend,
+        &run_dir,
+        config.name(),
+        config.model().and_then(OsStr::to_str),
+        step_region.as_deref(),
+    );
     let zero_exit_terminal_error = if matches!(&child_result, Ok(ChildResult::Natural(exit)) if exit.success())
         && let Some(result) = step_region
             .as_deref()
@@ -2940,6 +3165,9 @@ fn execute_with_clock(
             .open(run_dir.join("stderr.txt"))
             .and_then(|mut file| writeln!(file, "{}: {notice}", backend.name()));
     }
+    if policy_eligible && policy_refusal.is_none() {
+        model_observation_notice(backend, &run_dir, &model);
+    }
     let refusal = policy_refusal
         .as_deref()
         .or_else(|| match &child_result {
@@ -2968,6 +3196,17 @@ fn execute_with_clock(
     let natural_child_end = matches!(&child_result, Ok(ChildResult::Natural(_)));
     let failed_result = matches!(&child_result, Ok(ChildResult::Natural(exit)) if !exit.success())
         || matches!(&child_result, Ok(ChildResult::Terminal(result)) if result.is_error());
+    let measured = if !backend.boxed_runtime()
+        && matches!(
+            &child_result,
+            Ok(ChildResult::Natural(_) | ChildResult::Terminal(_))
+        )
+        && let (Some(events), Some(start)) = (&step_region, pool_order_ms)
+    {
+        backend.observe_usage(events, config.session(), start, &run_dir)
+    } else {
+        None
+    };
     let rejection = (failed_result
         && (zero_exit_terminal_error || step_attempt_wall(backend, &run_dir).is_none()))
     .then(|| {
@@ -2976,17 +3215,23 @@ fn execute_with_clock(
             .and_then(|events| backend.rate_limit_rejection(events))
     })
     .flatten();
+    let rejection = rejection.map(|mut stop| {
+        if let Some(state) = measured {
+            stop.state = state;
+        }
+        stop
+    });
     if let Some(rejection) = &rejection {
         let _ignored = atomic_write(
             &run_dir.join(RATE_LIMIT_FILE),
-            &rate_limit_evidence(rejection.state()),
+            &rate_limit_evidence(rejection),
         );
     }
     if let Some(state) = step_region
         .as_ref()
         .and_then(|events| backend.rate_limit_state(events))
     {
-        let _ignored = record_pool_state(backend, &state, &run_text);
+        let _ignored = record_pool_state(backend, &state, &run_text, pool_order_ms);
     }
     let incomplete_client = match &child_result {
         Ok(ChildResult::Natural(exit))
@@ -2999,6 +3244,7 @@ fn execute_with_clock(
         }
         _ => None,
     };
+    let selected_member_refused = selected_member_reading_refused(&child_result);
     let driver_cause = match &child_result {
         Ok(ChildResult::Terminated) => Some(format!(
             "driver-signal-{}",
@@ -3039,7 +3285,20 @@ fn execute_with_clock(
         }
         Ok(ChildResult::Terminal(result)) if !result.is_error() => (0, Verdict::Ok, None, None),
         Ok(ChildResult::Natural(_) | ChildResult::Terminal(_)) => {
-            let tail = step_stderr_diagnostic(backend.name(), &stderr_path, stderr_start);
+            let interrupted = parent_lost
+                || incomplete_client.is_some_and(|exit| {
+                    matches!(exit.signal(), Some(libc::SIGTERM | libc::SIGKILL))
+                        || matches!(exit.code(), Some(137 | 143))
+                })
+                || matches!(
+                    natural_signal.as_deref(),
+                    Some("child-signal-15" | "child-signal-9")
+                );
+            let tail = if interrupted {
+                None
+            } else {
+                step_stderr_diagnostic(backend.name(), &stderr_path, stderr_start)
+            };
             rejection
                 .as_ref()
                 .map_or((1, Verdict::Failed, tail, None), |rejection| {
@@ -3047,12 +3306,25 @@ fn execute_with_clock(
                         1,
                         Verdict::RateLimited,
                         None,
-                        Some(rate_limited_diagnostic(backend.name(), rejection.state())),
+                        Some(rate_limited_diagnostic(backend.name(), rejection)),
                     )
                 })
         }
         Ok(ChildResult::Terminated | ChildResult::NotStarted(_)) => {
             (1, Verdict::Failed, None, None)
+        }
+        Err(cause) if cause.starts_with("dispatch_rate_limited: ") => {
+            let detail = cause.trim_start_matches("dispatch_rate_limited: ");
+            (2, Verdict::Failed, None, Some(detail.as_bytes().to_vec()))
+        }
+        Err(cause) if cause.starts_with("settings-evidence: ") => {
+            let detail = cause.trim_start_matches("settings-evidence: ");
+            (
+                1,
+                Verdict::Failed,
+                None,
+                Some(diagnostic_line(backend.name(), "settings-evidence", detail)),
+            )
         }
         Err(cause) => {
             let mut diagnostic = runtime_diagnostic(backend.name());
@@ -3068,6 +3340,10 @@ fn execute_with_clock(
         }
     };
 
+    if let Some(error) = model_error {
+        model_record_notice(backend, &run_dir, &error);
+    }
+
     if finished && policy_refusal.is_none() {
         match settle_last_message(backend, &run_dir, step_region.as_deref()) {
             MessageSettlement::Settled => {}
@@ -3079,23 +3355,6 @@ fn execute_with_clock(
                 .extend_from_slice(&unwritten_message_diagnostic(backend.name(), &path, &error)),
         }
     }
-    let mut report = report_bytes(
-        effective.name(),
-        status,
-        wall,
-        effective.budget,
-        verdict,
-        suspend_gap,
-        &run_text,
-    );
-    annotate_suspend_resumes(&mut report, suspend_resumes);
-    annotate_capacity_attempts(&mut report, capacity_seen, attempts, &capacity_waits);
-    if let Some(count) = step_region
-        .as_deref()
-        .and_then(|events| backend.denied_actions(events))
-    {
-        annotate_denied_actions(&mut report, count);
-    }
     let attempt_wall = (failed_result && !zero_exit_terminal_error)
         .then(|| step_attempt_wall(backend, &run_dir))
         .flatten();
@@ -3103,6 +3362,8 @@ fn execute_with_clock(
         attempt_wall,
         provider_cause: if rejection.is_some() {
             Some("rate-limit")
+        } else if selected_member_refused {
+            Some("pool-reading")
         } else if natural_child_end
             && driver_cause.is_none()
             && capacity_seen
@@ -3119,18 +3380,47 @@ fn execute_with_clock(
         stderr_published: diagnostic.is_some(),
     }
     .select();
-    if let Some(cause) = &cause {
-        annotate_cause(&mut report, cause);
-    }
-    if let Some(evidence) = &execution_evidence {
-        execution_settings::annotate(&mut report, evidence);
-    }
-    if let Some(evidence) = &session_load {
-        annotate_session_load(&mut report, evidence, session_load_written);
-    }
-    if let Some(refusal) = &refusal {
-        annotate_refusal(&mut report, refusal);
-    }
+    let incomplete_cleanup = lock.incomplete_cleanup.get();
+    let compose_report = |status, verdict| {
+        let mut report = report_bytes(
+            effective.name(),
+            status,
+            wall,
+            effective.budget,
+            verdict,
+            suspend_gap,
+            &run_text,
+        );
+        annotate_suspend_resumes(&mut report, suspend_resumes);
+        annotate_capacity_attempts(&mut report, capacity_seen, attempts, &capacity_waits);
+        if let Some(count) = step_region
+            .as_deref()
+            .and_then(|events| backend.denied_actions(events))
+        {
+            annotate_denied_actions(&mut report, count);
+        }
+        if let Some(count) = incomplete_cleanup {
+            let _newline = report.pop();
+            let _written = writeln!(report, " cleanup=incomplete visible_pids={count}");
+        }
+        if let Some(cause) = &cause {
+            annotate_cause(&mut report, cause);
+        }
+        if let Some(evidence) = &execution_evidence {
+            execution_settings::annotate(&mut report, evidence);
+        }
+        annotate_model_and_session(
+            &mut report,
+            &model,
+            session_load.as_ref(),
+            session_load_written,
+            refusal.as_deref(),
+            backend,
+            &run_dir,
+        );
+        report
+    };
+    let report = compose_report(status, verdict);
     let publication = atomic_write(&run_dir.join("run-report.txt"), &report);
     if publication.is_ok() {
         let _ignored = lock.record_finished(&run_dir);
@@ -3138,35 +3428,7 @@ fn execute_with_clock(
     backend.step_released(&run_dir);
     drop(lock);
     if publication.is_err() {
-        let mut failed_report = report_bytes(
-            effective.name(),
-            1,
-            wall,
-            effective.budget,
-            Verdict::Failed,
-            suspend_gap,
-            &run_text,
-        );
-        annotate_suspend_resumes(&mut failed_report, suspend_resumes);
-        annotate_capacity_attempts(&mut failed_report, capacity_seen, attempts, &capacity_waits);
-        if let Some(count) = step_region
-            .as_deref()
-            .and_then(|events| backend.denied_actions(events))
-        {
-            annotate_denied_actions(&mut failed_report, count);
-        }
-        if let Some(cause) = &cause {
-            annotate_cause(&mut failed_report, cause);
-        }
-        if let Some(evidence) = &execution_evidence {
-            execution_settings::annotate(&mut failed_report, evidence);
-        }
-        if let Some(evidence) = &session_load {
-            annotate_session_load(&mut failed_report, evidence, session_load_written);
-        }
-        if let Some(refusal) = &refusal {
-            annotate_refusal(&mut failed_report, refusal);
-        }
+        let failed_report = compose_report(1, Verdict::Failed);
         return LaneResult {
             status: 1,
             report: failed_report,
@@ -3217,13 +3479,39 @@ fn annotate_suspend_resumes(report: &mut Vec<u8>, count: u8) {
 
 /// Append bounded start-record names without breaking the 4096-byte report reader.
 pub fn annotate_session_load(report: &mut Vec<u8>, evidence: &serde_json::Value, written: bool) {
-    let state = if written {
+    annotate_session_load_reserved(report, evidence, written, 0);
+}
+
+fn session_load_state(evidence: &serde_json::Value, written: bool) -> &str {
+    if written {
         evidence["state"].as_str().unwrap_or("unmeasured")
     } else {
         "unwritten"
-    };
+    }
+}
+
+fn session_load_suffix(state: &str, selected: &[Vec<String>; 2], totals: [usize; 2]) -> String {
+    let mut suffix = format!(" session_load={state}");
+    for (index, label) in ["loaded_plugins", "loaded_mcp_servers"].iter().enumerate() {
+        if !selected[index].is_empty() {
+            let _ignored = write!(suffix, " {label}={}", selected[index].join(","));
+        }
+        let omitted = totals[index] - selected[index].len();
+        if omitted > 0 {
+            let _ignored = write!(suffix, " {label}_omitted={omitted}");
+        }
+    }
+    suffix
+}
+
+fn annotate_session_load_reserved(
+    report: &mut Vec<u8>,
+    evidence: &serde_json::Value,
+    written: bool,
+    reserve: usize,
+) {
+    let state = session_load_state(evidence, written);
     let fields = ["plugins", "mcp_servers"];
-    let labels = ["loaded_plugins", "loaded_mcp_servers"];
     let mut selected = [Vec::<String>::new(), Vec::<String>::new()];
     let mut totals = [0_usize; 2];
     for (index, field) in fields.iter().enumerate() {
@@ -3243,18 +3531,9 @@ pub fn annotate_session_load(report: &mut Vec<u8>, evidence: &serde_json::Value,
     }
     let base_len = report.len() - usize::from(report.last() == Some(&b'\n'));
     loop {
-        let mut suffix = format!(" session_load={state}");
-        for (index, label) in labels.iter().enumerate() {
-            if !selected[index].is_empty() {
-                let _ignored = write!(suffix, " {label}={}", selected[index].join(","));
-            }
-            let omitted = totals[index] - selected[index].len();
-            if omitted > 0 {
-                let _ignored = write!(suffix, " {label}_omitted={omitted}");
-            }
-        }
+        let suffix = session_load_suffix(state, &selected, totals);
         if suffix.len() <= MAX_SESSION_STATUS_BYTES
-            && base_len + suffix.len() < MAX_RUN_REPORT_BYTES
+            && base_len + suffix.len() + reserve < MAX_RUN_REPORT_BYTES
         {
             report.truncate(base_len);
             report.extend_from_slice(suffix.as_bytes());
@@ -3290,8 +3569,13 @@ fn suspend_attempt_outcome(child: &Result<ChildResult, String>) -> String {
             forwarded_signal().unwrap_or("unknown")
         ),
         Ok(ChildResult::NotStarted(signal)) => format!("not-started:stopped:{signal}"),
+        Err(_) if selected_member_reading_refused(child) => "pool-reading".to_owned(),
         Err(_) => "attempt-error".to_owned(),
     }
+}
+
+fn selected_member_reading_refused(child: &Result<ChildResult, String>) -> bool {
+    matches!(child, Err(cause) if cause.starts_with("dispatch_rate_limited: "))
 }
 
 fn close_suspend_attempt(
@@ -3629,11 +3913,10 @@ fn prepare_resume_with_size<F: FnOnce(&Path) -> io::Result<u64>>(
         &history.join("reconstructed.txt"),
     )
     .map_err(|_error| PreparationFailure::Runtime { live: false })?;
-    archive_optional(
-        &run_dir.join(RATE_LIMIT_FILE),
-        &history.join(RATE_LIMIT_FILE),
-    )
-    .map_err(|_error| PreparationFailure::Runtime { live: false })?;
+    for name in ["codex-reading.json", RATE_LIMIT_FILE] {
+        archive_optional(&run_dir.join(name), &history.join(name))
+            .map_err(|_error| PreparationFailure::Runtime { live: false })?;
+    }
     archive_optional(
         &run_dir.join(CAPACITY_ATTEMPTS_FILE),
         &history.join(CAPACITY_ATTEMPTS_FILE),
@@ -3669,6 +3952,7 @@ fn prepare_resume_with_size<F: FnOnce(&Path) -> io::Result<u64>>(
         .and_then(|()| remove_optional(run_dir.join(".feed-offset")))
         .and_then(|()| remove_optional(run_dir.join("last-message.txt")))
         .and_then(|()| remove_optional(run_dir.join(RECONSTRUCTED_FILE)))
+        .and_then(|()| remove_optional(run_dir.join("codex-reading.json")))
         .and_then(|()| remove_optional(run_dir.join(RATE_LIMIT_FILE)))
         .and_then(|()| remove_optional(run_dir.join(CAPACITY_ATTEMPTS_FILE)))
         .and_then(|()| remove_optional(run_dir.join("kill-evidence.txt")))
@@ -4648,6 +4932,18 @@ fn run_child(
     let mut command = backend
         .command(config, run_dir)
         .map_err(|error| format!("command build: {error}"))?;
+    if backend.pool_selection_required()
+        && let Some(diagnostic) = pool_refusal(backend, config)
+    {
+        return Err(format!(
+            "dispatch_rate_limited: {}",
+            String::from_utf8_lossy(&diagnostic)
+        ));
+    }
+    if backend.reap_process_group() {
+        nix::sys::prctl::set_child_subreaper(true)
+            .map_err(|error| format!("step subreaper: {error}"))?;
+    }
     if backend.isolate_process_group() {
         use std::os::unix::process::CommandExt as _;
         command.process_group(0);
@@ -4669,14 +4965,26 @@ fn run_child(
         return Ok(ChildResult::NotStarted(signal));
     }
     let _observation_write = record_charter_observation(backend, config, run_dir);
-    let _policy_write = record_step_policy(config, run_dir);
+    let host_model = backend.model_source() != ModelSource::Boxed;
+    let policy_write = record_step_policy(config, run_dir, host_model);
+    if host_model && let Err(error) = policy_write {
+        return Err(format!("settings-evidence: {error}"));
+    }
     let mut child = command
         .stdin(Stdio::from(input))
         .stdout(Stdio::from(events))
-        .stderr(Stdio::from(diagnostics))
+        .stderr(Stdio::from(
+            diagnostics.try_clone().map_err(|error| error.to_string())?,
+        ))
         .spawn()
         .map_err(|error| format!("spawn {program}: {error}"))?;
-    let _group = ChildGroupGuard::new(child.id(), backend.isolate_process_group());
+    let mut group = ChildGroupGuard {
+        diagnostics: &diagnostics,
+        lock,
+        pid: child.id(),
+        enabled: backend.isolate_process_group(),
+        reap: backend.reap_process_group(),
+    };
     // The lock has named only this driver until now, and a recovery that finds
     // it dead cannot tell a driver that died before its child from one whose
     // child is still producing. Recording the child makes that difference
@@ -4756,6 +5064,9 @@ fn run_child(
         if atomic_write(&monitor_file, &sidecar).is_ok() {
             lock.monitor.replace(Some(monitor_file.clone()));
         }
+        if child_status.is_some() && group.reap {
+            group.finish_and_report();
+        }
         if backend.hard_budget() && readings.wall >= readings.budget {
             if child_status.is_none() {
                 if backend.isolate_process_group() {
@@ -4766,7 +5077,8 @@ fn run_child(
                     std::thread::sleep(std::time::Duration::from_secs(2));
                 }
                 stop_child(&mut child, backend.isolate_process_group())
-                    .map_err(|()| format!("stop {program}: child wait failed"))?;
+                    .map_err(|error| format!("stop {program}: {error}"))?;
+                group.finish()?;
             }
             finish_context(
                 backend,
@@ -4794,7 +5106,16 @@ fn run_child(
         // An explicit request stops the child. Its own terminal event, if
         // already durable, still determines the result and last message.
         if forwarded_signal().is_some() {
+            if group.reap {
+                let _ignored = nix::sys::signal::killpg(
+                    nix::unistd::Pid::from_raw(child.id().cast_signed()),
+                    Signal::SIGTERM,
+                );
+                let grace = if backend.hard_budget() { 2000 } else { 100 };
+                std::thread::sleep(std::time::Duration::from_millis(grace));
+            }
             let raced = stop_child(&mut child, backend.isolate_process_group());
+            group.finish_and_report();
             let context_end = finish_context(
                 backend,
                 run_dir,
@@ -4811,7 +5132,7 @@ fn run_child(
                 }),
             );
             context_end?;
-            let raced = raced.map_err(|()| format!("stop {program}: child wait failed"))?;
+            let raced = raced.map_err(|error| format!("stop {program}: {error}"))?;
             if let Some((_, result)) = transcript_terminal_result(backend, run_dir, true) {
                 return Ok(ChildResult::Terminal(result));
             }
@@ -4836,12 +5157,14 @@ fn mailbox_failure_after_poll(
     awaiting: Option<(&str, u64)>,
     error: &io::Error,
 ) -> String {
+    let diagnostic;
     let child_end = if child_finished {
         "already-exited"
-    } else if stop_child(child, backend.isolate_process_group()).is_ok() {
-        "stopped-and-reaped"
+    } else if let Err(cause) = stop_child(child, backend.isolate_process_group()) {
+        diagnostic = format!("stop-or-reap-failed: {cause}");
+        &diagnostic
     } else {
-        "stop-or-reap-failed"
+        "stopped-and-reaped"
     };
     let context_end = finish_context(
         backend,
@@ -4889,33 +5212,108 @@ fn finish_context(
     Ok(())
 }
 
-/// Stop and reap a child after an explicit driver stop or mailbox failure.
-///
-/// The step is classified by its terminal result when its own region ends in one;
-/// otherwise the waited status supplies the disposition.
-struct ChildGroupGuard {
+/// Keep cleanup armed across early returns, including failures during polling.
+struct ChildGroupGuard<'a> {
+    diagnostics: &'a File,
+    lock: &'a StepLock,
     pid: u32,
     enabled: bool,
+    reap: bool,
 }
 
-impl ChildGroupGuard {
-    const fn new(pid: u32, enabled: bool) -> Self {
-        Self { pid, enabled }
+fn incomplete_group(group: i32, lock: Option<&StepLock>) -> String {
+    let mut survivors = Vec::new();
+    for entry in fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<i32>() else {
+            continue;
+        };
+        if nix::unistd::getpgid(Some(nix::unistd::Pid::from_raw(pid)))
+            .is_ok_and(|id| id.as_raw() == group)
+        {
+            survivors.push(pid);
+        }
+    }
+    if let Some(lock) = lock {
+        lock.incomplete_cleanup.set(Some(survivors.len()));
+    }
+    format!("cleanup-incomplete: group={group} visible_pids={survivors:?}")
+}
+
+#[cfg(test)]
+thread_local! {
+    static EXPIRE_REAP: Cell<bool> = const { Cell::new(false) };
+}
+
+impl ChildGroupGuard<'_> {
+    // Cleanup is evidence, not a reason to retry a step whose effects are durable.
+    fn finish_and_report(&mut self) {
+        if let Err(error) = self.finish() {
+            let _reported = writeln!(&*self.diagnostics, "{error}");
+        }
+    }
+
+    fn finish(&mut self) -> Result<(), String> {
+        use nix::errno::Errno;
+        use nix::sys::signal::killpg;
+        use nix::unistd::Pid;
+
+        if !self.enabled {
+            return Ok(());
+        }
+        let group = self.pid.cast_signed();
+        match killpg(Pid::from_raw(group), Signal::SIGKILL) {
+            Ok(()) | Err(Errno::ESRCH) => {}
+            Err(Errno::EPERM) if self.reap => {
+                self.enabled = false;
+                return Err(incomplete_group(group, Some(self.lock)));
+            }
+            Err(error) => return Err(format!("stop step group: {error}")),
+        }
+        self.enabled = false;
+        if self.reap {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            #[cfg(test)]
+            let deadline = if EXPIRE_REAP.replace(false) {
+                Instant::now()
+            } else {
+                deadline
+            };
+            reap_step_group(group, deadline, Some(self.lock))?;
+        }
+        Ok(())
     }
 }
 
-impl Drop for ChildGroupGuard {
-    fn drop(&mut self) {
-        if self.enabled {
-            let _ignored = nix::sys::signal::killpg(
-                nix::unistd::Pid::from_raw(self.pid.cast_signed()),
-                nix::sys::signal::Signal::SIGKILL,
-            );
+// The leader may already have exited naturally. Its orphaned helpers
+// now belong to this driver. A negative selector excludes other steps.
+fn reap_step_group(group: i32, deadline: Instant, lock: Option<&StepLock>) -> Result<(), String> {
+    use nix::errno::Errno;
+    use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
+    use nix::unistd::Pid;
+
+    loop {
+        if Instant::now() >= deadline {
+            return Err(incomplete_group(group, lock));
+        }
+        match waitpid(Pid::from_raw(-group), Some(WaitPidFlag::WNOHANG)) {
+            Ok(WaitStatus::StillAlive) => std::thread::sleep(Duration::from_millis(10)),
+            Ok(_) | Err(Errno::EINTR) => {}
+            Err(Errno::ECHILD) => return Ok(()),
+            Err(error) => return Err(format!("wait for step group: {error}")),
         }
     }
 }
 
-fn stop_child(child: &mut Child, isolate_process_group: bool) -> Result<Option<ExitStatus>, ()> {
+impl Drop for ChildGroupGuard<'_> {
+    fn drop(&mut self) {
+        self.finish_and_report();
+    }
+}
+
+fn stop_child(
+    child: &mut Child,
+    isolate_process_group: bool,
+) -> Result<Option<ExitStatus>, String> {
     if isolate_process_group {
         let _ignored = nix::sys::signal::killpg(
             nix::unistd::Pid::from_raw(child.id().cast_signed()),
@@ -4923,7 +5321,20 @@ fn stop_child(child: &mut Child, isolate_process_group: bool) -> Result<Option<E
         );
     }
     let kill_sent = child.kill().is_ok();
-    let status = child.wait().map_err(|_error| ())?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(if isolate_process_group {
+                incomplete_group(child.id().cast_signed(), None)
+            } else {
+                format!("cleanup-incomplete: child={}", child.id())
+            });
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
     if !kill_sent {
         return Ok(Some(status));
     }
@@ -5588,33 +5999,39 @@ fn unwritten_message_diagnostic(backend_name: &str, path: &Path, error: &io::Err
     diagnostic.into_bytes()
 }
 
-/// Classed evidence that the pool refused this step's dispatch.
-fn rate_limited_diagnostic(backend_name: &str, state: &RateLimitState) -> Vec<u8> {
+/// Classed evidence that the provider stopped this step at a usage limit.
+fn rate_limited_diagnostic(backend_name: &str, rejection: &RateLimitRejection) -> Vec<u8> {
+    let state = rejection.state();
     let mut diagnostic = String::new();
     write!(
         &mut diagnostic,
-        "{backend_name}: rate_limited: the pool rejected the dispatch"
+        "{backend_name}: rate_limited: usage limit reached. The step may have done work. Resume the thread when allowance is available."
     )
     .expect("writing to a String cannot fail");
     if let Some(resets_at) = state.resets_at() {
         write!(
             &mut diagnostic,
-            "; {} resets at {} ({resets_at})",
+            " {} resets at {} ({resets_at})",
             state.window(),
             iso8601_utc(resets_at)
         )
         .expect("writing to a String cannot fail");
+    } else if let Some(hint) = &rejection.reset_hint {
+        write!(
+            diagnostic,
+            " Try again at {hint} (client text, zone unspecified)."
+        )
+        .expect("writing to a String cannot fail");
+    } else {
+        diagnostic.push_str(" Reset unknown.");
     }
     diagnostic.push('\n');
     diagnostic.into_bytes()
 }
 
-/// The sidecar a refused dispatch leaves beside its report.
-///
-/// A verdict word states that the pool refused; the window and its reset
-/// state when the next dispatch can succeed, which the report line has no
-/// field for.
-fn rate_limit_evidence(state: &RateLimitState) -> Vec<u8> {
+/// Record the stop and any reset information supplied by the provider.
+fn rate_limit_evidence(rejection: &RateLimitRejection) -> Vec<u8> {
+    let state = rejection.state();
     let mut evidence = String::new();
     write!(&mut evidence, "status={}", state.status()).expect("writing to a String cannot fail");
     if let Some(window) = state.rate_limit_type() {
@@ -5633,7 +6050,11 @@ fn rate_limit_evidence(state: &RateLimitState) -> Vec<u8> {
         .expect("writing to a String cannot fail");
     }
     let stamp = utc_stamp().unwrap_or_else(|| String::from("unknown"));
-    writeln!(&mut evidence, " at={stamp}").expect("writing to a String cannot fail");
+    write!(&mut evidence, " at={stamp}").expect("writing to a String cannot fail");
+    if let Some(hint) = &rejection.reset_hint {
+        write!(&mut evidence, " reset_hint=\"{hint}\"").expect("writing to a String cannot fail");
+    }
+    evidence.push('\n');
     evidence.into_bytes()
 }
 
@@ -5654,15 +6075,91 @@ fn record_pool_state(
     backend: &dyn Backend,
     state: &RateLimitState,
     run_text: &str,
+    order_ms: Option<u64>,
 ) -> io::Result<()> {
     let home = backend
         .config_dir()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no lane home"))?;
     let observed_at = epoch_seconds().ok_or_else(|| io::Error::other("no wall clock"))?;
-    atomic_write(
-        &home.join(POOL_FILE),
-        &pool_bytes(state, observed_at, run_text),
-    )
+    let path = home.join(POOL_FILE);
+    let bytes = pool_bytes(state, observed_at, run_text);
+    let Some((member, generation)) = backend.pool_selection() else {
+        if backend.pool_selection_required() {
+            return Err(io::Error::other("private Claude selection evidence absent"));
+        }
+        return atomic_write(&path, &bytes);
+    };
+    let order_ms = order_ms.ok_or_else(|| io::Error::other("no dispatch wall clock"))?;
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(home.join("lane-pool.lock"))?;
+    let lock_meta = lock.metadata()?;
+    if !lock_meta.is_file()
+        || lock_meta.uid() != nix::unistd::geteuid().as_raw()
+        || lock_meta.mode() & 0o7777 != 0o600
+        || lock_meta.nlink() != 1
+    {
+        return Err(io::Error::other("host pool lock custody is unsafe"));
+    }
+    let _guard =
+        Flock::lock(lock, FlockArg::LockExclusive).map_err(|(_, error)| io::Error::other(error))?;
+    let previous = fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+    let Some(document) = merge_pool_observation(previous, &member, generation, order_ms, &bytes)?
+    else {
+        return Ok(());
+    };
+    atomic_write(&path, document.to_string().as_bytes())
+}
+
+fn merge_pool_observation(
+    previous: Option<serde_json::Value>,
+    member: &str,
+    generation: u64,
+    order_ms: u64,
+    bytes: &[u8],
+) -> io::Result<Option<serde_json::Value>> {
+    let mut document = previous
+        .clone()
+        .filter(|value| value["schema"] == 2 && value["members"].is_object())
+        .unwrap_or_else(|| serde_json::json!({"schema":2,"members":{}}));
+    if document.get("legacy").is_none()
+        && let Some(previous) = previous.filter(|value| value["schema"] != 2)
+        && previous["observed_at"].is_u64()
+        && previous["status"].is_string()
+    {
+        document["legacy"] = previous;
+    }
+    let mut reading: serde_json::Value = serde_json::from_slice(bytes)?;
+    let prior = &document["members"][member];
+    // A sequence assigned under lane-pool.lock would order equal-time observations
+    // exactly. Keep the existing timestamp and dispatch tie-breaker here because
+    // adding a sequence changes the persisted reading schema and its old readers.
+    let prior_time = prior["observed_at"].as_u64();
+    let observed_time = reading["observed_at"].as_u64();
+    let prior_order = prior["dispatch_started_unix_ms"].as_u64();
+    if let (Some(prior_time), Some(observed_time)) = (prior_time, observed_time)
+        && (prior_time > observed_time
+            || (prior_time == observed_time
+                && ((prior["status"] == "rejected"
+                    && reading["status"] != "rejected"
+                    && prior["resets_at"]
+                        .as_u64()
+                        .is_some_and(|reset| reset > observed_time))
+                    || prior_order.is_some_and(|previous| previous >= order_ms))))
+    {
+        return Ok(None);
+    }
+    reading["member"] = serde_json::json!(member);
+    reading["selection_generation"] = serde_json::json!(generation);
+    reading["dispatch_started_unix_ms"] = serde_json::json!(order_ms);
+    document["members"][member] = reading;
+    Ok(Some(document))
 }
 
 fn pool_bytes(state: &RateLimitState, observed_at: u64, run_text: &str) -> Vec<u8> {
@@ -5749,7 +6246,20 @@ fn pool_refusal(backend: &dyn Backend, config: &Config) -> Option<Vec<u8>> {
     if config.ignore_pool() {
         return None;
     }
-    let reading = read_pool_reading(&backend.config_dir()?.join(POOL_FILE))?;
+    let path = backend.config_dir()?.join(POOL_FILE);
+    let selected = backend.pool_selection();
+    let reading =
+        read_pool_reading_for_member(&path, selected.as_ref().map(|value| value.0.as_str()))
+            .or_else(|| {
+                let member = selected.as_ref()?.0.as_str();
+                backend
+                    .pool_legacy_association(member)
+                    .then(|| {
+                        let legacy = pool_legacy_observation(&path)?;
+                        decode_pool_reading(legacy.to_string().as_bytes(), None)
+                    })
+                    .flatten()
+            })?;
     let now = epoch_seconds()?;
     let (window, resets_at) =
         reading
@@ -5763,9 +6273,31 @@ fn pool_refusal(backend: &dyn Backend, config: &Config) -> Option<Vec<u8>> {
     ))
 }
 
+#[cfg(test)]
 fn read_pool_reading(path: &Path) -> Option<PoolReading> {
+    read_pool_reading_for_member(path, None)
+}
+
+fn read_pool_reading_for_member(path: &Path, member: Option<&str>) -> Option<PoolReading> {
     let bytes = fs::read(path).ok()?;
-    let value = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
+    decode_pool_reading(&bytes, member)
+}
+
+fn decode_pool_reading(bytes: &[u8], member: Option<&str>) -> Option<PoolReading> {
+    let root = serde_json::from_slice::<serde_json::Value>(bytes).ok()?;
+    let value = if root["schema"] == 2 {
+        let member = member?;
+        let reading = root["members"].get(member)?.clone();
+        if reading["member"] != member || !reading["selection_generation"].is_u64() {
+            return None;
+        }
+        reading
+    } else if member.is_none() {
+        root
+    } else {
+        return None;
+    };
+    let bytes = value.to_string().into_bytes();
     let windows = match value.get("windows") {
         Some(serde_json::Value::Array(items)) => items
             .iter()
@@ -5791,6 +6323,31 @@ fn read_pool_reading(path: &Path) -> Option<PoolReading> {
         .with_windows(windows),
         observed_at: top_level_u64_value(&bytes, "observed_at")?,
     })
+}
+
+/// Read one host-side member observation without treating a missing or corrupt
+/// record as capacity.
+#[must_use]
+pub fn pool_member_observation(path: &Path, member: &str) -> Option<serde_json::Value> {
+    let bytes = fs::read(path).ok()?;
+    decode_pool_reading(&bytes, Some(member))?;
+    let document: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    document["members"].get(member).cloned()
+}
+
+/// Read the pre-import flat observation for association by a reviewed inventory.
+#[must_use]
+pub fn pool_legacy_observation(path: &Path) -> Option<serde_json::Value> {
+    let bytes = fs::read(path).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    if value["schema"] == 2 {
+        let legacy = value.get("legacy")?.clone();
+        decode_pool_reading(legacy.to_string().as_bytes(), None)?;
+        Some(legacy)
+    } else {
+        decode_pool_reading(&bytes, None)?;
+        Some(value)
+    }
 }
 
 fn dispatch_rate_limited_diagnostic(
@@ -5827,12 +6384,19 @@ fn epoch_seconds() -> Option<u64> {
         .map(|elapsed| elapsed.as_secs())
 }
 
+fn epoch_milliseconds() -> Option<u64> {
+    let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+    u64::try_from(elapsed.as_millis()).ok()
+}
+
 /// ISO-8601 UTC rendering of one epoch second.
 ///
 /// A reset time is useless to an operator as an epoch alone, and a driver
 /// that shells out for the conversion would fail exactly when the shell is
 /// unavailable.
-fn iso8601_utc(epoch: u64) -> String {
+/// Render a provider instant for display.
+#[must_use]
+pub fn iso8601_utc(epoch: u64) -> String {
     let (year, month, day) = civil_from_days(epoch / SECONDS_PER_DAY);
     let second_of_day = epoch % SECONDS_PER_DAY;
     let mut stamp = String::new();
@@ -5958,6 +6522,18 @@ pub fn publish<W: io::Write>(output: &mut W, result: &LaneResult) -> io::Result<
 ///
 /// Returns an I/O error if creation, writing, synchronization or rename fails.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    atomic_write_mode(path, bytes, 0o666)
+}
+
+/// Publish a private observation.
+///
+/// # Errors
+/// Returns the filesystem error when private publication fails.
+pub fn write_observation(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    atomic_write_mode(path, bytes, 0o600)
+}
+
+fn atomic_write_mode(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing parent"))?;
@@ -5972,6 +6548,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     ));
     let mut file = OpenOptions::new()
         .write(true)
+        .mode(mode)
         .create_new(true)
         .open(&temporary)?;
     let result = (|| {
@@ -6014,6 +6591,7 @@ fn sync_directory(path: &Path) -> io::Result<()> {
 struct StepLock {
     path: PathBuf,
     monitor: RefCell<Option<PathBuf>>,
+    incomplete_cleanup: Cell<Option<usize>>,
 }
 
 impl StepLock {
@@ -6024,13 +6602,14 @@ impl StepLock {
             .create_new(true)
             .open(&path)
             .and_then(|mut file| {
-                writeln!(file, "{}", std::process::id())?;
+                writeln!(file, "{}", lock_identity(std::process::id()))?;
                 file.sync_all()
             })
             .map_err(|_error| ())?;
         Ok(Self {
             path,
             monitor: RefCell::new(None),
+            incomplete_cleanup: Cell::new(None),
         })
     }
 
@@ -6067,8 +6646,22 @@ impl StepLock {
     fn record_child(&self, child: u32) -> io::Result<()> {
         atomic_write(
             &self.path,
-            format!("{}\n{child}\n", std::process::id()).as_bytes(),
+            format!(
+                "{}\n{}\n",
+                lock_identity(std::process::id()),
+                lock_identity(child)
+            )
+            .as_bytes(),
         )
+    }
+}
+
+fn lock_identity(pid: u32) -> String {
+    use superloop_cli_common::bound_roots::{ProcessObservation, pid_live_from_proc};
+
+    match pid_live_from_proc(pid) {
+        ProcessObservation::Alive { start_ticks } => format!("{pid}:{start_ticks}"),
+        ProcessObservation::Dead | ProcessObservation::Unknown(_) => pid.to_string(),
     }
 }
 
@@ -6479,10 +7072,18 @@ mod tests {
         assert!(parse_arguments(&repeated).is_none());
     }
 
-    struct FreshRunFixture(PathBuf);
+    pub struct FreshRunFixture(pub PathBuf);
+
+    fn fixed_report_clock() -> super::Clock {
+        super::Clock::Synthetic {
+            values: vec![super::ClockSample::new(0, 0)],
+            position: 0,
+            waited: 0,
+        }
+    }
 
     impl FreshRunFixture {
-        fn new(label: &str) -> Self {
+        pub fn new(label: &str) -> Self {
             let unique = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .expect("clock after the epoch")
@@ -6649,6 +7250,10 @@ mod tests {
     }
 
     impl Backend for TestBackend {
+        fn model_source(&self) -> super::ModelSource {
+            super::ModelSource::Boxed
+        }
+
         fn name(&self) -> &'static str {
             "test-lane"
         }
@@ -6718,6 +7323,128 @@ mod tests {
         }
     }
 
+    /// A selected private member's capped reading names a pool refusal in the whole report.
+    /// # Panics
+    /// Panics only if the synthetic reading or report cannot be written or read.
+    /// ´claim:lifecycle:private-pool-refusal-has-one-report-cause´
+    /// ´test:unit:private-pool-refusal-has-one-report-cause´
+    #[test]
+    fn private_pool_refusal_has_one_report_cause() {
+        struct PrivatePoolBackend(PathBuf);
+        impl Backend for PrivatePoolBackend {
+            fn model_source(&self) -> super::ModelSource {
+                super::ModelSource::Boxed
+            }
+
+            fn name(&self) -> &'static str {
+                "test-lane"
+            }
+            fn program(&self) -> Option<OsString> {
+                Some(OsString::from("/usr/bin/true"))
+            }
+            fn command(&self, _config: &Config, _run_dir: &Path) -> Result<Command, String> {
+                Ok(Command::new("/usr/bin/true"))
+            }
+            fn pool_selection_required(&self) -> bool {
+                true
+            }
+            fn pool_selection(&self) -> Option<(String, u64)> {
+                Some(("a".into(), 1))
+            }
+            fn thread_id(&self, _events: &[u8]) -> Option<String> {
+                None
+            }
+            fn last_message(&self, _events: &[u8]) -> Option<Vec<u8>> {
+                None
+            }
+            fn terminal_result(&self, _events: &[u8]) -> Option<TerminalResult> {
+                None
+            }
+            fn rate_limit_rejection(&self, _events: &[u8]) -> Option<RateLimitRejection> {
+                None
+            }
+            fn rate_limit_state(&self, _events: &[u8]) -> Option<RateLimitState> {
+                None
+            }
+            fn config_dir(&self) -> Option<PathBuf> {
+                Some(self.0.clone())
+            }
+            fn lock_file(&self) -> &'static str {
+                ".private-pool-test.lock"
+            }
+            fn configure_pure(
+                &self,
+                _config: &mut Config,
+                _run_dir: &Path,
+            ) -> Result<(), Option<String>> {
+                Ok(())
+            }
+        }
+        let fixture = FreshRunFixture::new("private-pool-refusal");
+        let run_dir = fixture.0.join("dispatch");
+        let now = super::epoch_seconds().expect("clock");
+        let window = Some("five_hour".into());
+        let state = RateLimitState::new("rejected".into(), window, Some(1.0), Some(now + 3600));
+        let reading = super::merge_pool_observation(
+            None,
+            "a",
+            1,
+            now,
+            &super::pool_bytes(&state, now, "prior"),
+        )
+        .expect("merge")
+        .expect("reading");
+        fs::write(fixture.0.join(super::POOL_FILE), reading.to_string()).expect("pool record");
+        let config = Config {
+            budget: 60,
+            pool_threshold: DEFAULT_POOL_THRESHOLD,
+            ignore_pool: false,
+            gateway_lane: None,
+            workdir: fixture.0.clone(),
+            sandbox: OsString::from("workspace-write"),
+            model: None,
+            effort: None,
+            name: "dispatch".into(),
+            session: None,
+            resume_dir: Some(run_dir.clone()),
+            crash_recovery: None,
+            pure: false,
+            prompt: Prompt::Argument(OsString::from("prompt")),
+            step_letter: None,
+        };
+        let mut clock = fixed_report_clock();
+        let result = super::execute_with_clock(
+            &PrivatePoolBackend(fixture.0.clone()),
+            &config,
+            b"prompt",
+            &mut clock,
+        );
+        assert_eq!(result.status(), 2);
+        let report = fs::read_to_string(run_dir.join("run-report.txt")).expect("report");
+        assert_eq!(
+            report,
+            format!(
+                "RUN-REPORT lane=dispatch exit=2 wall=0s budget=60s verdict=FAILED dir={} cause=pool-reading model=unknown\n",
+                run_dir.display()
+            )
+        );
+    }
+
+    /// A selected member's refusal keeps its name in the suspend-attempt log.
+    /// ´claim:lifecycle:pool-reading-outcome-matches-report-cause´
+    /// ´test:unit:pool-reading-outcome-matches-report-cause´
+    #[test]
+    fn pool_reading_outcome_matches_report_cause() {
+        assert_eq!(
+            super::suspend_attempt_outcome(&Err("dispatch_rate_limited: capped member".into())),
+            "pool-reading"
+        );
+        assert_eq!(
+            super::suspend_attempt_outcome(&Err("runtime input failed".into())),
+            "attempt-error"
+        );
+    }
+
     /// # Panics
     /// Panics if a child-input refusal loses its durable token or reaches command construction.
     /// ´claim:lifecycle:child-input-refusal-publishes-durable-token´
@@ -6726,6 +7453,10 @@ mod tests {
     fn child_input_refusal_publishes_durable_token() {
         struct RefusingInput(&'static str);
         impl Backend for RefusingInput {
+            fn model_source(&self) -> super::ModelSource {
+                super::ModelSource::Boxed
+            }
+
             fn name(&self) -> &'static str {
                 "refusing-input"
             }
@@ -6800,7 +7531,9 @@ mod tests {
                 prompt: Prompt::Argument(OsString::from("prompt")),
                 step_letter: None,
             };
-            let result = super::execute(&RefusingInput(reason), &config, b"prompt");
+            let mut clock = fixed_report_clock();
+            let result =
+                super::execute_with_clock(&RefusingInput(reason), &config, b"prompt", &mut clock);
             assert_eq!(result.status(), 1);
             let report =
                 fs::read_to_string(run_dir.join("run-report.txt")).expect("durable report");
@@ -6808,7 +7541,7 @@ mod tests {
                 assert_eq!(
                     report,
                     format!(
-                        "RUN-REPORT lane=dispatch exit=1 wall=0s budget=60s verdict=FAILED dir={} refusal=test-input-too-large\n",
+                        "RUN-REPORT lane=dispatch exit=1 wall=0s budget=60s verdict=FAILED dir={} refusal=test-input-too-large model=unknown\n",
                         run_dir.display()
                     )
                 );
@@ -6928,7 +7661,15 @@ mod tests {
         assert!(child.is_none());
         assert!(dead > 4_194_304);
         assert!(dead > limit);
-        assert!(super::refuse_unless_dead(Path::new("/proc"), dead).is_ok());
+        assert!(
+            super::refuse_unless_dead(
+                Path::new("/proc"),
+                superloop_cli_common::bound_roots::lock_holders(format!("{dead}\n").as_bytes())
+                    .expect("holder")
+                    .0
+            )
+            .is_ok()
+        );
         let path = Path::new("/proc/42");
         assert!(super::refuse_unless_dead_observed(path, 42, ProcessObservation::Dead).is_ok());
         assert!(matches!(
@@ -7414,6 +8155,160 @@ mod tests {
             Some(refused)
         );
         assert_eq!(RateLimitRejection::from_state(allowed), None);
+    }
+
+    /// ´claim:lanelifecycle:reset-hints-are-bounded-display-text´
+    /// ´test:unit:reset-hints-are-bounded-display-text´
+    #[test]
+    fn reset_hints_are_bounded_display_text() {
+        let state = RateLimitState::new("rejected".to_owned(), None, None, None);
+        let stop = RateLimitRejection::from_state(state).expect("rejected");
+        for hint in ["", "soon", "1\n", "1=", "1\"", &"1".repeat(33)] {
+            let rejection = stop.clone().with_reset_hint(hint);
+            assert!(
+                super::rate_limited_diagnostic("lane", &rejection).ends_with(b"Reset unknown.\n")
+            );
+            assert!(
+                !String::from_utf8_lossy(&super::rate_limit_evidence(&rejection))
+                    .contains("reset_hint")
+            );
+        }
+        for hint in ["9:58 PM", &"1".repeat(32)] {
+            let rejection = stop.clone().with_reset_hint(hint);
+            assert!(
+                String::from_utf8_lossy(&super::rate_limit_evidence(&rejection))
+                    .ends_with(&format!(" reset_hint=\"{hint}\"\n"))
+            );
+        }
+    }
+
+    /// An older run cannot overwrite the selected member's newer reading.
+    /// # Panics
+    /// Panics only if the synthetic JSON cannot be merged, which this fixture cannot arrange.
+    /// ´claim:lifecycle:claude-member-readings-retain-later-observations´
+    /// ´test:unit:claude-member-readings-retain-later-observations´
+    #[test]
+    fn claude_member_readings_retain_later_observations() {
+        let state = RateLimitState::new(String::from("allowed"), None, Some(0.3), Some(9000));
+        let newer = super::pool_bytes(&state, 200, "newer");
+        let older = super::pool_bytes(&state, 190, "older");
+        let flat = serde_json::json!({"status":"rejected","observed_at":180,"run_dir":"legacy"});
+        let first = super::merge_pool_observation(Some(flat.clone()), "a", 3, 2000, &newer)
+            .expect("merge")
+            .expect("first reading");
+        assert_eq!(first["legacy"], flat);
+        assert!(
+            super::merge_pool_observation(Some(first.clone()), "a", 2, 1000, &older)
+                .expect("older merge")
+                .is_none()
+        );
+        let second = super::merge_pool_observation(Some(first), "b", 4, 2100, &newer)
+            .expect("second merge")
+            .expect("other member");
+        assert_eq!(second["members"]["a"]["run_dir"], "newer");
+        assert_eq!(second["members"]["b"]["selection_generation"], 4);
+    }
+
+    /// # Panics
+    /// Panics if a later rejection from an overlapping run loses its member slot.
+    /// ´claim:lanelifecycle:late-member-rejection-holds´
+    /// ´test:unit:claude-member-later-rejection-holds-until-later-observation´
+    #[test]
+    fn claude_member_later_rejection_holds_until_later_observation() {
+        let allowed = RateLimitState::new(String::from("allowed"), None, Some(0.1), None);
+        let capped = RateLimitState::new(
+            String::from("rejected"),
+            Some(String::from("five_hour")),
+            Some(1.0),
+            Some(9000),
+        );
+        let first = super::merge_pool_observation(
+            None,
+            "a",
+            1,
+            2000,
+            &super::pool_bytes(&allowed, 100, "short"),
+        )
+        .expect("merge")
+        .expect("first");
+        let later = super::merge_pool_observation(
+            Some(first),
+            "a",
+            1,
+            1000,
+            &super::pool_bytes(&capped, 110, "long"),
+        )
+        .expect("merge")
+        .expect("later rejection");
+        assert_eq!(later["members"]["a"]["status"], "rejected");
+        assert!(
+            super::decode_pool_reading(later.to_string().as_bytes(), Some("a"))
+                .expect("member")
+                .state
+                .refusing_window(110, 120, 0.9)
+                .is_some()
+        );
+        assert!(
+            super::merge_pool_observation(
+                Some(later.clone()),
+                "a",
+                1,
+                3000,
+                &super::pool_bytes(&allowed, 110, "same-second")
+            )
+            .expect("merge")
+            .is_none()
+        );
+        let later_allowed = super::merge_pool_observation(
+            Some(later),
+            "a",
+            1,
+            3000,
+            &super::pool_bytes(&allowed, 111, "newer"),
+        )
+        .expect("merge")
+        .expect("later observation");
+        assert_eq!(later_allowed["members"]["a"]["status"], "allowed");
+    }
+
+    /// Only the selected member's host reading can refuse its dispatch.
+    /// # Panics
+    /// Panics only if the synthetic JSON cannot be merged, which this fixture cannot arrange.
+    /// ´claim:lifecycle:claude-pool-admission-reads-selected-member´
+    /// ´test:unit:claude-pool-admission-reads-selected-member´
+    #[test]
+    fn claude_pool_admission_reads_selected_member() {
+        let capped = RateLimitState::new(
+            String::from("rejected"),
+            Some(String::from("five_hour")),
+            Some(1.0),
+            Some(9000),
+        );
+        let allowed = RateLimitState::new(String::from("allowed"), None, Some(0.1), None);
+        let first = super::merge_pool_observation(
+            None,
+            "a",
+            1,
+            1000,
+            &super::pool_bytes(&capped, 100, "capped"),
+        )
+        .expect("merge")
+        .expect("first reading");
+        let second = super::merge_pool_observation(
+            Some(first),
+            "b",
+            2,
+            2000,
+            &super::pool_bytes(&allowed, 110, "allowed"),
+        )
+        .expect("merge")
+        .expect("second reading");
+        let bytes = second.to_string();
+        let a = super::decode_pool_reading(bytes.as_bytes(), Some("a")).expect("a");
+        let b = super::decode_pool_reading(bytes.as_bytes(), Some("b")).expect("b");
+        assert!(a.state.refusing_window(a.observed_at, 120, 0.9).is_some());
+        assert!(b.state.refusing_window(b.observed_at, 120, 0.9).is_none());
+        assert!(super::decode_pool_reading(bytes.as_bytes(), Some("c")).is_none());
     }
 
     /// ´claim:lifecycle:pool-record-keeps-window-pairs-and-reads-older-flat-state´
@@ -8005,6 +8900,10 @@ mod tests {
     fn zero_exit_terminal_error_omits_attempt_wall() {
         struct BoxedTerminalBackend;
         impl Backend for BoxedTerminalBackend {
+            fn model_source(&self) -> super::ModelSource {
+                super::ModelSource::Boxed
+            }
+
             fn name(&self) -> &'static str {
                 "test-lane"
             }
@@ -8108,6 +9007,10 @@ mod tests {
             run_dir: PathBuf,
         }
         impl Backend for HookBackend {
+            fn model_source(&self) -> super::ModelSource {
+                super::ModelSource::Boxed
+            }
+
             fn name(&self) -> &'static str {
                 "test-lane"
             }
@@ -8225,6 +9128,10 @@ mod tests {
             hard: bool,
         }
         impl Backend for GroupBackend {
+            fn model_source(&self) -> super::ModelSource {
+                super::ModelSource::Boxed
+            }
+
             fn name(&self) -> &'static str {
                 "test-lane"
             }
@@ -8241,7 +9148,7 @@ mod tests {
                         .arg(run_dir.join("client-pid"));
                     return Ok(command);
                 }
-                command.arg("-c").arg("group=$1; marker=$2; child_group=$3; wait_for_child=$4; read -r stat < /proc/self/stat; set -- $stat; printf '%s\\n' \"$5\" > \"$group\"; (read -r stat < /proc/self/stat; set -- $stat; printf '%s\\n' \"$5\" > \"$child_group\"; sleep 3; printf marker > \"$marker\") & if [ \"$wait_for_child\" = yes ]; then wait; fi").arg("sh").arg(run_dir.join("group")).arg(run_dir.join("marker")).arg(run_dir.join("child-group")).arg(if self.wait { "yes" } else { "no" });
+                command.arg("-c").arg("group=$1; marker=$2; child_group=$3; wait_for_child=$4; read -r stat < /proc/self/stat; set -- $stat; printf '%s\\n' \"$5\" > \"$group\"; (read -r stat < /proc/self/stat; set -- $stat; printf '%s\\n' \"$5\" > \"$child_group.tmp\" && mv \"$child_group.tmp\" \"$child_group\"; sleep 3; printf marker > \"$marker\") & if [ \"$wait_for_child\" = yes ]; then wait; fi").arg("sh").arg(run_dir.join("group")).arg(run_dir.join("marker")).arg(run_dir.join("child-group")).arg(if self.wait { "yes" } else { "no" });
                 Ok(command)
             }
             fn thread_id(&self, _events: &[u8]) -> Option<String> {
@@ -8275,12 +9182,19 @@ mod tests {
             fn isolate_process_group(&self) -> bool {
                 self.isolated
             }
+            fn reap_process_group(&self) -> bool {
+                self.isolated
+            }
             fn hard_budget(&self) -> bool {
                 self.hard
             }
         }
         let mut group_config = None;
-        for (isolated, wait) in [(false, false), (true, false)] {
+        for (isolated, wait, fault) in [
+            (false, false, false),
+            (true, false, false),
+            (true, false, true),
+        ] {
             let fixture = FreshRunFixture::new("child-group");
             let requested = fixture.0.join("requested-dispatch");
             let config = Config {
@@ -8300,6 +9214,7 @@ mod tests {
                 prompt: Prompt::Argument(OsString::from("prompt")),
                 step_letter: None,
             };
+            super::EXPIRE_REAP.set(fault);
             let result = super::execute(
                 &GroupBackend {
                     isolated,
@@ -8310,11 +9225,31 @@ mod tests {
                 b"prompt",
             );
             assert_eq!(result.status(), 0);
+            let report = String::from_utf8_lossy(result.report());
+            assert_eq!(
+                report.contains(" cleanup=incomplete visible_pids="),
+                fault,
+                "{report}"
+            );
+            assert_eq!(
+                fs::read_to_string(requested.join("stderr.txt"))
+                    .expect("diagnostics")
+                    .contains("cleanup-incomplete:"),
+                fault
+            );
             let group: i32 = fs::read_to_string(requested.join("group"))
                 .expect("group record")
                 .trim()
                 .parse()
                 .expect("group number");
+            if fault {
+                super::reap_step_group(
+                    group,
+                    std::time::Instant::now() + std::time::Duration::from_secs(3),
+                    None,
+                )
+                .expect("finish delayed reap");
+            }
             assert_eq!(group == nix::unistd::getpgrp().as_raw(), !isolated);
             for _ in 0..50 {
                 if requested.join("child-group").exists() {
@@ -8359,6 +9294,11 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(fixture.0.join("child-group").exists());
+        let report =
+            super::reap_step_group(child.id().cast_signed(), std::time::Instant::now(), None)
+                .expect_err("live helper at the cleanup deadline");
+        assert!(report.contains("cleanup-incomplete"));
+        assert!(report.contains(&child.id().to_string()));
         super::stop_child(&mut child, true).expect("stop group");
         std::thread::sleep(std::time::Duration::from_millis(3200));
         assert!(!fixture.0.join("marker").exists());
@@ -8563,7 +9503,7 @@ mod tests {
             br#"{"keep":"value"}"#,
         )
         .expect("existing backend evidence");
-        super::record_step_policy(&config, &fixture.0).expect("prior mode");
+        super::record_step_policy(&config, &fixture.0, false).expect("prior mode");
         let settings: serde_json::Value = serde_json::from_slice(
             &fs::read(fixture.0.join("backend-settings.json")).expect("backend evidence"),
         )

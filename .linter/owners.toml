@@ -6,12 +6,12 @@ unpublished = "docs/public/unpublished-labels.toml"
 
 [[imports]]
 registry = ".linter/imports/orchestration.toml"
-# Keep the identity rename: a registry alone accepts any registered owner.
+# Keep the identity rename: a registry alone accepts any registered owner ([SUPERLOOPLINT-rule:lintcontracts:import-rename-assertion]).
 renames = { ORCHESTRATION = "ORCHESTRATION" }
 
 [[imports]]
 registry = ".linter/imports/superloop-lint.toml"
-# Keep the identity rename: a registry alone accepts any registered owner.
+# Keep the identity rename: a registry alone accepts any registered owner ([SUPERLOOPLINT-rule:lintcontracts:import-rename-assertion]).
 renames = { SUPERLOOPLINT = "SUPERLOOPLINT" }
 
 [[may_cite]]
@@ -311,7 +311,7 @@ pattern = '%s"packages/session-core" [ "/" *VCHAR ]'
 [[partitions]]
 name = "root-files"
 owner = "TOOLS"
-pattern = '( %s"CHANGELOG.md" / %s"LICENSE-CODE" / %s"LICENSE-DOCS" / %s"public-set.toml" / %s"public-set.shared.toml" / %s".gitignore" / %s"Cargo.lock" / %s"Cargo.toml" / %s"README.md" / %s"CONTRIBUTING.md" / %s"meson.build" / %s"meson.options" / %s"rust-toolchain.toml" )'
+pattern = '( %s"CHANGELOG.md" / %s"LICENSE-CODE" / %s"LICENSE-DOCS" / %s"public-set.toml" / %s"public-set.shared.toml" / %s".gitattributes" / %s".gitignore" / %s"Cargo.lock" / %s"Cargo.toml" / %s"README.md" / %s"CONTRIBUTING.md" / %s"SECURITY.md" / %s"meson.build" / %s"meson.options" / %s"rust-toolchain.toml" )'
 
 [[partitions]]
 name = "package-register"

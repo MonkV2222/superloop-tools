@@ -5,3 +5,5 @@ foreach path : source_paths
     docs_prose += files(path.substring(5))
   endif
 endforeach
+
+install_data('../CHANGELOG.md', install_dir: get_option('datadir') / 'superloop-tools' / 'docs')

@@ -1765,7 +1765,7 @@ fn full_launch_preview_fixture(claude_preview: bool) {
     .expect("door service mode");
     let image_program = "/usr/libexec/superloop/fixture-image-codex";
     assert!(!std::path::Path::new(image_program).exists());
-    fs::write(custody.join("image-build.json"), serde_json::to_vec(&json!({"package_inventory":[],"image_digest":image,"codex_sha256":codex_hash,"codex_host_sha256":host_hash,"codex_host_probe":{"argv":["--help"],"stdout":"host help","sha256":host_hash},"init_sha256":sha256(&data.join("box-init")).expect("init hash"),"codex_image_program":image_program,"build_environment":{"template_dir":data},"codex_exec_probe":{"argv":["exec","--help"],"stdout":"  -m, --model\n  -c, --config\n  --json\n  --sandbox\n  --add-dir\n  --skip-git-repo-check\n  -C, --cd\n  -o, --output-last-message\n","required_options":crate::build::CODEX_EXEC_OPTIONS,"codex_sha256":codex_hash,"companions":[{"name":"codex-code-mode-host","path":crate::build::CODEX_HOST_PATH,"sha256":host_hash}]}})).expect("report")).expect("report file");
+    fs::write(custody.join("image-build.json"), serde_json::to_vec(&json!({"package_inventory":[],"image_digest":image,"codex_sha256":codex_hash,"codex_host_sha256":host_hash,"codex_host_probe":{"argv":["--help"],"stdout":"host help","sha256":host_hash},"init_sha256":sha256(&data.join("box-init")).expect("init hash"),"codex_image_program":image_program,"build_environment":{"template_dir":data},"codex_exec_probe":{"argv":["exec","--help"],"stdout":"  -m, --model\n  -c, --config\n  --effort\n  --json\n  --sandbox\n  --add-dir\n  --skip-git-repo-check\n  -C, --cd\n  -o, --output-last-message\n","required_options":crate::build::CODEX_EXEC_OPTIONS,"codex_sha256":codex_hash,"companions":[{"name":"codex-code-mode-host","path":crate::build::CODEX_HOST_PATH,"sha256":host_hash}]}})).expect("report")).expect("report file");
     fs::write(custody.join("install-generation.json"), serde_json::to_vec(&json!({"schema":1,"phase":"complete","image_digest":image,"codex_sha256":codex_hash,"codex_host_sha256":host_hash,"codex_image_program":image_program,"proxy_bin":home.join("proxy-fixture"),"proxy_sha256":sha256(&home.join("proxy-fixture")).expect("proxy hash"),"init_sha256":sha256(&data.join("box-init")).expect("init hash")})).expect("generation")).expect("generation file");
     fs::write(&letter, "Read this letter.\n").expect("letter");
     let registry = home.join(".config/loops/registry.toml");
@@ -2357,6 +2357,19 @@ exit 2
         "--name=superloop-lane-alpha-R-attempt-1"
     );
     assert_eq!(preview["invocation"]["argv"][0], "driver-launch");
+    let words = preview["invocation"]["argv"]
+        .as_array()
+        .expect("dispatch vector");
+    assert!(
+        words
+            .windows(2)
+            .any(|pair| pair[0] == "-m" && pair[1] == preview["selection"]["model"]["model"])
+    );
+    assert!(
+        words
+            .windows(2)
+            .any(|pair| pair[0] == "-e" && pair[1] == preview["selection"]["model"]["effort"])
+    );
     assert_eq!(preview["helper_argv"]["argv"][2], "_container-helper");
     assert_eq!(preview["helper_argv"]["argv"][3], "--run-dir");
     assert_eq!(
@@ -2768,7 +2781,7 @@ fn proxy_refresh_preserves_live_helper_pins() {
     .expect("door service mode");
     let image_program = "/usr/libexec/superloop/fixture-image-codex";
     assert!(!std::path::Path::new(image_program).exists());
-    fs::write(custody.join("image-build.json"), serde_json::to_vec(&json!({"package_inventory":[],"image_digest":image,"codex_sha256":codex_hash,"codex_host_sha256":host_hash,"codex_host_probe":{"argv":["--help"],"stdout":"host help","sha256":host_hash},"init_sha256":sha256(&data.join("box-init")).expect("init hash"),"codex_image_program":image_program,"build_environment":{"template_dir":data},"codex_exec_probe":{"argv":["exec","--help"],"stdout":"  -m, --model\n  -c, --config\n  --json\n  --sandbox\n  --add-dir\n  --skip-git-repo-check\n  -C, --cd\n  -o, --output-last-message\n","required_options":crate::build::CODEX_EXEC_OPTIONS,"codex_sha256":codex_hash,"companions":[{"name":"codex-code-mode-host","path":crate::build::CODEX_HOST_PATH,"sha256":host_hash}]}})).expect("report")).expect("report file");
+    fs::write(custody.join("image-build.json"), serde_json::to_vec(&json!({"package_inventory":[],"image_digest":image,"codex_sha256":codex_hash,"codex_host_sha256":host_hash,"codex_host_probe":{"argv":["--help"],"stdout":"host help","sha256":host_hash},"init_sha256":sha256(&data.join("box-init")).expect("init hash"),"codex_image_program":image_program,"build_environment":{"template_dir":data},"codex_exec_probe":{"argv":["exec","--help"],"stdout":"  -m, --model\n  -c, --config\n  --effort\n  --json\n  --sandbox\n  --add-dir\n  --skip-git-repo-check\n  -C, --cd\n  -o, --output-last-message\n","required_options":crate::build::CODEX_EXEC_OPTIONS,"codex_sha256":codex_hash,"companions":[{"name":"codex-code-mode-host","path":crate::build::CODEX_HOST_PATH,"sha256":host_hash}]}})).expect("report")).expect("report file");
     fs::write(custody.join("install-generation.json"), serde_json::to_vec(&json!({"schema":1,"phase":"complete","image_digest":image,"codex_sha256":codex_hash,"codex_host_sha256":host_hash,"codex_image_program":image_program,"proxy_bin":home.join("proxy-fixture"),"proxy_sha256":sha256(&home.join("proxy-fixture")).expect("proxy hash"),"init_sha256":sha256(&data.join("box-init")).expect("init hash")})).expect("generation")).expect("generation file");
     fs::write(&letter, "Read this letter.\n").expect("letter");
     let registry = home.join(".config/loops/registry.toml");

@@ -8,8 +8,6 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-#[cfg(test)]
-use crate::driver::monitor_lock;
 use serde_json::{Value, json};
 #[cfg(test)]
 use superloop_cli_common::bound_roots::record_roots;
@@ -113,7 +111,10 @@ mod tests {
             .expect("child");
         let pid = child.id();
         assert!(child.wait().expect("reap").success());
-        assert!(!monitor_lock::pid_live_from_proc(pid));
+        assert!(matches!(
+            superloop_cli_common::bound_roots::pid_live_from_proc(pid),
+            superloop_cli_common::bound_roots::ProcessObservation::Dead
+        ));
         pid
     }
 

@@ -131,6 +131,12 @@ impl Harness {
     }
 
     fn command_for(&self, driver: &Path, action: &str) -> Command {
+        let mut command = self.command_without_model(driver, action);
+        command.args(["-m", "fixture-model"]);
+        command
+    }
+
+    pub fn command_without_model(&self, driver: &Path, action: &str) -> Command {
         let mut command = Command::new(driver);
         command.args(["driver", action, "--backend", "codex"]);
         command

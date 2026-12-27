@@ -1,6 +1,8 @@
 # superloop-tools · `guide:publictools:superloop-tools`
 
-superloop-tools is tooling for running and auditing loops of collaborative engineering work. It provides worker lanes, doors that mediate command execution, sign-in homes, a repository linter, and a gate for checking changes before integration.
+Have a fault, an idea or a fix? [Start here](https://github.com/coraxloop/superloop-tools/blob/main/CONTRIBUTING.md). The [linter](https://github.com/coraxloop/superloop-lint) is a separate project.
+
+superloop-tools helps a team divide work, check the results and track what happened. A loop assigns tasks and reviews the results. Each worker gets a separate workspace called a lane. A door checks a request before a command runs. The tools also manage sign-ins and check changes before they are joined.
 
 **Axiom (Reasonable checks)** · `ax:publictools:reasonable-checks`
 
@@ -11,6 +13,16 @@ This axiom concerns the selection of checks, not permission to disregard a requi
 **Principle (Well made and good to use)** · `prin:publictools:well-made-and-good-to-use`
 
 These tools are well made and ergonomic in the practical sense: they are designed for the comfort and efficiency of whoever calls and operates them, when an operation goes wrong as much as when it goes right. A friction met in their use is therefore read as one of two things: a manufacturing defect, ground down where it is; or, more often, the symptom of an engineering or design question that was settled without its user's comfort and efficiency in mind, and then the repair goes to that question and to wherever else it was left unasked, not only to the place where the friction surfaced. A loop and its workers act through these tools all day, so an awkward tool is paid for at every use, and a user who cannot see, stop or recover an operation works around it.
+
+**Principle (A change is judged by what it improves)** · `prin:publictools:changes-are-judged-by-what-they-improve`
+
+A change is worth making when it makes the tools better, whichever system first showed the need. Running them on systems other than Linux is not a goal of ours, and we do not rule it out. Our checks run on Linux, so we claim nothing about other systems. Anyone may take the source and adapt it.
+
+**Principle (A place is looked up, not assumed)** · `prin:publictools:places-are-looked-up`
+
+A tool does not assume where a file or program is, not even where Linux usually keeps it. It asks whatever decides the place: a registry, a setting, an installation map or a stated rule. If nothing decides it, the tool says so and stops. A guessed place can be right on this machine and wrong on the next.
+
+**Practical test.** Change the location in the setting or map that decides it and see whether the caller follows the change or refuses (it uses the contract) or silently keeps using the old location (it guessed). A rule that pins a system program to a path or names `/proc` itself as the interface is also a contract.
 
 **Principle (Time is independent of what grows through use)** · `prin:publictools:time-independent-of-what-grows-through-use`
 
@@ -28,7 +40,9 @@ A well-formed alteration can change an answer while passing schema validation. E
 
 Accidental-corruption detection does not by itself authenticate content against an actor who can replace both content and check, detect replay of an older valid state or absence of state, or guarantee detection beyond the check's stated strength. Existing authentication, freshness and required-state obligations retain their force. Existing tools and their statements are answerable to this principle, which does not by itself establish that they comply.
 
-Slice workers start with the contributing guide (`guide:contributing:superloop-tools`) and read the backlog with its priorities register. Contributors changing the linter or its adopted Markdown writer follow the linter path ownership decision (`dec:contributing:linter-path-ownership`).
+Slice workers start with the contributing guide (`guide:contributing:superloop-tools`) and read the plan (`reg:toolsbacklog:priorities`) with the backlog (`plan:toolsbacklog:superloop-tools-backlog`). Contributors changing the linter or its adopted Markdown writer follow the linter path ownership decision (`dec:contributing:linter-path-ownership`).
+
+The design of an operation that can outlive a few seconds says how its caller watches it, stops it, bounds it and recovers after an interruption.
 
 ## Build · `sec:publictools:build`
 
@@ -60,13 +74,13 @@ The serial request-store record (`rec:requeststore:serial-design`) is the approv
 
 ## Versioning · `sec:publictools:versioning`
 
-This is version 0.31.0; before 1.0 backwards compatibility is explicitly excluded, every release may change any interface, file format or command, and compatibility code (a reader that accepts an older form, a shim, a deprecated alias) is a defect to be reported, not a courtesy.
+This is version 0.34.0; before 1.0 backwards compatibility is explicitly excluded, every release may change any interface, file format or command, and compatibility code (a reader that accepts an older form, a shim, a deprecated alias) is a defect to be reported, not a courtesy.
 
 Choose the release number by (`alg:contributing:release`).
 
 ## Public releases · `sec:publictools:public-releases`
 
-A public release is a selected source tree with independent Git history. The first release has one root commit; each later release adds one commit over the previous public release. The publication manifest declares the included sources and explains exclusions. A cut requires an explicit publishing identity and both committed licence files. For the tools, the signed release tag is published on the public forge's `main` before installation (`rule:deployment:tag-before-install`). Operations and anyone else building that tag use the same public source; its lock handling is (`sec:publictools:build`).
+A release publishes the checked tree of `development` and its commit history. The release commit joins the previous `main` and `development`, or has only the development parent at bootstrap. The publication manifest declares the included sources and explains exclusions. A cut requires an explicit publishing identity and both committed licence files. For the tools, the signed release tag is published on the public forge's `main` before installation (`rule:deployment:tag-before-install`). Operations and anyone else building that tag use the same public source; its lock handling is (`sec:publictools:build`).
 
 **Invariant (Verified signed release)** · `inv:publictools:signed-release-is-verified`
 

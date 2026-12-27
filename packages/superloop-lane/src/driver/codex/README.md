@@ -7,11 +7,11 @@ The backend-independent durable process lifecycle lives in `lane-lifecycle`; thi
 ## Command line · `sec:codexlane:command-line`
 
 ```text
-superloop-lane driver start --backend codex -t BUDGET [-C DIR] [-s SANDBOX] [-m MODEL] [-e EFFORT]
+superloop-lane driver start --backend codex -t BUDGET [-C DIR] [-s SANDBOX] -m MODEL|series:NAME [-e EFFORT]
            [-n NAME] [--pool-threshold F] [--ignore-pool]
            [--gateway-lane LANE] [--step-letter FILE] PROMPT|-
 superloop-lane driver start --backend codex -t BUDGET -r SESSION -d RUN_DIR [-C DIR] [-s SANDBOX]
-           [-m MODEL] [-e EFFORT] [-n STEP] [--pool-threshold F]
+           [-m MODEL|series:NAME|change:MODEL] [-e EFFORT] [-n STEP] [--pool-threshold F]
            [--ignore-pool] [--gateway-lane LANE] [--step-letter FILE] MESSAGE|-
 Fresh launch environment: LANE_RUNS_ROOT=/absolute/runs
 Boxed entry also supplies: LANE_RUN_DIR=/absolute/runs/R
@@ -19,7 +19,11 @@ Boxed entry also supplies: LANE_RUN_DIR=/absolute/runs/R
 
 `CODEX_HOME` must be nonempty for host start and resume. An absent or empty value is refused by name before the vendor child starts. Boxed starts and resumes take the child environment, including its home, from `runtime.env`; the boxed driver does not require or inherit a host `CODEX_HOME`.
 
+See the [lane guide](../../../README.md) for `-m series:NAME`.
+
 `--step-letter FILE` saves the letter body as the named step text while retaining the positional pointer as child input, on host and boxed routes alike (`[LANELIFECYCLE-sec:lanelifecycle:resume-boundary]`).
+
+A fresh host Codex step requires `-m MODEL` or `-m series:NAME` and records the selected literal before spawn. The first legacy resume also requires a literal if no selection is recorded. Later host resumes may omit `-m` or repeat the recorded selection or requested spelling, and pass the recorded model explicitly. Use `-m change:MODEL` on a host resume to replace the selection, including an unknown legacy selection. Repeating the change to the same model keeps the existing record. Boxed invocations use their protected selection and refuse the change selector.
 
 `-t` is a mandatory positive decimal reporting threshold in seconds. `-C` defaults to the caller's current directory. `-s` defaults to `workspace-write` and accepts `read-only`, `workspace-write`, and `danger-full-access`. `-m` and `-e` add model and reasoning-effort controls. `-n` defaults to `lane`; in fresh mode it names the run and in resume mode it uniquely names the step. A literal `-` reads its bytes from standard input; an argument prompt receives the reference's terminating LF.
 
@@ -77,16 +81,16 @@ The record's `at` is the driver's UTC observation time: the scan that saw the co
 
 ## Rate limits · `sec:codexlane:rate-limits`
 
-The shared driver publishes `RATE-LIMITED` at exit 1 when a step's own event region carries the provider refusing its dispatch, and records the last such event as `lane-pool.json` in the lane home the step dispatched from — the required `CODEX_HOME` for host dispatches, or the boxed driver's `HOME/.codex` for boxed dispatches. The boxed location retains the existing driver pool metadata route; it does not select the vendor child's home, which comes from `runtime.env`. Before spawning a child it refuses to dispatch with exit 2 and a `dispatch_rate_limited` diagnostic when that record was observed before its own window reset, the window has still not reset, and either the recorded status is `rejected` or the recorded utilization is at or above `--pool-threshold` (default 0.95); `--ignore-pool` dispatches regardless, and a missing, unreadable, or already-reset record is ignored.
+Host Codex steps save `codex-reading.json` beside the report and publish newer nonempty snapshots in the host Codex home. Run `superloop-lane pool-state --backend codex LOOP` to see the last observation. After a switch, trust only a reading from a step that started after it. Boxes and other loops can spend allowance too. Until reset, at least this much is used. A passed reset is marked `expired`. A full search of 4,096 entries can leave the previous observation in place. The reader checks the session header and scans backwards through at most 1 MiB of the last turn. Missing evidence shows `unknown`. Only a terminal usage stop with one full recognized window supplies a measured reset. The observation never gates dispatch.
 
-These are the event shapes the shared reader decodes, as the Claude backend records them:
+Codex reports `RATE-LIMITED` at exit 1 when the final complete event of this step is a `turn.failed` whose own `error.message` begins “You’ve hit your usage limit.” Either apostrophe works. A preceding error alone supplies no verdict. The client’s reset text is a display hint with unspecified zone. Codex writes no lane pool reading. Claude supplies the shared writer with structured state for `lane-pool.json`.
+
+An existing `lane-pool.json` can still refuse dispatch at the configured threshold. Use `--ignore-pool` to dispatch regardless. The client can emit this pair.
 
 ```json
-{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1789820400,"rateLimitType":"five_hour","overageStatus":"rejected","overageDisabledReason":"org_level_disabled","isUsingOverage":false,"unifiedWindows":{"five_hour":{"utilization":1,"resetsAt":1789820400},"seven_day":{"utilization":0.28,"resetsAt":1790301600}}},"uuid":"...","session_id":"..."}
-{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","surpassedThreshold":0.9,"resetsAt":1789820400,"rateLimitType":"five_hour","unifiedWindows":{"five_hour":{"utilization":0.97,"resetsAt":1789820400}}},"uuid":"...","session_id":"..."}
+{"type":"error","message":"You’ve hit your usage limit."}
+{"type":"turn.failed","error":{"message":"You’ve hit your usage limit."}}
 ```
-
-No recorded Codex transcript in this package's fixtures carries an event for the vendor's usage limit, so the Codex shape is not yet known to carry a rejection at all. This backend therefore reports no rejection and no pool state for every transcript: a refused Codex dispatch stays a `FAILED` step, and it will keep doing so until a captured transcript states the shape. Classifying on a guessed shape would be worse than the true poorer report, because a wrong guess misclassifies ordinary failures.
 
 ## PURE mode · `sec:codexlane:pure-mode`
 
