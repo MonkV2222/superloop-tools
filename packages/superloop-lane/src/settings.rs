@@ -2,6 +2,7 @@ use std::fs::File;
 use std::io::Read as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use nix::errno::Errno;
 use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
@@ -9,6 +10,299 @@ use nix::sys::stat::fstat;
 
 use crate::error::LaneError;
 use crate::home::{pin_parent, pin_parent_beneath};
+
+#[cfg(test)]
+mod codex_assignment_tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::PathBuf;
+
+    use super::codex_keeper_for_member;
+
+    struct Fixture {
+        _temporary: tempfile::TempDir,
+        home: PathBuf,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let temporary = tempfile::tempdir().expect("fixture");
+            let home = temporary.path().join("home");
+            let root = home.join(".config/loops");
+            fs::create_dir_all(&root).expect("configuration root");
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).expect("root mode");
+            let registry = root.join("registry.toml");
+            fs::write(&registry, "namespace = \"org.superloop-tools.loophome.registry\"\nversion = [1, 0, 0]\nloops = [{ name = \"alpha\", uid = 41001, launch = \"src\" }, { name = \"keeper\", uid = 41002, launch = \"src\" }, { name = \"other\", uid = 41003, launch = \"src\" }]\n").expect("registry");
+            Self {
+                _temporary: temporary,
+                home,
+            }
+        }
+
+        fn settings(&self, name: &str, source: &str) {
+            let directory = self.home.join(".config/loops").join(name);
+            fs::create_dir_all(&directory).expect("loop directory");
+            fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
+                .expect("directory mode");
+            let path = directory.join("workers.toml");
+            fs::write(&path, source).expect("workers settings");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("settings mode");
+        }
+    }
+
+    /// # Panics
+    /// Panics if a nonkeeper is selected or an unknown member reaches login.
+    /// ´test:unit:codex-login-selects-only-the-registered-keeper-member´
+    #[test]
+    fn codex_login_selects_only_the_registered_keeper_member() {
+        let fixture = Fixture::new();
+        fixture.settings("alpha", "codex_member = \"amber\"\n");
+        fixture.settings("keeper", "driver_argv = [\"/bin/true\"]\nbackend_argv = { codex = [\"/bin/true\"] }\ntemplate_dir = \"/fixture/template\"\ncodex_members.amber.allowed_loops = [\"alpha\"]\n");
+        let (keeper, _) = codex_keeper_for_member(&fixture.home, "amber").expect("keeper");
+        assert_eq!(keeper, "keeper");
+        let absent = codex_keeper_for_member(&fixture.home, "blue").expect_err("unknown member");
+        assert_eq!(absent.kind, "codex-member-unknown");
+        assert!(absent.detail.contains("keeper"), "{absent}");
+        assert!(absent.detail.contains("workers.toml"), "{absent}");
+        fixture.settings("other", "codex_members.blue.allowed_loops = [\"alpha\"]\n");
+        let error = codex_keeper_for_member(&fixture.home, "amber").expect_err("two keepers");
+        assert_eq!(error.kind, "codex-keeper-ambiguous");
+        assert!(error.detail.contains("keeper"), "{error}");
+        assert!(error.detail.contains("other"), "{error}");
+    }
+}
+
+fn collect_codex_keepers(
+    root: &Path,
+    rows: &[loop_home::registry::LoopRecord],
+    held: &mut Vec<crate::install::InstallGuard>,
+) -> Result<Vec<(String, toml::Table)>, LaneError> {
+    let mut keepers = Vec::new();
+    for row in rows {
+        let config = root.join(&row.name);
+        match std::fs::symlink_metadata(&config) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(LaneError::input(
+                    "codex-settings",
+                    format!("{}: {error}", config.display()),
+                ));
+            }
+        }
+        held.push(crate::install::lock_loop_config(&config, true)?);
+        let path = config.join("workers.toml");
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(LaneError::input(
+                    "codex-settings",
+                    format!("{}: {error}", path.display()),
+                ));
+            }
+        }
+        let table = loop_home::workers_settings::read_codex_workers_settings(&path)
+            .map_err(|error| LaneError::input("codex-settings", error.to_string()))?;
+        if table.contains_key("codex_members") {
+            keepers.push((row.name.clone(), table));
+        }
+    }
+    Ok(keepers)
+}
+
+/// Resolve the one registered keeper and its member before an owner-initiated login.
+/// Locks cover this reading only; interactive login must run after they are dropped.
+///
+/// # Errors
+/// Refuses an unsafe member, absent or ambiguous keeper, or unsafe settings.
+pub fn codex_keeper_for_member(
+    owner_home: &Path,
+    member: &str,
+) -> Result<(String, Settings), LaneError> {
+    if !loop_home::mail::valid_identity_name(member) {
+        return Err(LaneError::input(
+            "codex-member-name",
+            "member label is unsafe",
+        ));
+    }
+    let root = owner_home.join(".config/loops");
+    let _root_lock = crate::install::lock_loop_config(&root, true)?;
+    let registry = crate::read_plan_registry(owner_home)?;
+    let mut held = Vec::new();
+    let rows = registry.rows(owner_home);
+    let keepers = collect_codex_keepers(&root, &rows, &mut held)?;
+    let [(name, table)] = keepers.as_slice() else {
+        return Err(LaneError::input(
+            if keepers.is_empty() {
+                "codex-keeper-absent"
+            } else {
+                "codex-keeper-ambiguous"
+            },
+            format!(
+                "expected one codex_members keeper, found: {}",
+                keepers
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        ));
+    };
+    if table
+        .get("codex_members")
+        .and_then(toml::Value::as_table)
+        .is_none_or(|members| !members.contains_key(member))
+    {
+        return Err(LaneError::input(
+            "codex-member-unknown",
+            format!(
+                "{name} at {}: no grant for member {member}",
+                root.join(name).join("workers.toml").display()
+            ),
+        ));
+    }
+    let settings = Settings::read(&root.join(name).join("workers.toml"))?;
+    if settings.template_dir.is_none() {
+        return Err(LaneError::input(
+            "codex-login-program",
+            format!("{name}: configure template_dir for the installed host Codex client"),
+        ));
+    }
+    Ok((name.clone(), settings))
+}
+
+/// A short owner-side snapshot for one publication. Destination settings are
+/// deliberately read again under each destination's own lock at delivery.
+pub struct CodexPublishSnapshot {
+    pub keeper: String,
+    pub settings: Settings,
+    pub destinations: Vec<String>,
+    pub granted: std::collections::BTreeSet<String>,
+    pub assigned: std::collections::BTreeSet<String>,
+    pub readable: std::collections::BTreeSet<String>,
+    pub registered: std::collections::BTreeSet<String>,
+}
+
+pub(crate) fn wait_codex_config(
+    path: &Path,
+    deadline: Instant,
+) -> Result<crate::install::InstallGuard, LaneError> {
+    loop {
+        match crate::install::lock_loop_config(path, true) {
+            Ok(lock) => return Ok(lock),
+            Err(error) if error.kind == "install-busy" && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Find the registered keeper and its explicit grant without holding a
+/// neighbour's installation or malformed settings across publication.
+///
+/// # Errors
+/// Refuses an unsafe member or an absent or ambiguous readable keeper.
+pub fn codex_publish_snapshot(
+    owner_home: &Path,
+    member: &str,
+) -> Result<CodexPublishSnapshot, LaneError> {
+    if !loop_home::mail::valid_identity_name(member) {
+        return Err(LaneError::input(
+            "codex-member-name",
+            "member label is unsafe",
+        ));
+    }
+    let root = owner_home.join(".config/loops");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let _root_lock = wait_codex_config(&root, deadline)?;
+    let registry = crate::read_plan_registry(owner_home)?;
+    let mut keepers = Vec::new();
+    let rows = registry.rows(owner_home);
+    let registered = rows.iter().map(|row| row.name.clone()).collect();
+    let mut assigned = std::collections::BTreeSet::new();
+    let mut readable = std::collections::BTreeSet::new();
+    let mut busy = Vec::new();
+    let mut unreadable = Vec::new();
+    for row in rows {
+        let config = root.join(&row.name);
+        let path = config.join("workers.toml");
+        if !path.exists() {
+            continue;
+        }
+        let _lock = match wait_codex_config(&config, deadline) {
+            Ok(lock) => lock,
+            Err(error) if error.kind == "install-busy" => {
+                busy.push(row.name);
+                continue;
+            }
+            Err(_) => {
+                unreadable.push(row.name);
+                continue;
+            }
+        };
+        let Ok(table) = loop_home::workers_settings::read_codex_workers_settings(&path) else {
+            unreadable.push(row.name);
+            continue;
+        };
+        readable.insert(row.name.clone());
+        if table.get("codex_member").and_then(toml::Value::as_str) == Some(member) {
+            assigned.insert(row.name.clone());
+        }
+        if let Some(members) = table.get("codex_members").and_then(toml::Value::as_table) {
+            let settings = Settings::read(&path)?;
+            keepers.push((row.name, members.clone(), settings));
+        }
+    }
+    let [(keeper, members, _)] = keepers.as_slice() else {
+        return Err(LaneError::input(
+            if keepers.is_empty() && !busy.is_empty() {
+                "codex-keeper-busy"
+            } else if keepers.is_empty() && !unreadable.is_empty() {
+                "codex-keeper-unreadable"
+            } else {
+                "codex-keeper-ambiguous"
+            },
+            format!(
+                "expected one readable registered Codex keeper; found {}, settings busy at {}, unreadable at {}",
+                keepers
+                    .iter()
+                    .map(|(name, _, _)| name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(","),
+                busy.join(","),
+                unreadable.join(",")
+            ),
+        ));
+    };
+    let granted: std::collections::BTreeSet<String> = members
+        .get(member)
+        .and_then(toml::Value::as_table)
+        .and_then(|row| row.get("allowed_loops"))
+        .and_then(toml::Value::as_array)
+        .ok_or_else(|| {
+            LaneError::input(
+                "codex-member-unknown",
+                format!("{keeper}: no grant for member {member}"),
+            )
+        })?
+        .iter()
+        .filter_map(toml::Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    let destinations = granted.union(&assigned).cloned().collect();
+    let (keeper, _, settings) = keepers.remove(0);
+    Ok(CodexPublishSnapshot {
+        keeper,
+        settings,
+        destinations,
+        granted,
+        assigned,
+        readable,
+        registered,
+    })
+}
 
 pub const MAX_SETTINGS: u64 = 65_536;
 
@@ -396,6 +690,23 @@ fn grant_refusal(error: &loop_home::LoopError) -> LaneError {
     LaneError::input("settings-grant", detail)
 }
 
+fn worker_settings_refusal(error: &loop_home::LoopError) -> LaneError {
+    let message = error.message();
+    let (kind, detail) = message.split_once(": ").unwrap_or(("bad-setting", message));
+    LaneError::input(
+        match kind {
+            "settings-toml" => "settings-toml",
+            "unknown-setting" => "unknown-setting",
+            "retired-setting" => "retired-setting",
+            "attempt-wall" => "attempt-wall",
+            "context-threshold" => "context-threshold",
+            "retention-policy" => "retention-policy",
+            _ => "bad-setting",
+        },
+        detail,
+    )
+}
+
 fn attempt_wall_seconds(table: &toml::Table) -> Result<Option<u64>, LaneError> {
     table
         .get("attempt_wall_seconds")
@@ -519,10 +830,12 @@ impl Settings {
         let row = registry
             .row(loop_name, home)
             .map_err(|error| LaneError::input("registry-row", error.message()))?;
-        let (validated_source, _, _) = split_local_policies(&self.source)?;
         let table = loop_home::workers_settings::validate_workers_settings(
-            &validated_source,
-            Path::new("workers.toml"),
+            &self.source,
+            &home
+                .join(".config/loops")
+                .join(loop_name)
+                .join("workers.toml"),
         )
         .map_err(|error| grant_refusal(&error))?;
         loop_home::workers_settings::validate_workers_grant(
@@ -664,23 +977,9 @@ impl Settings {
         let source = String::from_utf8(bytes).map_err(|_| {
             LaneError::input("settings-utf8", format!("{} is not UTF-8", path.display()))
         })?;
-        let (validated_source, context_threshold, retention) = split_local_policies(&source)?;
-        let table = loop_home::workers_settings::validate_workers_settings(&validated_source, path)
-            .map_err(|error| {
-                let (kind, detail) = error
-                    .message()
-                    .split_once(": ")
-                    .unwrap_or_else(|| ("bad-setting", error.message()));
-                LaneError::input(
-                    match kind {
-                        "settings-toml" => "settings-toml",
-                        "unknown-setting" => "unknown-setting",
-                        "retired-setting" => "retired-setting",
-                        _ => "bad-setting",
-                    },
-                    detail,
-                )
-            })?;
+        let table = loop_home::workers_settings::validate_workers_settings(&source, path)
+            .map_err(|error| worker_settings_refusal(&error))?;
+        let (_, context_threshold, retention) = split_local_policies(&source)?;
         let image_digest = table
             .get("image_digest")
             .map(|value| {
@@ -769,7 +1068,28 @@ fn configured_driver(table: &toml::Table) -> Result<Vec<String>, LaneError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Resources, bounded_cpu_shares, page_aligned_memory, split_local_policies};
+    use super::{
+        Resources, Settings, bounded_cpu_shares, page_aligned_memory, split_local_policies,
+    };
+
+    /// # Panics
+    /// Panics if a Codex refusal points to rewritten text instead of the opened file.
+    /// ´test:unit:codex-settings-line-follows-the-original-file´
+    #[test]
+    fn codex_settings_line_follows_the_original_file() {
+        let source =
+            b"# first line\nretention = \"keep\"\n\n[workspace_policy]\ncodex_member = \"amber\"\n";
+        let error = Settings::from_private_bytes(
+            source.to_vec(),
+            std::path::Path::new("/fixture/workers.toml"),
+        )
+        .expect_err("member key is inside a table");
+        assert!(error.detail.contains("/fixture/workers.toml:5:"), "{error}");
+        assert!(
+            error.detail.contains("put it above the first [table]"),
+            "{error}"
+        );
+    }
 
     /// ´test:unit:backend-worker-projection-metadata-is-exhaustive´
     #[test]

@@ -55,6 +55,7 @@ tempfile = "3"
 textwrap = "0.16"
 thiserror = "2"
 toml = "1"
+toml_edit = "0.25"
 # Core instrumentation vocabulary: every workspace package depends on tracing.
 tracing = "0.1"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
