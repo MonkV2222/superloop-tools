@@ -101,7 +101,7 @@ pub enum AddressedHookReply {
         operation_id: String,
         /// Digest of the exact helper question bytes.
         question_digest: String,
-        /// Event consumed by the earlier attempt.
+        /// Event consumed by another attempt for this call.
         event_id: String,
     },
 }
@@ -165,6 +165,7 @@ fn question_digest(bytes: &[u8]) -> String {
 
 /// Test-selectable sink over one helper-shaped byte transport. The installed
 /// hook constructs `RoutedJournal` directly and never selects this wrapper.
+/// Activation conditions: `prob:permissiontriage:activate-addressed-hook`.
 pub struct AddressedHookSink<F> {
     routed: RoutedJournal,
     transport: F,
@@ -221,6 +222,14 @@ fn operation_id(
     Ok(identity)
 }
 
+fn uncertain_note(may_have_used_approval: bool) -> &'static str {
+    if may_have_used_approval {
+        "approval may have been used"
+    } else {
+        "no approval was requested"
+    }
+}
+
 impl<F> AddressedHookSink<F>
 where
     F: FnMut(&[u8], Instant, usize) -> Result<Vec<u8>, HookTransportError>,
@@ -252,29 +261,33 @@ where
             detail: format!(
                 "{}; {}; ask again after inspecting the request",
                 error.description(),
-                if may_have_used_approval {
-                    "approval may have been used"
-                } else {
-                    "no approval was requested"
-                }
+                uncertain_note(may_have_used_approval)
             ),
             may_have_used_approval,
         })?;
         if response.len() as u64 > request_core::OWNER_INPUT_CAP {
             return Err(AddressedHookFailure {
-                detail: "helper answer exceeds its limit; approval may have been used; inspect the request and ask again".to_owned(),
+                detail: format!(
+                    "helper answer exceeds its limit; {}; inspect the request and ask again",
+                    uncertain_note(may_have_used_approval)
+                ),
                 may_have_used_approval,
             });
         }
-        let reply: AddressedHookReply = serde_json::from_slice(&response).map_err(|_| {
-            AddressedHookFailure {
-                detail: "helper answer is incomplete or invalid; approval may have been used; inspect the request and ask again".to_owned(),
+        let reply: AddressedHookReply =
+            serde_json::from_slice(&response).map_err(|_| AddressedHookFailure {
+                detail: format!(
+                    "helper answer is incomplete or invalid; {}; inspect the request and ask again",
+                    uncertain_note(may_have_used_approval)
+                ),
                 may_have_used_approval,
-            }
-        })?;
+            })?;
         if matches!(reply, AddressedHookReply::Applied { .. }) && Instant::now() >= self.due {
             return Err(AddressedHookFailure {
-                detail: "hook deadline expired; approval may have been used; inspect the request and ask again".to_owned(),
+                detail: format!(
+                    "hook deadline expired; {}; inspect the request and ask again",
+                    uncertain_note(may_have_used_approval)
+                ),
                 may_have_used_approval,
             });
         }
@@ -286,7 +299,10 @@ where
                 value,
             } if answered == command
                 && answered_id == operation_id
-                && answered_digest == expected_digest => Ok(value),
+                && answered_digest == expected_digest =>
+            {
+                Ok(value)
+            }
             AddressedHookReply::UsedEarlier {
                 command: answered,
                 operation_id: answered_id,
@@ -295,16 +311,24 @@ where
             } if answered == command
                 && answered_id == operation_id
                 && answered_digest == expected_digest
-                && command == "use" => {
+                && command == "use" =>
+            {
                 Err(AddressedHookFailure {
-                    detail: format!("approval was used by an earlier attempt for this call: event {event_id}; inspect that operation before asking again"),
+                    detail: format!(
+                        "approval was used by another attempt for this call: event {event_id}, operation {operation_id}; inspect that operation before asking again"
+                    ),
                     may_have_used_approval: true,
                 })
             }
-            AddressedHookReply::Applied { .. } | AddressedHookReply::UsedEarlier { .. } => Err(AddressedHookFailure {
-                detail: "helper answered another operation; approval may have been used; inspect the request and ask again".to_owned(),
-                may_have_used_approval,
-            }),
+            AddressedHookReply::Applied { .. } | AddressedHookReply::UsedEarlier { .. } => {
+                Err(AddressedHookFailure {
+                    detail: format!(
+                        "helper answered another operation; {}; inspect the request and ask again",
+                        uncertain_note(may_have_used_approval)
+                    ),
+                    may_have_used_approval,
+                })
+            }
             AddressedHookReply::Refused { kind, detail } => Err(AddressedHookFailure {
                 detail: format!("{kind}: {detail}; ask again after correcting the refusal"),
                 may_have_used_approval: false,
@@ -312,11 +336,7 @@ where
             AddressedHookReply::Unknown { .. } => Err(AddressedHookFailure {
                 detail: format!(
                     "commit outcome unknown; {}; inspect the request and ask again",
-                    if may_have_used_approval {
-                        "approval may have been used"
-                    } else {
-                        "no approval was requested"
-                    }
+                    uncertain_note(may_have_used_approval)
                 ),
                 may_have_used_approval,
             }),
@@ -440,7 +460,7 @@ where
             } else {
                 value.as_str().map(|value| Some(value.to_owned())).ok_or_else(|| {
                     AddressedHookFailure {
-                        detail: "helper approval answer has the wrong type; approval may have been used; inspect the request and ask again".to_owned(),
+                        detail: format!("helper approval answer has the wrong type; {}; inspect the request and ask again", uncertain_note(command == "use")),
                         may_have_used_approval: command == "use",
                     }
                 })
@@ -454,7 +474,7 @@ where
 fn refusal(error: Error) -> AddressedHookReply {
     if error.class == "request-store-commit-uncertain" {
         return AddressedHookReply::Unknown {
-            detail: "approval may have been used; inspect the request outcome and ask again"
+            detail: "commit outcome unknown; inspect the operation outcome and ask again"
                 .to_owned(),
         };
     }
@@ -468,6 +488,7 @@ fn refusal(error: Error) -> AddressedHookReply {
 ///
 /// The permission owner applies its existing addressed transitions. The
 /// installed helper argument router cannot reach this library entry.
+/// Activation conditions: `prob:permissiontriage:activate-addressed-hook`.
 ///
 /// # Errors
 /// Every refusal is returned as a typed answer, including uncertain commit.
@@ -659,6 +680,25 @@ mod tests {
         assert!(!failure.may_have_used_approval());
     }
 
+    /// ´test:unit:addressed-nonconsuming-uncertainty-names-no-approval-use´
+    #[test]
+    fn addressed_nonconsuming_uncertainty_names_no_approval_use() {
+        let input = json!({"schema":1});
+        for command in ["file", "audit"] {
+            let mut sink =
+                AddressedHookSink::new(RoutedJournal::from_environment(), |_: &[u8], _, _| {
+                    Ok::<_, HookTransportError>(b"{".to_vec())
+                });
+            sink.due = Instant::now() + Duration::from_secs(30);
+            let failure = sink
+                .send(command, &"f".repeat(32), &input, false)
+                .expect_err("invalid helper reply cannot grant permission");
+            assert!(!failure.may_have_used_approval());
+            assert!(failure.detail.contains("no approval was requested"));
+            assert!(!failure.detail.contains("approval may have been used"));
+        }
+    }
+
     /// ´test:unit:addressed-transport-receives-bound-and-late-answer-refuses´
     #[test]
     fn addressed_transport_receives_bound_and_late_answer_refuses() {
@@ -676,11 +716,13 @@ mod tests {
             |_: &[u8], due: Instant, cap: usize| {
                 assert_eq!(cap as u64, request_core::OWNER_INPUT_CAP);
                 assert!(due > Instant::now());
-                std::thread::sleep(Duration::from_millis(20));
+                std::thread::sleep(
+                    due.saturating_duration_since(Instant::now()) + Duration::from_millis(20),
+                );
                 Ok::<_, HookTransportError>(answer.clone())
             },
         );
-        sink.due = Instant::now() + Duration::from_millis(5);
+        sink.due = Instant::now() + Duration::from_secs(1);
         let failure = sink
             .send("use", &operation, &input, true)
             .expect_err("blocked transport's late answer cannot allow");

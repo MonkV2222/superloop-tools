@@ -4806,12 +4806,19 @@ mod addressed_tests {
                 "{scenario}: {answer}"
             );
             if scenario.is_empty() && tool_use_id == "use-two" {
+                let reason = answer.to_string();
                 assert!(
-                    answer.to_string().contains(
-                        "approval was used by an earlier attempt for this call: event event-one"
+                    reason.contains(
+                        "approval was used by another attempt for this call: event event-one, operation "
                     ),
                     "a later hook must name the earlier consumption without granting again: {answer}"
                 );
+                let operation = reason
+                    .split("operation ")
+                    .nth(1)
+                    .and_then(|tail| tail.get(..32))
+                    .expect("the denial names the operation identity");
+                assert!(operation.bytes().all(|byte| byte.is_ascii_hexdigit()));
             }
         }
         std::fs::remove_dir_all(extras).expect("remove hook fixtures");
