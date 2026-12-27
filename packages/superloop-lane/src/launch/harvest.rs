@@ -720,6 +720,27 @@ fn walk_mailbox(
     Ok(())
 }
 
+// A legacy inventory may include both paths. Compare them independently.
+fn compare_settings(
+    expected: &mut BTreeMap<String, (u64, String)>,
+    bare: &str,
+    evidence: bool,
+) -> Result<(), LaneError> {
+    if evidence {
+        let live = format!("sources/{bare}/config");
+        let saved = expected
+            .remove(&format!("{live}.evidence"))
+            .ok_or_else(|| LaneError::input("harvest-checkpoint", "settings evidence is absent"))?;
+        if expected.insert(live, saved).is_some() {
+            return Err(LaneError::input(
+                "harvest-checkpoint",
+                "settings evidence is ambiguous",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn measure_home(
     home_fd: &OwnedFd,
     home_path: &Path,
@@ -774,6 +795,9 @@ fn measure_home(
                         "source bare directory changed: recorded {recorded:?}, present {actual:?}"
                     ),
                 ));
+            }
+            for bare in recorded {
+                compare_settings(&mut expected, &bare, checkpoint["layout"] == "evidence-v1")?;
             }
         }
         walk_mailbox(&source, path, uid, &mut expected, 0)?;
@@ -1380,7 +1404,7 @@ fn verify_checkpoint_bares(
     run_fd: &OwnedFd,
     driver_dir: &Path,
     index: u64,
-    files: &[Value],
+    pass: &mut checkpoint::ProofPass<'_>,
     bares: &[Value],
     run: &str,
     loop_uid: u32,
@@ -1406,13 +1430,19 @@ fn verify_checkpoint_bares(
             run_fd,
             driver_dir,
             index,
-            files,
+            pass,
             repo,
             run,
             bare_object,
             loop_uid,
         )
-        .map_err(|error| LaneError::input("harvest-checkpoint", error.line()))?;
+        .map_err(|error| {
+            if error.kind == "checkpoint-history" {
+                error
+            } else {
+                LaneError::input("harvest-checkpoint", error.line())
+            }
+        })?;
     }
     Ok(())
 }
@@ -1465,20 +1495,6 @@ pub fn private_run(owner_home: &Path, request: &HarvestRequest) -> Result<Value,
     let home_parent = home::pin_parent(home_parent_path, owner)?;
     let loop_uid = super::recorded_loop_uid(&record)?;
     let run_fd = home::pin_loop_round_at(&root_fd, root, &plan.driver_dir, loop_uid)?;
-    let files = checkpoint["files"]
-        .as_array()
-        .ok_or_else(|| LaneError::input("harvest-checkpoint", "file list is malformed"))?;
-    verify_checkpoint_bares(
-        &run_fd,
-        &plan.driver_dir,
-        index,
-        files,
-        checkpoint["bares"]
-            .as_array()
-            .ok_or_else(|| LaneError::input("harvest-checkpoint", "bare list is malformed"))?,
-        &request.run,
-        loop_uid,
-    )?;
     compare_object(&preserved_object, &request.gate_object)?;
     if let Some(agreement) = &prior_agreement
         && (agreement["checkpoint_index"] != index
@@ -1488,6 +1504,39 @@ pub fn private_run(owner_home: &Path, request: &HarvestRequest) -> Result<Value,
         return Err(LaneError::input(
             "harvest-record",
             "prior agreement names another checkpoint or gate object",
+        ));
+    }
+    let mut evidence = checkpoint.clone();
+    let usage = if request.dry_run {
+        checkpoint::ProofUse::Preview
+    } else if prior_collection
+        .as_ref()
+        .is_some_and(|row| row["state"] == "removing")
+        && checkpoint["history"] == "proven"
+    {
+        checkpoint::ProofUse::Resume
+    } else {
+        checkpoint::ProofUse::Publish
+    };
+    if usage == checkpoint::ProofUse::Publish {
+        checkpoint::clean_indexes(&run_fd, &checkpoints, loop_uid, &plan.driver_dir)?;
+    }
+    verify_checkpoint_bares(
+        &run_fd,
+        &plan.driver_dir,
+        index,
+        &mut checkpoint::ProofPass::new(&mut evidence, usage),
+        checkpoint["bares"]
+            .as_array()
+            .ok_or_else(|| LaneError::input("harvest-checkpoint", "bare list is malformed"))?,
+        &request.run,
+        loop_uid,
+    )
+    .map_err(|error| checkpoint::removal_recovery(error, prior_collection.is_some()))?;
+    if !request.dry_run && evidence["history"] != "proven" {
+        return Err(LaneError::input(
+            "harvest-checkpoint",
+            "history proof is incomplete",
         ));
     }
     if let Some(collection) = &prior_collection {
@@ -1507,7 +1556,7 @@ pub fn private_run(owner_home: &Path, request: &HarvestRequest) -> Result<Value,
         if collection["state"] == "removing" {
             if request.dry_run {
                 return Ok(
-                    json!({"schema":1,"command":"harvest","loop":request.loop_name,"run":request.run,"dry_run":true,"checkpoint_index":index,"preserved_object":preserved_object,"gate_object":request.gate_object,"pending_collection":collection,"disposition":"would-recover-interrupted-removal","changed":false}),
+                    json!({"schema":1,"command":"harvest","loop":request.loop_name,"run":request.run,"dry_run":true,"history":"advisory","checkpoint_index":index,"preserved_object":preserved_object,"gate_object":request.gate_object,"pending_collection":collection,"disposition":"would-recover-interrupted-removal","changed":false}),
                 );
             }
             let disposition = finish_pending(
@@ -1555,6 +1604,7 @@ pub fn private_run(owner_home: &Path, request: &HarvestRequest) -> Result<Value,
     let home_identity = descriptor_identity(&home_fd)?;
     // Include the agreement in the size preview and the first durable removal plan.
     let mut pending = record;
+    checkpoint::stage_proof(&mut pending, &evidence)?;
     if prior_agreement.is_none() {
         pending["harvest_agreement"] = json!({
             "checkpoint_index": index,
@@ -1583,7 +1633,7 @@ pub fn private_run(owner_home: &Path, request: &HarvestRequest) -> Result<Value,
             "would-record"
         };
         return Ok(
-            json!({"schema":1,"command":"harvest","loop":request.loop_name,"run":request.run,"dry_run":true,"checkpoint_index":index,"preserved_object":preserved_object,"gate_object":request.gate_object,"would_remove":removals,"writable_collected_first":writable_collected_first,"agreement":agreement,"changed":false}),
+            json!({"schema":1,"command":"harvest","loop":request.loop_name,"run":request.run,"dry_run":true,"history":"advisory","checkpoint_index":index,"preserved_object":preserved_object,"gate_object":request.gate_object,"would_remove":removals,"writable_collected_first":writable_collected_first,"agreement":agreement,"changed":false}),
         );
     }
     publish_collection(&root_fd, &request.run, &pending, &token)?;
@@ -2237,7 +2287,10 @@ pub(crate) mod tests {
             &fd,
             &plan.driver_dir,
             1,
-            checkpoint["files"].as_array().expect("file list"),
+            &mut super::checkpoint::ProofPass::new(
+                &mut checkpoint.clone(),
+                super::checkpoint::ProofUse::Publish,
+            ),
             std::slice::from_ref(&unborn),
             "R",
             uid,
@@ -2249,7 +2302,10 @@ pub(crate) mod tests {
             &fd,
             &plan.driver_dir,
             1,
-            checkpoint["files"].as_array().expect("file list"),
+            &mut super::checkpoint::ProofPass::new(
+                &mut checkpoint.clone(),
+                super::checkpoint::ProofUse::Publish,
+            ),
             &[unborn],
             "R",
             uid,
@@ -2706,6 +2762,17 @@ pub(crate) mod tests {
         let uid = Uid::effective().as_raw();
         let expected =
             || BTreeMap::from([(String::from("inbox/dispatch.md"), (6, digest.clone()))]);
+        let mut old = BTreeMap::from([
+            ("sources/repo.git/config".to_owned(), (1, "a".to_owned())),
+            (
+                "sources/repo.git/config.evidence".to_owned(),
+                (2, "b".to_owned()),
+            ),
+        ]);
+        let original = old.clone();
+        super::compare_settings(&mut old, "repo.git", false).expect("two legacy names");
+        assert_eq!(old, original);
+        assert!(super::compare_settings(&mut old, "repo.git", true).is_err());
         walk_mailbox(&fd, Path::new("inbox"), uid, &mut expected(), 0).expect("unchanged letter");
         std::fs::write(inbox.join("dispatch.md"), b"changed").expect("changed letter");
         assert_eq!(

@@ -725,6 +725,26 @@ fn compare_program_digest(actual: &str, expected: &str) -> Result<(), LaneError>
     }
 }
 
+/// Measure the exact executable held for this activation, including on cache hits.
+pub(crate) fn held_git_digest() -> Result<String, LaneError> {
+    EXECUTABLE.with(|active| {
+        let active = active.borrow();
+        #[cfg(test)]
+        if active.is_none() {
+            // Unit fixtures without namespace entry use an isolated proof domain.
+            return Ok(String::from("fixture-without-custody"));
+        }
+        let anchor = active
+            .as_ref()
+            .and_then(|programs| programs.get(Path::new("/usr/bin/git")))
+            .ok_or_else(|| program_pin_error("Git has no held executable"))?;
+        anchor.revalidate().map_err(active_error)?;
+        let before = fstat(anchor.as_ref())
+            .map_err(|_| program_pin_error("held Git metadata is unreadable"))?;
+        hash_held_program(anchor, &before)
+    })
+}
+
 fn hash_held_program(
     anchor: &Anchor,
     before: &nix::sys::stat::FileStat,
@@ -1434,6 +1454,16 @@ mod tests {
         let program = root.path().join("synthetic-program");
         let expected = synthetic_program(&program, 65_536);
         let anchor = held_digest_fixture(&program);
+        {
+            let _fixture = activate_program_map(
+                "make-home",
+                BTreeMap::from([(
+                    std::path::PathBuf::from("/usr/bin/git"),
+                    Arc::clone(&anchor),
+                )]),
+            );
+            assert_eq!(super::held_git_digest().expect("held Git bytes"), expected);
+        }
         let guard = activate_program_map(
             "make-home",
             BTreeMap::from([(program.clone(), Arc::clone(&anchor))]),

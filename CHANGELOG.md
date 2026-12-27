@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+**Before installing.** Stop dispatch at an idle boundary and finish or reconcile any interrupted harvest with the installed pair first. Use the account’s user namespace to back up each reservation with its matching preserved directory, including every numbered copy. Keep numeric owners and modes. In the account’s normal shell, enter the runs root. Set RUN to the run name and BACKUP to a new absolute archive path in an owner-private directory outside the runs root. Run ``(umask 077 && podman unshare tar --numeric-owner --create --preserve-permissions --file="$BACKUP" -- ".reservation-$RUN.json" "$RUN/preserved/")``. Check the exit status and verify the listing with ``podman unshare tar --numeric-owner --list --verbose --file="$BACKUP"``. Restore with the same account and UID and GID maps. Upgrade lane and entry together. This stored form requires a minor release.
+
+**To return to an earlier version.** Look for ``checkpoints`` rows with ``layout`` or ``history`` in the runs root’s ``.reservation-RUN.json`` files. The new reader accepts the original five-field inventory and ``evidence-v1``. Earlier programs refuse the whole affected run, including its older checkpoints. Finish it with the new programs or put later checkpoints and their reservation aside and restore the matching pre-upgrade backup. Keep later evidence for recovery.
+
+- Checkpoint saves the original bytes and refs. The first changing checkout, import mark or harvest checks saved history. Keep the worker home until verification succeeds. A change to Git or to a private index requires fresh verification. Checkout and harvest previews report advisory history. The mailbox waits for the entire changing checkout, including export and destination import.
+- External review checkout writes symbolic links as regular files containing their recorded targets and lists them under ``links``. Text files retain the recorded bytes. Saved settings are available as ``config.evidence``.
+
 ## [0.34.1] - 2026-12-28
 
 If you are upgrading from 0.31.0, follow the 0.34.0 procedure below with tools 0.34.1 and keep `superloop-lint` at 0.34.0.

@@ -1,6 +1,7 @@
 pkg_superloop_cli_common_rust = files(
   'src/bound_roots.rs',
   'src/driver_arguments.rs',
+  'src/foreign_git.rs',
   'src/host_priority.rs',
   'src/lib.rs',
 )
@@ -29,4 +30,8 @@ dependency_ledger += ['''
 # The priority fixture starts a child to inspect inherited scheduling state.
 dependency_ledger += ['''
 {"kind":"call","site":"packages/superloop-cli-common/src/host_priority.rs:\"/bin/sh\"#1","caller":"superloop-cli-common","owner":"SUPERLOOPCLICOMMON","selector":"\"/bin/sh\"","callee":"external:/bin/sh","lookup":"configured-external","contract":"Read the child process niceness after the host priority adjustment"}
+''']
+
+dependency_ledger += ['''
+{"kind":"call","site":"packages/superloop-cli-common/src/foreign_git.rs:\"/usr/bin/git\"#1","caller":"superloop-cli-common","owner":"SUPERLOOPCLICOMMON","selector":"\"/usr/bin/git\"","callee":"external:/usr/bin/git","lookup":"configured-external","contract":"Git repository, index and object operations; exact arguments and status remain owned by the calling operation"}
 ''']

@@ -1265,7 +1265,13 @@ fn main() -> std::process::ExitCode {
 }
 
 fn refusal_line(error: &LaneError, wall_seconds: f64) -> String {
-    format!("{} wall_seconds={wall_seconds:.6}", error.line())
+    let line = error.line();
+    if error.kind == "checkpoint-history"
+        && let Some((guidance, detail)) = line.split_once("\\nGit detail: ")
+    {
+        return format!("{guidance} wall_seconds={wall_seconds:.6}\nGit detail: {detail}");
+    }
+    format!("{line} wall_seconds={wall_seconds:.6}")
 }
 
 #[cfg(test)]
@@ -1713,6 +1719,14 @@ mod tests {
     /// ´test:unit:refusal-line-reports-wall-seconds´
     #[test]
     fn refusal_line_reports_wall_seconds() {
+        let broken = LaneError::input(
+            "checkpoint-history",
+            "Keep evidence.\nGit detail: bad\\npack",
+        );
+        assert_eq!(
+            refusal_line(&broken, 1.0),
+            "checkpoint-history: Keep evidence. wall_seconds=1.000000\nGit detail: bad\\npack"
+        );
         let error = LaneError::input("settings-grant", "missing Codex backend");
         assert_eq!(
             refusal_line(&error, 0.125),
