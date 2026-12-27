@@ -26,6 +26,10 @@ pub struct Wait {
     pub pid_space: String,
     /// Host driver and the kernel tick at its birth, when visible after exec.
     pub driver: Option<(u32, u64)>,
+    /// Number of successful deferrals.
+    pub postponements: u64,
+    /// Initial deadline, before any owner decision.
+    pub first_due: Option<Instant>,
     /// Registered loop name.
     #[serde(rename = "loop")]
     pub loop_name: String,
@@ -45,6 +49,9 @@ pub struct Wait {
     pub budget_seconds: u64,
     /// When the loop owes the step a look.
     pub deadline: Instant,
+    /// Live alert acknowledged until the next check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deferred: Option<String>,
     /// Both driver streams append here.
     pub log: PathBuf,
     /// Byte offset before this launch.
@@ -378,6 +385,8 @@ impl Named<'_> {
         let wait = Wait {
             driver: None,
             pid_space: pid_space().map_err(|error| refuse(&error))?,
+            postponements: 0,
+            first_due: None,
             boot_id: boot_id().map_err(|error| refuse(&error))?,
             loop_name: record.name.clone(),
             lane: self.lane.to_owned(),
@@ -391,6 +400,7 @@ impl Named<'_> {
                 .map_err(|_| LoopError::refusal("named deadline overflow"))?,
             log: self.log.to_owned(),
             start_bytes: log.metadata().map_err(|error| refuse(&error))?.len(),
+            deferred: None,
             refusal: None,
         };
         Ok(Launch {
@@ -522,12 +532,39 @@ impl Store {
             || !wait.run.is_absolute()
             || wait.budget_seconds == 0
             || wait.deadline <= wait.launch
-            || wait.deadline.millis().checked_sub(wait.launch.millis())
-                != wait.budget_seconds.checked_mul(1000)
+            || wait.deferred.is_none()
+                && wait.deadline.millis().checked_sub(wait.launch.millis())
+                    != wait.budget_seconds.checked_mul(1000)
         {
             return Err(invalid("wait record disagrees with its identity or budget"));
         }
         Ok(wait)
+    }
+
+    /// Open the stable owner-only waiter inode. Its lock is independent of changes.
+    ///
+    /// # Errors
+    /// Returns storage or custody failures. The caller owns the lock lifetime.
+    pub fn waiter(record: &LoopRecord) -> io::Result<File> {
+        let directory = record.home.join("waits");
+        private_dir(&directory)?;
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(directory.join(".waiter"))?;
+        let meta = file.metadata()?;
+        if !meta.is_file()
+            || meta.uid() != nix::unistd::geteuid().as_raw()
+            || meta.nlink() != 1
+            || meta.mode() & 0o7777 != 0o600
+        {
+            return Err(invalid("need a private waiter lock"));
+        }
+        Ok(file)
     }
 
     /// Take a coherent snapshot of the two visible directories under the lock.
@@ -544,6 +581,47 @@ impl Store {
             }
         }
         Ok(rows)
+    }
+
+    /// Replace the due check on an open launch after a fresh decision.
+    ///
+    /// # Errors
+    /// Refuses a retired identity, a non-live step, overflow or failed publication.
+    pub fn later(
+        &self,
+        owner: &str,
+        identity: [&str; 3],
+        seconds: u64,
+        condition: impl FnOnce(&Wait) -> io::Result<String>,
+    ) -> io::Result<String> {
+        let [lane, worker, step] = identity;
+        let name = key(lane, worker, step)?;
+        let mut wait = self.read(Place::Open, name.as_ref(), owner)?;
+        if !(1..=86400).contains(&seconds) {
+            return Err(invalid("choose a delay of at most one day"));
+        }
+        let old = short_time(&wait.deadline);
+        wait.first_due.get_or_insert_with(|| wait.deadline.clone());
+        let word = condition(&wait)?;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?;
+        let deadline = now
+            .checked_add(Duration::from_secs(seconds))
+            .ok_or_else(|| invalid("deadline overflow"))?;
+        wait.deadline =
+            Instant::from_elapsed(deadline).map_err(|_| invalid("deadline overflow"))?;
+        if wait.deadline <= wait.launch {
+            return Err(invalid("need a future deadline"));
+        }
+
+        wait.postponements = wait.postponements.saturating_add(1);
+        wait.deferred = Some(word.clone());
+        self.publish(&name, &wait, true)?;
+        Ok(format!(
+            "Put off: {word}. Next check {}, was {old}. Driver budget unchanged.",
+            short_time(&wait.deadline)
+        ))
     }
 
     /// Advance one named step, returning its current place on a repeat.

@@ -188,6 +188,8 @@ fn refused_resume_keeps_the_prior_success() {
         .expect("observed listing");
     assert!(listing.contains("model-resume-mismatch"), "{listing}");
     assert!(listing.contains("first   ok"), "{listing}");
+    let later = host.call(&["later", "alpha", "build", "ash", "mismatch", "30m"]);
+    assert_eq!(later.status.code(), Some(2));
     host.change("close", "mismatch", false);
     assert!(
         host.change("seen", "mismatch", true)
@@ -294,9 +296,15 @@ fn closed_history_is_absent_from_the_list() {
         "--confirm-uncertain",
     ]);
     assert_eq!(attempt.status.code(), Some(2));
+    let later = host.call(&["later", "alpha", "build", "ash", "live", "30m"]);
+    validate_later(&host, &later);
     host.change("seen", "live", false);
     fs::write(run.join(".codex-lane.lock"), b"4294967295\n").expect("stale driver");
     assert!(host.list().contains("no driver seen"), "{}", host.list());
+    check_visibility(&host, &run);
+
+    check_deadline(&host);
+
     assert!(
         host.call(&[
             "seen",
@@ -314,6 +322,135 @@ fn closed_history_is_absent_from_the_list() {
     fs::write(host.waits.join("done/build.ash.item"), b"{").expect("broken retired row");
     assert_eq!(host.list().lines().count(), quiet.lines().count());
     assert!(!host.list().contains("item"));
+}
+
+/// # Panics
+/// Panics if one reply consumes the next look or loses a neighbouring result.
+/// ´claim:superlooplane:a-wake-leaves-the-result-open´
+/// ´test:integration:a-wait-groups-two-and-replays-after-loss´
+#[test]
+fn a_wait_groups_two_and_replays_after_loss() {
+    let host = Host::new("waits-batch");
+    let empty = host.waits.with_file_name("backup");
+    fs::rename(&host.waits, &empty).expect("before provisioning");
+    let missing = host.call(&["waits", "alpha"]);
+    assert!(!missing.status.success());
+    let message = String::from_utf8_lossy(&missing.stderr);
+    assert!(
+        message.contains("superloop enter alpha -- /bin/true"),
+        "{message}"
+    );
+    let disabled = host.call(&["waits", "alpha", "--summary"]);
+    assert!(
+        disabled.status.success() && disabled.stdout.is_empty(),
+        "{disabled:?}"
+    );
+    fs::rename(empty, &host.waits).expect("ready");
+
+    assert_eq!(
+        host.list(),
+        "alpha awaits nothing.
+"
+    );
+    let opening = host.call(&["waits", "alpha", "--summary"]);
+    assert_eq!(
+        String::from_utf8_lossy(&opening.stdout),
+        "Host steps: 0 open, 0 need you, nobody waits. See: superloop-lane waits alpha. Then: superloop-lane wait alpha --bridge\n"
+    );
+    let child = host
+        .command(&["wait", "alpha", "--timeout", "15s"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("waiter");
+    host.launch("one", "original", None);
+    host.launch("two", "original", None);
+    let result = child.wait_with_output().expect("batch");
+    let body = String::from_utf8(result.stdout).expect("reply");
+    assert!(
+        result.status.success() && body.contains("one   ok") && body.contains("two   ok"),
+        "{body}"
+    );
+    let line = host.call(&["waits", "alpha", "--summary"]);
+    assert_eq!(
+        String::from_utf8_lossy(&line.stdout),
+        "Host steps: 2 open, 2 need you, nobody waits. See: superloop-lane waits alpha. Then: superloop-lane wait alpha --bridge\n"
+    );
+    writeln!(
+        std::io::stdout().lock(),
+        "{}wait alpha\n{body}{}",
+        String::from_utf8_lossy(&opening.stdout),
+        String::from_utf8_lossy(&line.stdout)
+    )
+    .expect("morning");
+    let replay = host.call(&["wait", "alpha", "--timeout", "1"]);
+    assert_eq!(body.as_bytes(), replay.stdout);
+    assert!(body.contains("seen alpha"));
+    host.change("seen", "one", true);
+    host.change("seen", "two", true);
+    let timeout = host.call(&["wait", "alpha", "--timeout", "1"]);
+    assert_eq!(timeout.status.code(), Some(3));
+    assert!(host.list().contains("seen"));
+}
+
+/// # Panics
+/// Panics if a reader inherits coverage or an abandoned lease cannot be reclaimed.
+/// ´claim:superlooplane:the-session-owns-the-only-waiter´
+/// ´test:integration:the-reader-survives-without-holding-coverage´
+#[test]
+fn the_reader_survives_without_holding_coverage() {
+    let host = Host::new("waits-lock");
+    let mut near = host
+        .command(&["wait", "alpha", "--timeout", "30"])
+        .env("CLAUDE_CODE_SESSION_ID", "8f22")
+        .spawn()
+        .expect("waiter");
+    let limit = Instant::now() + Duration::from_secs(8);
+    loop {
+        if host.waits.join(".waiter").exists()
+            && host
+                .call(&["wait", "alpha", "--timeout", "1"])
+                .status
+                .code()
+                == Some(2)
+        {
+            break;
+        }
+        assert!(Instant::now() < limit, "lease unavailable");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let held = host.call(&["waits", "alpha", "--summary"]);
+    assert!(
+        String::from_utf8_lossy(&held.stdout).contains("session 8f22 waits")
+            && String::from_utf8_lossy(&held.stdout).contains("last look"),
+        "{held:?}"
+    );
+    near.kill().expect("kill caller");
+    near.wait().expect("reap");
+    let retry = host.call(&["wait", "alpha", "--timeout", "1"]);
+    assert_eq!(retry.status.code(), Some(3));
+    bridge_answers_or_loses_coverage(&host);
+    check_changes(&host);
+}
+
+fn check_changes(host: &Host) {
+    let run = host.launch("changed", "original", None);
+    let path = run.join("run-report.txt");
+    let bytes = fs::read(&path).expect("terminal");
+    fs::remove_file(&path).expect("remove evidence");
+    fs::write(
+        run.join(".codex-lane.lock"),
+        format!("{}\n", std::process::id()),
+    )
+    .expect("live");
+    let later = host.call(&["later", "alpha", "build", "ash", "changed", "1h"]);
+    assert!(later.status.success(), "{later:?}");
+    fs::write(path, bytes).expect("new evidence");
+    let wake = host.call(&["wait", "alpha", "--timeout", "1"]);
+    assert!(
+        wake.status.success() && String::from_utf8_lossy(&wake.stdout).contains("changed   ok"),
+        "{wake:?}"
+    );
+    host.change("seen", "changed", true);
 }
 
 fn review_rows() {
@@ -417,6 +554,8 @@ fn inspect_review_rows(host: &Host, run: &Path) {
     )
     .expect("lock refusal");
     assert!(host.list().contains("refusal   refused"));
+    let wake = host.call(&["wait", "alpha", "--timeout", "1"]);
+    assert!(String::from_utf8_lossy(&wake.stdout).contains("refusal   refused"));
 
     let log = run.with_file_name("ambiguous.out");
     let pair = fs::read(&log).expect("pair");
@@ -454,7 +593,170 @@ fn inspect_review_rows(host: &Host, run: &Path) {
     )
     .expect("other identity");
     host.change("seen", "success", false);
+    assert!(
+        host.call(&["later", "alpha", "build", "ash", "success", "1m"])
+            .status
+            .success()
+    );
     assert!(host.list().contains("unknown"));
+}
+
+fn check_deadline(host: &Host) {
+    let delay = host.call(&["later", "alpha", "build", "ash", "live", "2s"]);
+    assert!(delay.status.success(), "{delay:?}");
+    let answer = String::from_utf8_lossy(&delay.stdout);
+    assert!(
+        answer.contains("no driver seen") && answer.contains("was "),
+        "{answer}"
+    );
+    let start = Instant::now();
+    let result = host.call(&["wait", "alpha", "--timeout", "3"]);
+    assert!(
+        start.elapsed() >= Duration::from_secs(2),
+        "check fired before it was due"
+    );
+    assert!(result.status.success(), "{result:?}");
+    assert!(String::from_utf8_lossy(&result.stdout).contains("live"));
+}
+
+fn bridge_answers_or_loses_coverage(host: &Host) {
+    let bin = host.waits.join("flatpak-spawn");
+    superloop_test_support::publish_new(
+        &bin,
+        br#"#!/bin/sh
+test "$1" = --host || exit 1
+shift
+case "$1" in --env=ENTER_LOOP_REGISTRY=*) shift;; esac
+case "$ANSWER" in
+partial|changed) if [ ! -e "$MARK" ];then : > "$MARK";echo '{"open":1,"due":["first driver stopped"],"foreign":false}';exit 0;fi
+if [ "$ANSWER" = changed ];then echo '{"open":1,"due":["second driver stopped"],"foreign":false}';exit 0;fi
+exit 3;;
+retry) if [ ! -e "$MARK" ];then : > "$MARK";exit 5;fi;;
+fail) exit 3;;
+hang) if [ ! -e "$MARK" ];then : > "$MARK";exec /bin/sleep 120;fi
+exit 4;;
+esac
+exec "$@"
+"#,
+        0o700,
+    )
+    .expect("stand-in bridge");
+    for (mode, code) in [
+        ("reply", 3),
+        ("retry", 3),
+        ("fail", 1),
+        ("partial", 1),
+        ("changed", 0),
+        ("hang", 1),
+    ] {
+        let start = Instant::now();
+        let reply = host
+            .command(&[
+                "wait",
+                "alpha",
+                "--bridge",
+                "--timeout",
+                if matches!(mode, "partial" | "changed") {
+                    "6"
+                } else {
+                    "1"
+                },
+            ])
+            .env("PATH", &host.waits)
+            .env("ANSWER", mode)
+            .env("MARK", host.waits.join(mode))
+            .output()
+            .expect("bridge");
+        assert_eq!(reply.status.code(), Some(code), "{reply:?}");
+        if matches!(mode, "partial" | "changed") {
+            assert!(
+                String::from_utf8_lossy(&reply.stdout).contains("first driver stopped"),
+                "{reply:?}"
+            );
+        }
+        if mode == "changed" {
+            assert!(String::from_utf8_lossy(&reply.stdout).contains("second driver stopped"));
+        }
+        if mode == "hang" {
+            assert!((30..45).contains(&start.elapsed().as_secs()));
+        }
+    }
+}
+
+fn validate_later(host: &Host, later: &Output) {
+    assert!(later.status.success(), "{later:?}");
+    let wait: Value = serde_json::from_slice(&fs::read(host.record("live")).expect("read renewed"))
+        .expect("record");
+    assert_eq!(wait["budget_seconds"], 60);
+    assert_eq!(wait["deferred"], "running");
+    assert_eq!(wait["postponements"], 1);
+    let stamp = |field: &str| {
+        loop_home::mail::instant::Instant::parse(wait[field].as_str().expect("instant"))
+            .expect("UTC")
+            .millis()
+    };
+    let delta = stamp("deadline").saturating_sub(stamp("first_due"));
+    assert!((1_800_000..1_860_000).contains(&delta), "{wait}");
+    assert!(host.list().contains("first due"));
+    assert!(
+        !host
+            .call(&["later", "alpha", "build", "ash", "live", "25h"])
+            .status
+            .success()
+    );
+}
+
+fn check_visibility(host: &Host, run: &Path) {
+    let lock = run.join(".codex-lane.lock");
+    fs::write(&lock, format!("4294967295\n{}\n", std::process::id())).expect("orphan");
+    assert!(host.list().contains("driver gone, its worker still runs"));
+    assert!(
+        host.call(&["later", "alpha", "build", "ash", "live", "1m"])
+            .status
+            .success()
+    );
+    assert_eq!(
+        host.call(&["wait", "alpha", "--timeout", "1"])
+            .status
+            .code(),
+        Some(3)
+    );
+    fs::write(lock, b"4294967295\n").expect("gone");
+    let path = host.record("live");
+    let bytes = fs::read(&path).expect("record");
+    let mut row: Value = serde_json::from_slice(&bytes).expect("row");
+    row["pid_space"] = "pid:[7]".into();
+    fs::write(&path, row.to_string()).expect("different space");
+    assert!(host.list().contains("ask on the host"));
+    let later = host.call(&["later", "alpha", "build", "ash", "live", "1m"]);
+    assert!(
+        String::from_utf8_lossy(&later.stderr).contains("flatpak-spawn"),
+        "{later:?}"
+    );
+    let summary = host.call(&["waits", "alpha", "--summary"]);
+    assert!(String::from_utf8_lossy(&summary.stdout).contains("nobody waits"));
+    let quiet = host.call(&["wait", "alpha", "--timeout", "1"]);
+    assert_eq!(quiet.status.code(), Some(3), "{quiet:?}");
+    host.change("seen", "live", false);
+    assert!(
+        !host
+            .call(&[
+                "seen",
+                "alpha",
+                "build",
+                "ash",
+                "live",
+                "--confirm-uncertain"
+            ])
+            .status
+            .success()
+    );
+    let denied = host.call(&["later", "alpha", "build", "ash", "live", "1m"]);
+    assert!(
+        String::from_utf8_lossy(&denied.stderr).contains("--host"),
+        "{denied:?}"
+    );
+    fs::write(path, bytes).expect("restore");
 }
 
 fn check_start(host: &Host, run: &Path) {

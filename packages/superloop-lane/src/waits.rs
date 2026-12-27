@@ -2,9 +2,11 @@
 
 use std::fmt::Write as _;
 use std::fs::{self, File};
-use std::io::{self, Read as _, Seek as _, SeekFrom};
+use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
+
+use std::time::Duration;
 
 use loop_home::waits::{Place, Store, Wait};
 use loop_home::{LoopRecord, mail::instant::Instant};
@@ -12,7 +14,7 @@ use loop_home::{LoopRecord, mail::instant::Instant};
 use crate::driver::status::{Verdict, classify_report};
 use crate::error::LaneError;
 
-const USAGE: &str = "waits LOOP | seen LOOP LANE [WORKER] STEP [--confirm-uncertain] | close LOOP LANE [WORKER] STEP";
+const USAGE: &str = "wait LOOP [--timeout 7080s] [--bridge] (exit 0 batch, 3 nothing yet, 2 usage or busy, 1 coverage lost) | later LOOP LANE WORKER STEP 30m | waits LOOP [--summary] | seen LOOP LANE [WORKER] STEP [--confirm-uncertain] | close LOOP LANE [WORKER] STEP";
 
 #[derive(Debug)]
 struct Evidence {
@@ -322,7 +324,7 @@ fn describe(wait: &Wait, place: Place, observation: &Evidence, now: &Instant) ->
     } else if observation.word.starts_with("driver gone") {
         let _hint = write!(
             text,
-            "   no report will come; look at {}, then seen {} {} {} {} --confirm-uncertain",
+            "   no report will come; look at {}, then later or seen {} {} {} {} --confirm-uncertain",
             wait.log.display(),
             wait.loop_name,
             wait.lane,
@@ -363,6 +365,21 @@ fn describe(wait: &Wait, place: Place, observation: &Evidence, now: &Instant) ->
     if let Some(reason) = &observation.reason {
         let _written = write!(text, "   {reason}");
     }
+    if wait.postponements > 0
+        && let Some(first) = &wait.first_due
+    {
+        let times = if wait.postponements == 1 {
+            "time"
+        } else {
+            "times"
+        };
+        let _note = write!(
+            text,
+            "   put off {} {times}, first due {}",
+            wait.postponements,
+            loop_home::waits::short_time(first)
+        );
+    }
     if place == Place::Seen {
         text.push_str("   seen");
     }
@@ -383,11 +400,14 @@ fn alert(wait: &Wait, result: &Evidence, now: &Instant) -> Option<&'static str> 
     if result.ended {
         return Some("ended");
     }
-    if wait.launch > *now {
+    if wait.launch > *now && wait.deferred.as_ref() != Some(&result.word) {
         return Some("clock uncertain");
     }
     if wait.deadline <= *now {
         return Some("deadline passed");
+    }
+    if wait.deferred.as_ref() == Some(&result.word) {
+        return None;
     }
     if result.word != "running" && result.word != "starting" {
         return Some("inspect");
@@ -395,9 +415,25 @@ fn alert(wait: &Wait, result: &Evidence, now: &Instant) -> Option<&'static str> 
     None
 }
 
-#[derive(Default)]
+fn interval(word: &str) -> Result<u64, LaneError> {
+    let (digits, factor) = match word.as_bytes().last() {
+        Some(b'm') => (&word[..word.len() - 1], 60),
+        Some(b'h') => (&word[..word.len() - 1], 3600),
+        _ => (word.strip_suffix('s').unwrap_or(word), 1),
+    };
+    digits
+        .parse::<u64>()
+        .ok()
+        .and_then(|n| n.checked_mul(factor))
+        .filter(|n| *n > 0)
+        .ok_or_else(|| LaneError::input("waits", "need positive seconds, minutes or hours"))
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Look {
+    open: usize,
     due: Vec<String>,
+    #[serde(skip)]
     other: Vec<String>,
 }
 
@@ -421,6 +457,9 @@ fn scan(record: &LoopRecord, root: &Path, listing: bool) -> Result<Look, LaneErr
     for row in rows {
         if !listing && row.place == Place::Seen {
             continue;
+        }
+        if row.place == Place::Open {
+            look.open += 1;
         }
         let Ok(wait) = row.value else {
             let key = row.name.to_string_lossy().to_string();
@@ -476,6 +515,290 @@ fn list(record: &LoopRecord, root: &Path) -> Result<String, LaneError> {
     Ok(text)
 }
 
+const LIMIT: u64 = 7080;
+
+fn uptime() -> io::Result<Duration> {
+    let time =
+        nix::time::clock_gettime(nix::time::ClockId::CLOCK_BOOTTIME).map_err(io::Error::from)?;
+    Ok(Duration::new(
+        time.tv_sec().cast_unsigned(),
+        u32::try_from(time.tv_nsec()).map_err(io::Error::other)?,
+    ))
+}
+
+fn clock(when: &Instant) -> String {
+    loop_home::waits::short_time(when)[11..].to_owned()
+}
+
+fn coverage(record: &LoopRecord) -> Result<String, LaneError> {
+    let file = Store::waiter(record).map_err(problem)?;
+    match file.try_lock_shared() {
+        Ok(()) => Ok(format!(
+            "nobody waits. See: superloop-lane waits {}. Then: superloop-lane wait {} --bridge",
+            record.name, record.name
+        )),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            let mut line = String::new();
+            file.take(512).read_to_string(&mut line).map_err(problem)?;
+            let age = line
+                .lines()
+                .nth(1)
+                .and_then(|time| time.parse::<u64>().ok())
+                .map(|then| {
+                    duration(
+                        Instant::now()
+                            .map_or(then, |now| now.millis())
+                            .saturating_sub(then)
+                            / 1000,
+                    )
+                });
+            let word = line
+                .lines()
+                .next()
+                .filter(|line| {
+                    line.starts_with("session ")
+                        && line.chars().all(|c| c.is_ascii_graphic() || c == ' ')
+                })
+                .unwrap_or("waiter held, session not known")
+                .to_owned();
+            Ok(age.map_or_else(|| word.clone(), |age| format!("{word}, {age} ago")))
+        }
+        Err(std::fs::TryLockError::Error(error)) => Err(problem(error)),
+    }
+}
+
+fn summary(record: &LoopRecord, root: &Path) -> Result<String, LaneError> {
+    if let Err(error) = fs::symlink_metadata(record.home.join("waits")) {
+        if error.kind() == io::ErrorKind::NotFound {
+            return Ok(String::new());
+        }
+        return Err(problem(error));
+    }
+    let view = scan(record, root, false)?;
+    let cover = coverage(record)?;
+    let need = if view.due.len() == 1 { "needs" } else { "need" };
+    Ok(format!(
+        "Host steps: {} open, {} {need} you, {cover}\n",
+        view.open,
+        view.due.len()
+    ))
+}
+
+struct Lease {
+    file: File,
+    label: String,
+}
+
+impl Lease {
+    fn stamp(&mut self, good: &str) -> Result<(), LaneError> {
+        self.file.rewind().map_err(problem)?;
+        let line = format!(
+            "{}, last look {good}\n{}",
+            self.label,
+            Instant::now().map_err(problem)?.millis()
+        );
+        self.file.write_all(line.as_bytes()).map_err(problem)?;
+        self.file.set_len(line.len() as u64).map_err(problem)
+    }
+}
+
+fn lease(record: &LoopRecord, limit: Duration) -> Result<Lease, LaneError> {
+    let file = Store::waiter(record).map_err(problem)?;
+    let start = std::time::Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < Duration::from_secs(1) => {
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(LaneError::input(
+                    "wait",
+                    format!(
+                        "Somebody waits already: {}. Nothing to do.",
+                        coverage(record)?
+                    ),
+                ));
+            }
+            Err(std::fs::TryLockError::Error(error)) => return Err(problem(error)),
+        }
+    }
+    let session = std::env::var("CLAUDE_CODE_SESSION_ID")
+        .or_else(|_| std::env::var("CODEX_THREAD_ID"))
+        .ok()
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 128
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        })
+        .unwrap_or_else(|| format!("pid-{}", std::process::id()));
+    let start = Instant::now().map_err(problem)?;
+    let end = loop_home::waits::after(limit).map_err(problem)?;
+    let mut held = Lease {
+        file,
+        label: format!(
+            "session {session} waits, {} to {}Z",
+            clock(&start),
+            &end[11..16]
+        ),
+    };
+    held.stamp("pending")?;
+    Ok(held)
+}
+
+fn options(words: &[String]) -> Result<(Duration, Duration, bool), LaneError> {
+    let (mut limit, mut bridge) = (None, false);
+    let mut args = words.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--timeout" if limit.is_none() => {
+                limit = Some(interval(
+                    args.next().ok_or_else(|| LaneError::input("wait", USAGE))?,
+                )?);
+            }
+            "--bridge" if !bridge => bridge = true,
+            _ => return Err(LaneError::input("wait", USAGE)),
+        }
+    }
+    Ok((
+        Duration::from_secs(10),
+        Duration::from_secs(limit.unwrap_or(LIMIT)),
+        bridge,
+    ))
+}
+
+const fn remaining(start: Duration, limit: Duration, now: Duration) -> Duration {
+    limit.saturating_sub(now.saturating_sub(start))
+}
+
+fn clock_shifted(previous: (Duration, u64), current: (Duration, u64)) -> bool {
+    let (start, wall) = previous;
+    let (end, now) = current;
+    now < wall
+        || end
+            .saturating_sub(start)
+            .as_millis()
+            .abs_diff(u128::from(now.saturating_sub(wall)))
+            > 2_000
+}
+
+fn ask(binary: &Path, owner: &str, bridge: bool) -> Result<Look, String> {
+    let bytes = loop_home::entry_listing::wait_look(binary, owner, bridge)?;
+    serde_json::from_slice(&bytes).map_err(|e| format!("invalid host answer: {e}"))
+}
+
+fn batch(owner: &str, rows: &[String], note: &str) -> String {
+    if rows.is_empty() {
+        return format!("{note}Look with superloop-lane waits {owner}\n");
+    }
+    format!(
+        "{note}{}\nTake one with: superloop-lane seen {owner} LANE WORKER STEP\n",
+        rows.join("\n")
+    )
+}
+
+fn poll(record: &LoopRecord, args: &[String]) -> Result<(i32, String), LaneError> {
+    let (period, limit, bridge) = options(args)?;
+    let owner = &record.name;
+    let binary = std::env::current_exe().map_err(problem)?;
+    let mut held = lease(record, limit)?;
+    let origin = uptime().map_err(problem)?;
+    let mut first: Vec<String> = Vec::new();
+    let mut previous = (origin, Instant::now().map_err(problem)?.millis());
+    loop {
+        let start = uptime().map_err(problem)?;
+        let answer = ask(&binary, owner, bridge).or_else(|error| {
+            if error.contains(WRONG_VIEW) {
+                Err(error)
+            } else {
+                ask(&binary, owner, bridge)
+            }
+        });
+        let mut look = match answer {
+            Ok(view) => view,
+            Err(error) => {
+                let reason = error.replace(['\r', '\n'], " ");
+                if first.is_empty() && reason.contains(WRONG_VIEW) {
+                    return Err(LaneError::input(
+                        "wait",
+                        format!("{WRONG_VIEW}; use --bridge"),
+                    ));
+                }
+                return Ok((
+                    1,
+                    batch(owner, &first, &format!("Nobody waits now: {reason}.\n")),
+                ));
+            }
+        };
+        let end = uptime().map_err(problem)?;
+        let now = Instant::now().map_err(problem)?;
+        if let Err(failure) = held.stamp(&clock(&now)) {
+            first.extend(look.due);
+            return Ok((
+                1,
+                batch(owner, &first, &format!("Nobody waits now: {failure}\n")),
+            ));
+        }
+        let sample = (end, now.millis());
+        let left = remaining(origin, limit, end);
+        let jumped = clock_shifted(previous, sample).then_some(previous);
+        previous = sample;
+        if !first.is_empty() || jumped.is_some() {
+            let mut note = String::new();
+            if let Some((before, wall)) = jumped {
+                let drift = wall.abs_diff(now.millis()).abs_diff(
+                    u64::try_from(end.saturating_sub(before).as_millis()).unwrap_or(u64::MAX),
+                );
+                let _written = writeln!(
+                    note,
+                    "The clock jumped by {}, deadlines may be wrong.",
+                    duration(drift / 1000)
+                );
+            }
+            let unchanged = look.due.len();
+            for row in first {
+                if !look
+                    .due
+                    .iter()
+                    .any(|line| line.split("   ").next() == row.split("   ").next())
+                {
+                    look.due.push(row);
+                }
+            }
+            if unchanged != look.due.len() {
+                note.push_str("This changed while I looked, please look again:\n");
+            }
+            return Ok((0, batch(owner, &look.due, &note)));
+        }
+        let delay = if look.due.is_empty() {
+            if left.is_zero() {
+                return Ok((
+                    3,
+                    format!(
+                        "Nothing needed you up to {}. Start the wait again.\n",
+                        clock(&now)
+                    ),
+                ));
+            }
+            period.saturating_sub(end.saturating_sub(start))
+        } else {
+            if left <= Duration::from_secs(2) {
+                return Ok((0, batch(owner, &look.due, "")));
+            }
+            first = look.due;
+            Duration::from_secs(2)
+        };
+        let until = end.saturating_add(delay.min(left));
+        while let Some(left) = until.checked_sub(uptime().map_err(problem)?) {
+            if left.is_zero() {
+                break;
+            }
+            std::thread::sleep(left.min(Duration::from_secs(1)));
+        }
+    }
+}
+
 /// Inspect or take a host wait without entering the loop's worker identity.
 ///
 /// # Errors
@@ -492,6 +815,13 @@ pub fn run(args: &[String]) -> Result<(i32, String), LaneError> {
     let root = registry
         .runs_root(owner)
         .map_or_else(|| record.home.join("runs"), Path::to_owned);
+    if command == "_wait-look" && tail.is_empty() {
+        let view = scan(&record, &root, false)?;
+        return Ok((0, serde_json::to_string(&view).map_err(problem)?));
+    }
+    if command == "wait" {
+        return poll(&record, tail);
+    }
     change(&record, &root, owner, command, tail).map(|text| (0, text))
 }
 
@@ -508,6 +838,27 @@ fn change(
     };
     let target = match (command, tail) {
         ("waits", []) => return list(record, root),
+        ("waits", [flag]) if flag == "--summary" => return summary(record, root),
+        ("later", [lane, worker, step, delay]) => {
+            let seconds = interval(delay)?;
+            let answer = Store::lock(record)
+                .map_err(problem)?
+                .later(owner, [lane, worker, step], seconds, |wait| {
+                    let current = evidence(wait, root);
+                    if current.word == WRONG_VIEW {
+                        return Err(io::Error::other(format!(
+                            "{WRONG_VIEW}; {}",
+                            host_listing(owner)
+                        )));
+                    }
+                    if current.ended {
+                        return Err(io::Error::other("the step has already ended"));
+                    }
+                    Ok(current.word)
+                })
+                .map_err(|e| LaneError::input("later", e.to_string()))?;
+            return Ok(format!("{answer}\n"));
+        }
         ("seen", [_]) if confirm => Place::Seen,
 
         ("seen", [_, _, _] | [_, _]) => Place::Seen,
@@ -603,4 +954,22 @@ fn receipt(
         Err(error) => return Err(error),
     };
     Ok(format!("Taken: {lane} {worker} {step}, {result}."))
+}
+#[cfg(test)]
+mod tests {
+    use super::{Duration, clock_shifted, remaining};
+
+    /// # Panics
+    /// Panics if suspend extends the call or civil jumps become normal elapsed time.
+    /// ´claim:superlooplane:sleep-counts-toward-the-wait-limit´
+    /// ´test:unit:wait-includes-sleep-and-flags-clock-steps´
+    #[test]
+    fn wait_includes_sleep_and_flags_clock_steps() {
+        let before = (Duration::from_secs(50), 100_000);
+        let awake = (Duration::from_secs(7250), 7_300_000);
+        assert!(!clock_shifted(before, awake));
+        assert!(remaining(before.0, Duration::from_secs(7080), awake.0).is_zero());
+        assert!(clock_shifted(before, (Duration::from_secs(51), 10_000)));
+        assert!(clock_shifted(before, (Duration::from_secs(51), 800_000)));
+    }
 }
