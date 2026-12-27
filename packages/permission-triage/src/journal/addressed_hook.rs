@@ -76,6 +76,8 @@ pub enum AddressedHookReply {
         command: String,
         /// Operation identity echoed from the checked request.
         operation_id: String,
+        /// Digest of the exact helper question bytes.
+        question_digest: String,
         /// Saved or fresh owner answer.
         value: Value,
     },
@@ -90,6 +92,17 @@ pub enum AddressedHookReply {
     Unknown {
         /// Human-readable recovery instruction.
         detail: String,
+    },
+    /// A prior attempt for this call consumed the named approval.
+    UsedEarlier {
+        /// Checked command echo.
+        command: String,
+        /// Checked operation echo.
+        operation_id: String,
+        /// Digest of the exact helper question bytes.
+        question_digest: String,
+        /// Event consumed by the earlier attempt.
+        event_id: String,
     },
 }
 
@@ -145,6 +158,10 @@ impl fmt::Display for AddressedHookFailure {
 }
 
 impl std::error::Error for AddressedHookFailure {}
+
+fn question_digest(bytes: &[u8]) -> String {
+    request_core::request_id(bytes)
+}
 
 /// Test-selectable sink over one helper-shaped byte transport. The installed
 /// hook constructs `RoutedJournal` directly and never selects this wrapper.
@@ -206,7 +223,7 @@ fn operation_id(
 
 impl<F> AddressedHookSink<F>
 where
-    F: FnMut(&[u8]) -> Result<Vec<u8>, HookTransportError>,
+    F: FnMut(&[u8], Instant, usize) -> Result<Vec<u8>, HookTransportError>,
 {
     fn send(
         &mut self,
@@ -225,7 +242,13 @@ where
             detail: "helper request could not be encoded; ask again".to_owned(),
             may_have_used_approval: false,
         })?;
-        let response = (self.transport)(&bytes).map_err(|error| AddressedHookFailure {
+        let expected_digest = question_digest(&bytes);
+        let response = (self.transport)(
+            &bytes,
+            self.due,
+            usize::try_from(request_core::OWNER_INPUT_CAP).unwrap_or(usize::MAX),
+        )
+        .map_err(|error| AddressedHookFailure {
             detail: format!(
                 "{}; {}; ask again after inspecting the request",
                 error.description(),
@@ -237,6 +260,12 @@ where
             ),
             may_have_used_approval,
         })?;
+        if response.len() as u64 > request_core::OWNER_INPUT_CAP {
+            return Err(AddressedHookFailure {
+                detail: "helper answer exceeds its limit; approval may have been used; inspect the request and ask again".to_owned(),
+                may_have_used_approval,
+            });
+        }
         let reply: AddressedHookReply = serde_json::from_slice(&response).map_err(|_| {
             AddressedHookFailure {
                 detail: "helper answer is incomplete or invalid; approval may have been used; inspect the request and ask again".to_owned(),
@@ -253,9 +282,26 @@ where
             AddressedHookReply::Applied {
                 command: answered,
                 operation_id: answered_id,
+                question_digest: answered_digest,
                 value,
-            } if answered == command && answered_id == operation_id => Ok(value),
-            AddressedHookReply::Applied { .. } => Err(AddressedHookFailure {
+            } if answered == command
+                && answered_id == operation_id
+                && answered_digest == expected_digest => Ok(value),
+            AddressedHookReply::UsedEarlier {
+                command: answered,
+                operation_id: answered_id,
+                question_digest: answered_digest,
+                event_id,
+            } if answered == command
+                && answered_id == operation_id
+                && answered_digest == expected_digest
+                && command == "use" => {
+                Err(AddressedHookFailure {
+                    detail: format!("approval was used by an earlier attempt for this call: event {event_id}; inspect that operation before asking again"),
+                    may_have_used_approval: true,
+                })
+            }
+            AddressedHookReply::Applied { .. } | AddressedHookReply::UsedEarlier { .. } => Err(AddressedHookFailure {
                 detail: "helper answered another operation; approval may have been used; inspect the request and ask again".to_owned(),
                 may_have_used_approval,
             }),
@@ -280,7 +326,7 @@ where
 
 impl<F> EscalationSink for AddressedHookSink<F>
 where
-    F: FnMut(&[u8]) -> Result<Vec<u8>, HookTransportError>,
+    F: FnMut(&[u8], Instant, usize) -> Result<Vec<u8>, HookTransportError>,
 {
     type Error = AddressedHookFailure;
 
@@ -300,10 +346,8 @@ where
         self.routed.destination(scope)
     }
 
-    fn record_failure_detail(&self, _scope: Scope) -> Option<&'static str> {
-        self.failure
-            .as_ref()
-            .map(|_| "addressed helper refused; no approval was requested; inspect the request and ask again")
+    fn record_failure_detail(&self, _scope: Scope) -> Option<&str> {
+        self.failure.as_ref().map(|failure| failure.detail.as_str())
     }
 
     fn approval_failure_detail(&self) -> Option<&str> {
@@ -448,6 +492,7 @@ pub fn dispatch_addressed_hook(
     }
     let command_name = command.name().to_owned();
     let operation_id = command.identity().to_owned();
+    let question_digest = question_digest(input);
     let result = (|| {
         // This descriptor and effective-owner check is made by the helper, not
         // inferred from the hook caller or the operation's saved replay.
@@ -507,7 +552,14 @@ pub fn dispatch_addressed_hook(
         Ok(value) => AddressedHookReply::Applied {
             command: command_name,
             operation_id,
+            question_digest,
             value,
+        },
+        Err(error) if error.class == "approval-used-earlier" => AddressedHookReply::UsedEarlier {
+            command: command_name,
+            operation_id,
+            question_digest,
+            event_id: error.detail,
         },
         Err(error) => refusal(error),
     }
@@ -521,6 +573,7 @@ mod tests {
     #[test]
     fn addressed_hook_refuses_every_uncertain_helper_answer() {
         let input = json!({"schema":1});
+        let digest = question_digest(&serde_json::to_vec(&input).expect("test question"));
         for (error, name) in [
             (HookTransportError::NoAnswer, "no answer"),
             (HookTransportError::PartialAnswer, "incomplete answer"),
@@ -532,7 +585,7 @@ mod tests {
             (HookTransportError::Deadline, "deadline expired"),
         ] {
             let mut sink =
-                AddressedHookSink::new(RoutedJournal::from_environment(), |_: &[u8]| {
+                AddressedHookSink::new(RoutedJournal::from_environment(), |_: &[u8], _, _| {
                     Err::<Vec<u8>, _>(error)
                 });
             sink.due = Instant::now() + Duration::from_secs(30);
@@ -545,7 +598,7 @@ mod tests {
         }
         for bytes in [Vec::new(), b"{".to_vec()] {
             let mut sink =
-                AddressedHookSink::new(RoutedJournal::from_environment(), |_: &[u8]| {
+                AddressedHookSink::new(RoutedJournal::from_environment(), |_: &[u8], _, _| {
                     Ok::<_, HookTransportError>(bytes.clone())
                 });
             sink.due = Instant::now() + Duration::from_secs(30);
@@ -554,20 +607,48 @@ mod tests {
         let wrong = serde_json::to_vec(&AddressedHookReply::Applied {
             command: "use".to_owned(),
             operation_id: "a".repeat(32),
+            question_digest: digest.clone(),
             value: Value::String("event-one".to_owned()),
         })
         .expect("typed wrong answer");
-        let mut sink = AddressedHookSink::new(RoutedJournal::from_environment(), |_: &[u8]| {
-            Ok::<_, HookTransportError>(wrong.clone())
-        });
+        let mut sink =
+            AddressedHookSink::new(RoutedJournal::from_environment(), |_: &[u8], _, _| {
+                Ok::<_, HookTransportError>(wrong.clone())
+            });
         sink.due = Instant::now() + Duration::from_secs(30);
         let failure = sink
             .send("use", &"f".repeat(32), &input, true)
             .expect_err("another operation cannot grant approval");
         assert!(failure.detail.contains("another operation"));
+        let wrong_command = serde_json::to_vec(&AddressedHookReply::Applied {
+            command: "audit".to_owned(),
+            operation_id: "f".repeat(32),
+            question_digest: digest,
+            value: Value::String("event-one".to_owned()),
+        })
+        .expect("typed wrong command");
+        let mut sink =
+            AddressedHookSink::new(RoutedJournal::from_environment(), |_: &[u8], _, _| {
+                Ok::<_, HookTransportError>(wrong_command.clone())
+            });
+        sink.due = Instant::now() + Duration::from_secs(30);
+        assert!(sink.send("use", &"f".repeat(32), &input, true).is_err());
+        let wrong_digest = serde_json::to_vec(&AddressedHookReply::Applied {
+            command: "use".to_owned(),
+            operation_id: "f".repeat(32),
+            question_digest: "0".repeat(64),
+            value: Value::String("event-one".to_owned()),
+        })
+        .expect("typed wrong digest");
+        let mut sink =
+            AddressedHookSink::new(RoutedJournal::from_environment(), |_: &[u8], _, _| {
+                Ok::<_, HookTransportError>(wrong_digest.clone())
+            });
+        sink.due = Instant::now() + Duration::from_secs(30);
+        assert!(sink.send("use", &"f".repeat(32), &input, true).is_err());
         let mut sink = AddressedHookSink::new(
             RoutedJournal::from_environment(),
-            |_: &[u8]| -> Result<Vec<u8>, HookTransportError> {
+            |_: &[u8], _, _| -> Result<Vec<u8>, HookTransportError> {
                 panic!("expired hook cannot dispatch to helper");
             },
         );
@@ -576,5 +657,34 @@ mod tests {
             .send("use", &"f".repeat(32), &input, true)
             .expect_err("expired hook cannot grant approval");
         assert!(!failure.may_have_used_approval());
+    }
+
+    /// ´test:unit:addressed-transport-receives-bound-and-late-answer-refuses´
+    #[test]
+    fn addressed_transport_receives_bound_and_late_answer_refuses() {
+        let operation = "f".repeat(32);
+        let input = json!({"schema":1});
+        let answer = serde_json::to_vec(&AddressedHookReply::Applied {
+            command: "use".to_owned(),
+            operation_id: operation.clone(),
+            question_digest: question_digest(&serde_json::to_vec(&input).expect("test question")),
+            value: Value::String("event-one".to_owned()),
+        })
+        .expect("typed answer");
+        let mut sink = AddressedHookSink::new(
+            RoutedJournal::from_environment(),
+            |_: &[u8], due: Instant, cap: usize| {
+                assert_eq!(cap as u64, request_core::OWNER_INPUT_CAP);
+                assert!(due > Instant::now());
+                std::thread::sleep(Duration::from_millis(20));
+                Ok::<_, HookTransportError>(answer.clone())
+            },
+        );
+        sink.due = Instant::now() + Duration::from_millis(5);
+        let failure = sink
+            .send("use", &operation, &input, true)
+            .expect_err("blocked transport's late answer cannot allow");
+        assert!(failure.may_have_used_approval());
+        assert!(failure.detail.contains("deadline expired"));
     }
 }

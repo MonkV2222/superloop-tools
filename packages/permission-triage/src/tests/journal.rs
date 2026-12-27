@@ -316,14 +316,16 @@ fn addressed_hook_entry_child() {
         None,
         &std::time::Instant::now(),
         crate::journal::RoutedJournal::from_environment(),
-        |_: &[u8]| Err(crate::journal::HookTransportError::WrongHelper),
+        |_: &[u8], _: std::time::Instant, _: usize| {
+            Err(crate::journal::HookTransportError::WrongHelper)
+        },
     );
     assert_eq!(output.status(), 0);
 }
 
-/// ´test:crate:addressed-hook-entry-keeps-installed-selector-closed´
+/// ´test:crate:addressed-hook-entry-writes-prepared-audit-file´
 #[test]
-fn addressed_hook_entry_keeps_installed_selector_closed() {
+fn addressed_hook_entry_writes_prepared_audit_file() {
     let directory = FixtureDirectory::new("addressed-hook-entry");
     let root = directory.state_root();
     fs::create_dir(&root).expect("private estate root");

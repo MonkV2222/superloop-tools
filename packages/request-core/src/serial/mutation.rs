@@ -992,6 +992,21 @@ impl Mutation<'_> {
     /// # Errors
     /// Refuses damaged evidence, reused identity, absent outcome history or I/O.
     pub fn replay(&self, id: &str, input: &Value) -> Result<Option<Value>, Error> {
+        let Some(operation) = self.checked_operation(id)? else {
+            return Ok(None);
+        };
+        if operation["input"] != *input {
+            return Err(conflict("operation identity reused with different input"));
+        }
+        Ok(Some(operation))
+    }
+
+    /// Read a committed operation and validate its named outcome history, even
+    /// when a caller must explain why a new input cannot reuse its identity.
+    ///
+    /// # Errors
+    /// Refuses damaged evidence, a still-uncommitted operation or I/O.
+    pub fn checked_operation(&self, id: &str) -> Result<Option<Value>, Error> {
         if self.touched_operations.contains(id) {
             return Err(conflict("operation has not committed"));
         }
@@ -999,9 +1014,6 @@ impl Mutation<'_> {
         let Some(operation) = self.row(&key)? else {
             return Ok(None);
         };
-        if operation["input"] != *input {
-            return Err(conflict("operation identity reused with different input"));
-        }
         let outcomes = operation["outcomes"]
             .as_array()
             .ok_or_else(|| conflict("operation outcomes absent"))?;

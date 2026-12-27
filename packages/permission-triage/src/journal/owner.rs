@@ -1358,6 +1358,26 @@ fn run_addressed_mutation(
     let domains = KindSchemas::new(&registry, &evidence);
     let mut write = store.begin_mutation_until(&domains, due, Duration::from_millis(10))?;
     authorize(&write)?;
+    if input.get("command").and_then(Value::as_str) == Some("consume-approval")
+        && let Some(previous) = write.checked_operation(operation_id)?
+        && let Some(prior_input) = previous.get("input")
+        && prior_input != input
+        && let Some(verdict) = input.pointer("/document/verdict")
+    {
+        let mut earlier = prior_input.clone();
+        if let Some(document) = earlier.get_mut("document").and_then(Value::as_object_mut) {
+            document.insert("verdict".to_owned(), verdict.clone());
+            if earlier == *input {
+                let event = previous
+                    .get("result")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        Error::new("request-store-integrity", "saved approval event absent")
+                    })?;
+                return Err(Error::new("approval-used-earlier", event));
+            }
+        }
+    }
     if let Some(operation) = write.replay(operation_id, input)? {
         let result = operation
             .get("result")
@@ -1560,14 +1580,7 @@ impl super::ReviewJournal {
         let event_id = record.event_id();
         let filed_ns = request_core::parse_utc_time(record.recorded_at())
             .ok_or_else(|| failure("escalation timestamp"))?;
-        let row = Request::filed(
-            request_core::request_id(event_id.as_bytes()),
-            "permission-case".to_owned(),
-            body,
-            record.role().to_owned(),
-            event_id.to_owned(),
-            filed_ns,
-        );
+        let row = super::requests::filed_escalation(event_id, body, filed_ns);
         self.addressed_change(
             caller,
             nested,
@@ -4457,9 +4470,9 @@ mod addressed_tests {
         ));
     }
 
-    /// ´test:unit:addressed-sink-uses-real-helper-once´
+    /// ´test:unit:addressed-sink-replays-an-identical-helper-answer´
     #[test]
-    fn addressed_sink_uses_real_helper_once() {
+    fn addressed_sink_replays_an_identical_helper_answer() {
         use crate::hook::EscalationSink as _;
 
         let (directory, _review, caller, _id) = approved_owner();
@@ -4467,7 +4480,7 @@ mod addressed_tests {
         let request = crate::hook::addressed_approval_request_fixture(&caller, &verdict);
         let mut sink = super::super::AddressedHookSink::new(
             super::super::RoutedJournal::from_environment(),
-            |bytes: &[u8]| {
+            |bytes: &[u8], _: Instant, _: usize| {
                 serde_json::to_vec(&real_helper_round(directory.path(), bytes))
                     .map_err(|_| super::super::HookTransportError::PartialAnswer)
             },
@@ -4508,7 +4521,7 @@ mod addressed_tests {
             None,
             &Instant::now(),
             super::super::RoutedJournal::from_environment(),
-            |bytes: &[u8]| {
+            |bytes: &[u8], _: Instant, _: usize| {
                 use super::super::HookTransportError as Transport;
                 let scenario = std::env::var("ADDRESSED_HOOK_REPLY_MODE").unwrap_or_default();
                 if scenario == "early-exit" {
@@ -4534,6 +4547,7 @@ mod addressed_tests {
                     return serde_json::to_vec(&super::super::AddressedHookReply::Applied {
                         command: "use".to_owned(),
                         operation_id: "0".repeat(32),
+                        question_digest: "0".repeat(64),
                         value: json!("event-one"),
                     })
                     .map_err(|_| Transport::PartialAnswer);
@@ -4793,10 +4807,10 @@ mod addressed_tests {
             );
             if scenario.is_empty() && tool_use_id == "use-two" {
                 assert!(
-                    answer
-                        .to_string()
-                        .contains("operation identity reused with different input"),
-                    "a later hook builds a new verdict; only the identical document may replay: {answer}"
+                    answer.to_string().contains(
+                        "approval was used by an earlier attempt for this call: event event-one"
+                    ),
+                    "a later hook must name the earlier consumption without granting again: {answer}"
                 );
             }
         }

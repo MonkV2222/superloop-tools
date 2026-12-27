@@ -22,7 +22,7 @@ pub fn execute_addressed_invocation<F>(
     transport: F,
 ) -> InvocationOutput
 where
-    F: FnMut(&[u8]) -> Result<Vec<u8>, crate::journal::HookTransportError>,
+    F: FnMut(&[u8], Instant, usize) -> Result<Vec<u8>, crate::journal::HookTransportError>,
 {
     let mut sink = crate::journal::AddressedHookSink::new(routed, transport);
     execute_invocation(

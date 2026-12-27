@@ -765,7 +765,7 @@ pub trait EscalationSink {
     }
 
     /// Specific infrastructure detail when a scoped verdict has no destination.
-    fn record_failure_detail(&self, _scope: Scope) -> Option<&'static str> {
+    fn record_failure_detail(&self, _scope: Scope) -> Option<&str> {
         None
     }
 

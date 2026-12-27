@@ -28,6 +28,22 @@ fn timestamp(value: &Value) -> Result<u64, Error> {
     }
 }
 
+pub(super) fn filed_escalation(event_id: &str, source: Value, filed_ns: u64) -> Request {
+    let role = source
+        .get("role")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown")
+        .to_owned();
+    Request::filed(
+        request_core::request_id(event_id.as_bytes()),
+        "permission-case".to_owned(),
+        source,
+        role,
+        event_id.to_owned(),
+        filed_ns,
+    )
+}
+
 fn legacy_decision(value: &Value) -> Result<Decision, Error> {
     let outcome = value["outcome"]
         .as_str()
@@ -104,14 +120,8 @@ pub(super) fn collection(bytes: &[u8]) -> Result<Collection, Error> {
         let index = if let Some(index) = positions.get(&id) {
             *index
         } else {
-            let request = Request::filed(
-                id.clone(),
-                "permission-case".to_owned(),
-                source.clone(),
-                source["role"].as_str().unwrap_or("unknown").to_owned(),
-                event_id.clone(),
-                timestamp(&source["recorded_at"])?,
-            );
+            let request =
+                filed_escalation(event_id, source.clone(), timestamp(&source["recorded_at"])?);
             let mut admitted = Collection::default();
             admitted.file(request, &kinds)?;
             let index = saved.requests.len();
