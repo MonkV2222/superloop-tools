@@ -9727,11 +9727,12 @@ mod tests {
             let id = id.clone();
             let barrier = Arc::clone(&barrier);
             readers.push(thread::spawn(move || {
-                let store = Store::open(&home, "alpha", false)
-                    .expect("reader")
-                    .with_request_id(&id);
-                let (stream, _peer) = UnixStream::pair().expect("socket");
+                let store =
+                    Store::open(&home, "alpha", false).map(|store| store.with_request_id(&id));
+                let sockets = UnixStream::pair();
                 barrier.wait();
+                let store = store.expect("reader");
+                let (stream, _peer) = sockets.expect("socket");
                 let answer = super::wait_answer_controlled(&store, &id, &stream, deadline, None);
                 let walls = READ_HOLD_WALLS.with(|slot| std::mem::take(&mut *slot.borrow_mut()));
                 let count = walls.len();

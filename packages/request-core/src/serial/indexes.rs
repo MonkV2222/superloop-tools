@@ -4497,9 +4497,10 @@ mod tests {
             let prefix = prefix.clone();
             let barrier = std::sync::Arc::clone(&barrier);
             workers.push(std::thread::spawn(move || {
-                let directory = File::open(root).expect("second descriptor");
-                let peer = open(&directory).expect("peer open");
+                let directory = File::open(root);
+                let peer = directory.as_ref().map(open);
                 barrier.wait();
+                let peer = peer.expect("second descriptor").expect("peer open");
                 let mut write = peer
                     .begin_mutation(&FixtureDomains)
                     .expect("peer write lock");
