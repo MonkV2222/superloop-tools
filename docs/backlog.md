@@ -162,7 +162,7 @@ We stop here when a loop can find a wait or step by name and both readers can co
 
 **Problem (A new driver cause can hide a known refusal)** · `prob:driver:child-errors-have-typed-kinds` **OPEN.** A report once showed `cause=driver-error` beside a classed `refusal=` token. 0.31.0 mended that line, but child results still carry `Err(String)` and the report picks cause and refusal partly by message prefix. Done when refusals, pool refusals, budget stops and driver failures are distinct kinds, the report chooses cause and token by kind, and a test shows an added cause arm cannot replace a known refusal.
 
-**Problem (A step that died on the output limit reads only `FAILED`)** · `prob:lanes:codex-lane-report-carries-failure-reason` **OPEN.** A Codex step lost 2,623 s when one answer exceeded `max_output_tokens`; the report said `verdict=FAILED` and the `turn.failed` error stood only in `events.jsonl`, as for a content classifier. Usage limits and capacity are named since 0.31.0 and 0.33.0. Done when the report line carries the class of any `turn.failed` error beside the verdict.
+**Problem (A step that died on the output limit reads only `FAILED`)** · `prob:lanes:codex-lane-report-carries-failure-reason` **OPEN.** A Codex step lost 2,623 s when one answer exceeded `max_output_tokens`; the report said `verdict=FAILED` and the `turn.failed` error stood only in `events.jsonl`, as for a content classifier. Usage limits and capacity already have names. Done when the report line carries the class of any `turn.failed` error beside the verdict.
 
 **Problem (One failed patch ended a Codex step)** · `prob:lanes:codex-tool-error-does-not-end-turn` **OPEN.** A failed `apply_patch` context match inside a running turn ended the run as `runtime_failure` within 94 s, although the turn had neither completed nor failed, and the report named the earlier tool diagnostic instead of why the child stopped. Done when a tool error leaves its turn running, and a child that fails after one is reported by its exit status and last event rather than the tool diagnostic.
 
@@ -290,7 +290,7 @@ We’re finished when the reviewer and installer can verify the same change and 
 
 **Rehearse the host release**
 
-**Problem (Is my private Claude source empty before I upgrade?)** · `prob:superlooplane:preview-private-claude-source` **OPEN.** The upgrade instructions reviewed on 2026-12-26 for the prepared 0.33.0 require an empty private source. A missed migration can leave dispatch refusing `claude-pool-member-absent`. Done when a read-only preview distinguishes empty, populated and unverifiable sources for each loop without revealing credentials and tells the installer when to stop.
+**Problem (Is my private Claude source empty before I upgrade?)** · `prob:superlooplane:preview-private-claude-source` **OPEN.** The upgrade requires an empty private source. A missed migration can leave dispatch refusing `claude-pool-member-absent`. Done when a read-only preview distinguishes empty, populated and unverifiable sources for each loop without revealing credentials and tells the installer when to stop.
 
 **Problem (Will a limited series resume on the same model?)** · `prob:superlooplane:series-after-usage-stop` **OPEN.** A `-m series:NAME` step records the literal model it chose, and the dispatch contract ends at the usage stop; nothing shows a resume after the catalogue changes or after a sign-in switch. Done when a test resumes a limited series step after a catalogue change and the guide says the saved literal holds until `-m change:MODEL`.
 

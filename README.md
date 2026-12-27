@@ -68,7 +68,7 @@ Choose the release number by (`alg:contributing:release`).
 
 ## Public releases · `sec:publictools:public-releases`
 
-A public release is a selected source tree with independent Git history. The first release has one root commit; each later release adds one commit over the previous public release. The publication manifest declares the included sources and explains exclusions. A cut requires an explicit publishing identity and both committed licence files. For the tools, the signed release tag is published on the public forge's `main` before installation (`rule:deployment:tag-before-install`). Operations and anyone else building that tag use the same public source; its lock handling is (`sec:publictools:build`).
+A release publishes the checked tree of `development` and its commit history. The release commit joins the previous `main` and `development`, or has only the development parent at bootstrap. The publication manifest declares the included sources and explains exclusions. A cut requires an explicit publishing identity and both committed licence files. For the tools, the signed release tag is published on the public forge's `main` before installation (`rule:deployment:tag-before-install`). Operations and anyone else building that tag use the same public source; its lock handling is (`sec:publictools:build`).
 
 **Invariant (Verified signed release)** · `inv:publictools:signed-release-is-verified`
 
