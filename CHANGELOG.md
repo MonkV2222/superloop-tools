@@ -25,6 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - Fresh Git checkouts use LF for text even with `core.autocrlf=true`. Byte-exact fixtures opt out explicitly.
+
 - Sessions with a refused audience leave no `slow_run` diagnostic. Internal errors still have their own record.
 
 - After an interrupted private Claude pool switch, the next authority selection that can take the switch exclusions settles the recorded switch before reading a sign-in. Compatibility: operators need not run `pool-reconcile` first. Wait out a live lease on `pool-reconcile-busy`. A `pool-reconcile` refusal still requires an operator to inspect the journal and resolve the named fault.

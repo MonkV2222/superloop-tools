@@ -1190,9 +1190,13 @@ fn check_claude_overview(root: &tempfile::TempDir) {
         String::from_utf8(output.stdout).expect("rows")
     };
     let table = root.path().join("processes");
-    let caller=table.join(std::process::id().to_string());
+    let caller = table.join(std::process::id().to_string());
     fs::create_dir(&caller).expect("ancestor");
-    fs::write(caller.join("environ"),format!("CLAUDE_CONFIG_DIR={}/claude/\0", alpha.display())).expect("ancestor environment");
+    fs::write(
+        caller.join("environ"),
+        format!("CLAUDE_CONFIG_DIR={}/claude/\0", alpha.display()),
+    )
+    .expect("ancestor environment");
     let rows = survey();
     assert!(
         rows.lines()
