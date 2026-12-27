@@ -57,18 +57,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- With `--lane` and `--log`, `driver-host` records the run and deadline before launching a detached host step. `superloop-lane waits` lists named host steps across restarts. Take an ended step with `seen` and remove it from the list with `close`. `superloop-lane wait` returns a batch for the loop, `later` renews a live check, and `waits LOOP --summary` gives the session its coverage line.
+
 - The guide explains how to judge a change first needed on another system and how tools find files and programs without guessing their paths.
 - Read the plan and backlog beside the installed changelog to see what comes next and find reported problems by the words on screen. Search the installed backlog decisions by an old label to see what happened to it.
 
-- The design for “After an interruption I have to reconstruct what was running” (``open:lanes:wait-and-step-recovery-design``) is complete. The plan gives the implementation order.
-
 - Since 0.31.0, 67 work items entered the backlog and 290 left it. The ten chapters now group 306 remaining items by what can be settled together.
-
-- `superloop-lane wait` returns a batch for the loop, `later` renews a live check.
-
-- ``superloop-lane waits`` lists named host steps across restarts. Take an ended step with ``seen`` and remove it from the list with ``close``.
-
-- With ``--lane`` and ``--log``, ``driver-host`` records the run and deadline before launching a detached host step.
 
 ## [0.33.0] - 2026-12-25
 

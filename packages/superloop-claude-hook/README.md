@@ -1,5 +1,7 @@
 # Claude hook adapter · `guide:superloopclaudehook:claude-hook-adapter`
 
+At `SessionStart` the owner of a single registered launch directory receives one line about host steps alongside inbox feedback. The local lane command beside the entry supplies counts and lock coverage. An inaccessible installation gives unknowns. Startup takes no result and starts no waiter. The instance’s dispatch rule selects coverage. Sessions without the hook can run `superloop-lane waits LOOP --summary`.
+
 The private tier 3 adapter accepts exactly `stop`, `pre-tool-use`, `session-start` and `user-prompt-submit`. Before reading session state, invoking an entry or running the permission helper, each command requires its corresponding Claude `hook_event_name`. Malformed and mismatched payloads refuse visibly. Heartbeat and rulebook decisions and persistence use the same tier 1 `session-core` as the retained compatibility binaries. The adapter contains Claude decoding and reply rendering, without linking either compatibility tool or the permission package.
 
 An isolated heartbeat, rulebook or letters response retains its exact bytes. When both contexts are present, the combined response contains the rulebook context, two newline bytes, then the letters context in one `hookSpecificOutput.additionalContext` string. The event field precedes the context field, with compact JSON and no trailing newline. The built-binary contract fixture pins this combined response for `SessionStart` and `UserPromptSubmit`.

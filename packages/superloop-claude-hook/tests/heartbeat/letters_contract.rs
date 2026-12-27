@@ -28,6 +28,9 @@ impl Fixture {
         fs::create_dir_all(entry.parent().expect("bin")).expect("entry directory");
         fs::write(&entry, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CALL\"\n[ \"$1\" = enter ] && [ \"$2\" = alpha ] && [ \"$3\" = -- ] || exit 2\nshift 3\nexec \"$@\"\n").expect("ordinary entry fixture");
         fs::set_permissions(&entry, fs::Permissions::from_mode(0o700)).expect("entry mode");
+        let lane = entry.with_file_name("superloop-lane");
+        fs::write(&lane, format!("#!/bin/sh\nprintf '%s\\n' '{HEALTHY}'\n")).expect("summary");
+        fs::set_permissions(&lane, fs::Permissions::from_mode(0o700)).expect("summary mode");
         let registry = dir.path().join("registry.toml");
         fs::write(&registry, format!("namespace='org.superloop-tools.loophome.registry'\nversion=[1,0,0]\nloops=[{{name='alpha',uid=41001,launch={}}}]\n", serde_json::to_string(root.strip_prefix(dir.home()).expect("relative root")).expect("path"))).expect("registry");
         let bin = dir.path().join("bin");
@@ -70,6 +73,8 @@ impl Fixture {
         child.wait_with_output().expect("hook exit")
     }
 }
+const HEALTHY: &str =
+    "Host steps: 1 open, 1 needs you, nobody waits. See: superloop-lane waits alpha.";
 fn notice(output: &Output, event: &str) -> String {
     assert_eq!(
         output.status.code(),
@@ -124,19 +129,30 @@ fn mail_context_is_presence_only_at_all_three_events() {
         b"old envelope\0\xff",
     )
     .expect("history");
+    check_summary(&fixture);
     for event in ["SessionStart", "UserPromptSubmit", "Stop"] {
         let empty = fixture.run(event);
         assert_eq!(empty.status.code(), Some(0));
-        assert_eq!(
-            empty.stdout,
-            [] as [u8; 0],
-            "read history is not an arrival"
-        );
+
+        if event == "SessionStart" {
+            assert_eq!(notice(&empty, event), HEALTHY);
+        } else {
+            assert!(empty.stdout.is_empty(), "read history is not an arrival");
+        }
         let letter = fixture.inbox.join(".opaque-entry");
         fs::write(&letter, b"private body\0\xff\nsubject=not context").expect("opaque bytes");
         fs::set_permissions(&letter, fs::Permissions::from_mode(0o000)).expect("body unreadable");
-        assert_eq!(notice(&fixture.run(event), event), "You've got mail.");
-        assert_eq!(notice(&fixture.run(event), event), "You've got mail.");
+        let expected = if event == "SessionStart" {
+            format!(
+                "You've got mail.
+
+{HEALTHY}"
+            )
+        } else {
+            String::from("You've got mail.")
+        };
+        assert_eq!(notice(&fixture.run(event), event), expected);
+        assert_eq!(notice(&fixture.run(event), event), expected);
         let call = fs::read_to_string(fixture.dir.path().join("call")).expect("entry words");
         assert!(call.starts_with("enter\nalpha\n--\n/bin/sh\n-c\n"));
         assert!(!call.contains("letters\nlist"));
@@ -163,7 +179,7 @@ fn mail_notice_retains_five_second_fail_open_entry_bound() {
     let started = Instant::now();
     let output = fixture.run("SessionStart");
     assert_eq!(output.status.code(), Some(0));
-    assert_eq!(output.stdout, [] as [u8; 0]);
+    assert!(notice(&output, "SessionStart").contains("not asked"));
     assert!(
         started.elapsed().as_secs_f64() < 7.0,
         "five-second entry bound"
@@ -175,7 +191,7 @@ fn mail_notice_retains_five_second_fail_open_entry_bound() {
     .expect("invalid presence");
     let output = fixture.run("SessionStart");
     assert_eq!(output.status.code(), Some(0));
-    assert_eq!(output.stdout, [] as [u8; 0]);
+    assert!(notice(&output, "SessionStart").contains("not asked"));
 }
 
 /// ´test:integration:non-loop-stops-keep-the-heartbeat-contract-without-listing´
@@ -490,7 +506,11 @@ fn mail_notice_reports_an_unavailable_inbox_as_a_failure() {
         for event in ["SessionStart", "UserPromptSubmit"] {
             let output = f.run(event);
             assert_eq!(output.status.code(), Some(0));
-            assert_eq!(output.stdout, [] as [u8; 0]);
+            if event == "SessionStart" {
+                assert!(notice(&output, event).contains("not asked"));
+            } else {
+                assert_eq!(output.stdout, [] as [u8; 0]);
+            }
             let failures = fs::read_dir(f.dir.state_dir())
                 .expect("state")
                 .filter_map(Result::ok)
@@ -507,4 +527,18 @@ fn mail_notice_reports_an_unavailable_inbox_as_a_failure() {
                 .expect("restore inbox for cleanup");
         }
     }
+}
+
+fn check_summary(fixture: &Fixture) {
+    let binary = fixture.entry.with_file_name("superloop-lane");
+    let script = fs::read(&binary).expect("working summary");
+    fs::write(&binary, b"#!/bin/sh\nexit 0\n").expect("unprovisioned");
+    assert_eq!(fixture.run("SessionStart").stdout, [] as [u8; 0]);
+    fs::write(&binary, b"#!/bin/sh\necho 'lock unavailable' >&2\nexit 1\n").expect("lost coverage");
+    let message = notice(&fixture.run("SessionStart"), "SessionStart");
+    assert!(
+        message.contains("lock unavailable") && message.contains("waits alpha"),
+        "{message}"
+    );
+    fs::write(binary, script).expect("healthy summary");
 }
