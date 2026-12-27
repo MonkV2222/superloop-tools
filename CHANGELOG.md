@@ -6,31 +6,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-**Private Claude accounts.** Do not import yet. First verify that renewal cannot block import completion or a repeated return. This hold takes precedence over earlier import instructions.
+## [0.34.0] - 2026-12-27
 
-**Upgrade in this order.** Stage the verified signed release under `STAGE`. Use the registered name for `LOOP`. Survey with the old programs live. Install at morning startup before dispatch, boxes and doors first. See **Host launch and sign-in source** and **Entry composition** in the lane and loop-home guides. Hold affected starts on any unexpected answer.
+**Private Claude accounts.** If a loop already uses private Claude, stay on 0.31.0. Look for `lanes/.claude-private-active` in its entered home. This version cannot migrate that sign-in. Private dispatch would refuse `claude-pool-member-absent`. For all other loops, defer import even if the lane guide describes it. We still need to verify that renewal cannot block import completion or a repeated return. Keep the existing journals separate. Import requires host-held sources and an empty private source.
+
+**Upgrade in this order.** Before building, install exactly `superloop-lint` 0.34.0, select it through `SUPERLOOP_LINTER_BINARY` and implement `Backend::model_source` in custom backends. Stage the verified signed release under `STAGE`. Use the registered name for `LOOP`. Survey with the old programs live. Install while dispatch is paused. After installation, update boxes and doors before resuming other work. See **Host launch and sign-in source** and **Entry composition** in the lane and loop-home guides. Hold affected starts on any unexpected answer.
 
 1. **Before installation** the host account runs `STAGE/bin/superloop-lane check-signin-home --backend claude --all`. Match rows to the registry. Exit 0 confirms the required settings. Exit 1 lists exceptions. On exit 2 correct the invocation or registry. Confirm unused homes with the loop and skip them. At `activity=busy` wait for the client and helpers to finish and survey again. Follow the guide for locks, missing homes and disabled safeguards.
    - Before the new driver can start ordinary host Claude, reconcile each used home missing rules with `STAGE/bin/superloop-lane prepare-signin-home --backend claude LOOP --reconcile --dry-run`. Review grants in `plan.rules.lists`. A `would replace existing rules` refusal stops a removal. Review the files and replace `--dry-run` with `--expect-digest HEX` from `digest`. Expect `applied` then `exclusions-ready` on resurvey.
    - Each signing loop marked `signing=check` runs **Signing before custody** itself. Expect `signer present`. Skipping this risks losing signing access.
    - For `boxed-codex=yes` require `--effort present` from **Boxed Codex image check**. A missing option refuses dispatch. Hold rebuilt boxes through pilot installation.
    - For door loops finish steps 1–4 of the lane guide’s **Door record and behavior deployment wave** before replacement.
-2. **Install together.** Pause dispatch and stop watchers. Run `superloop-install --map MAP --build-root BUILD --release-tag TAG --release-commit COMMIT`. Require `RUN-REPORT exit=0` and equal hashes from `sha256sum STAGE/bin/superloop-lane "$(command -v superloop-lane)"`. Restart persistent `superloop-lane driver follow RUN` and `superloop-lane driver status RUN` readers. An old reader can prompt duplicate dispatch. Let running host steps finish under their original driver.
+   - Before dispatch, teach readers to accept `RATE-LIMITED` at exit 1, trailing model fields and shorter Claude session details. Update readers of Claude’s revised diagnostic. Treat reset hints as display text. Check for partial work and keep the thread for resumption. Supply `-m MODEL` for new host Codex runs and the first resume of an older run without a saved selection.
+2. **Install together.** Pause dispatch and stop watchers. Run `superloop-install --map MAP --build-root BUILD --release-tag TAG --release-commit COMMIT`. Require `RUN-REPORT exit=0` and equal hashes from `sha256sum STAGE/bin/superloop-lane "$(command -v superloop-lane)"`. Require a matched lane and entry before any launch or pool command. Restart persistent `superloop-lane driver follow RUN` and `superloop-lane driver status RUN` readers. An old reader can prompt duplicate dispatch. Let running host steps finish under their original driver.
    - For each box marked `box=yes` run `superloop-lane install --pilot LOOP --dry-run`. Refresh the proxy alone or install the full generation at idle as in the lane guide. Require an unblocked preview with `changed=0`. For every door run `superloop-lane install-door LOOP --dry-run` and complete steps 5–10 of the wave before resuming.
-   - Before switching launch forms, run `superloop provision LOOP` on the host. Keep watchers for steps launched without `--lane`. Keep the lane binary beside the entry for session checks.
+   - Before using named host steps (`--lane` with `--log`), run `superloop enter LOOP -- /bin/true` once for each loop on the host. Entry creates the `waits` directory. With no open steps, `superloop-lane waits LOOP` then prints `LOOP awaits nothing.` Keep watchers for steps launched without `--lane`. Keep the lane binary beside the entry for session checks.
    - When replacing permission hooks, drain synchronous classifier calls and switch at a session boundary. The installed hook keeps its journal. No conversion or activation is needed.
-3. **After installation** each loop checks its Podman store at idle. In a fresh `superloop enter LOOP -- /bin/sh` follow **Existing Podman stores** in the loop-home guide. Require `runtime ready` before any move. After reboot a loop can meet exit 125. The boot-ID refusal preserves the store. Follow **If reboot came first**. Skip compute accounts.
+3. **After installation** each loop checks its Podman store at idle before the next reboot. After a reboot the guide requires a previously saved inventory of containers and images. In a fresh `superloop enter LOOP -- /bin/sh` follow **Existing Podman stores** in the loop-home guide. Require `runtime ready` before any move. After reboot a loop can meet exit 125. The boot-ID refusal preserves the store. Follow **If reboot came first**. Skip compute accounts.
 4. **Any time later**, run `superloop-lane prepare-signin-home --backend codex LOOP --reconcile --dry-run` for the SSH keepalive. Review both homes, then replace `--dry-run` with `--expect-digest HEX` using `digest`. Preview again after each apply and expect `changed` to reach zero. Replace managed `Key=value` with `Key value` if refused. Run `ssh -G -F "$HOME/.config/loops/LOOP/BACKEND/ssh_config" NODE-worker` for each managed alias with `BACKEND` set to `claude` and `codex`. Expect `serveraliveinterval 30` and `serveralivecountmax 4`. Review earlier wildcard stanzas if either differs.
 
 ### Fixed
 
-- Fresh Git checkouts use LF for text even with `core.autocrlf=true`. Byte-exact fixtures opt out explicitly.
+- Harvest could bind a later attempt to an old checkpoint after a refused comparison. It now saves agreement and the measured removal plan together. After a refusal, checkpoint changed files and repeat the gate only if no agreement exists. With an earlier agreement, preserve the home and records and follow the lane guide before any new checkpoint.
 
-- Sessions with a refused audience leave no `slow_run` diagnostic. Internal errors still have their own record.
+- Four contention tests could hang when setup failed before a worker reached the barrier. Each worker now reaches the barrier and reports its setup error. If one of these tests now fails, correct the setup fault it names and run it again.
 
-- After an interrupted private Claude pool switch, the next authority selection that can take the switch exclusions settles the recorded switch before reading a sign-in. Compatibility: operators need not run `pool-reconcile` first. Wait out a live lease on `pool-reconcile-busy`. A `pool-reconcile` refusal still requires an operator to inspect the journal and resolve the named fault.
+- Git could convert text to CRLF and break byte comparisons. Fresh checkouts now use LF even with `core.autocrlf=true`. Use a fresh checkout for affected tests. Give each byte-exact fixture its own `-text` row.
 
-- Harvest publishes agreement with the removal plan. After a refused comparison, checkpoint changed files and repeat the gate only if no agreement exists. With an earlier agreement, preserve the home and records and follow the lane guide before any new checkpoint.
+- Outside Unix, Clippy could reject the file publisher’s inert mode operations. The stubs now state why they share a fallible interface with Unix. Rerun Clippy on the affected target.
+
+- A slow hook run for a refused audience could write a `slow_run` log entry and create a session directory for it. It now leaves neither. No action is needed.
+
+- The owner reconciliation test missed dependencies under `[target]` because `manifest_reach` read only unconditional tables. It now reads them all regardless of the build host. Rerun the test before changing a manifest to settle a mismatch.
+
+- After a workspace action, `requests list`, `wait` and `status` now show the reply’s final write result and timing. Earlier `unknown` results can be permanent if another write already saved them. At idle, follow ``alg:superlooplane:door-rollout-sequence`` in the lane guide. Stop the door service, run `install-door LOOP --dry-run` and `install-door LOOP`, require a second preview with no changes, restart the service and repin each listed run before resumption.
 
 - The private directory stdin test now resolves ``/bin/sh`` so it can check descriptor inheritance on systems without dash. Closes ``prob:gates:fixtures-find-the-posix-shell-instead-of-assuming-dash``.
 
@@ -60,66 +69,43 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Worker SSH connections now detect a silent server after about two minutes. (``prob:homes:provisioned-node-stanza-carries-a-keepalive``)
 
-- Named continuations reject reused steps before registration. The host checks the effective directory even when `--step-letter-sha256` precedes it in the ordinary form. Owners can take an investigated uncertain result by explicit confirmation.
-
 - A door effect with output or input bytes, or with a child's exit status other than the door's refusal status 125, is no longer treated as an unperformed withdrawal when the lane imports it or publishes its effect.
+
+- The Codex driver guide attributed the shared pool writer to the wrong backend. Claude supplies the structured pool state. For host Codex account windows use `pool-state --backend codex LOOP`. Closes ``prob:docs:codex-driver-readme-names-pool-writer``.
+
+### Changed
+
+- Once migration and renewal are safe, a reviewed one-time import moves each Claude member's renewable source into loop-private custody, where selection and per-member usage readings govern dispatch. Keep the hold above. Host Claude and Codex loops that skip import retain their sign-ins. The first private dispatch changes the host `lane-pool.json` to schema 2 with `members` and `legacy`. A private capped-member refusal follows run-directory allocation, names that directory and carries `cause=pool-reading` so the loop can distinguish the prior reading from a tooling fault. A completed first-loop return moves the pool back to its registered host home.
+
+- Codex now prints `RATE-LIMITED` instead of `FAILED` for a terminal usage stop (`spec:output:codex-lane-report`). The report keeps its field order. Compatibility: accept the new verdict at exit 1, check for partial work and keep the thread for resumption. Either boxed client can settle a limited round without a reply. Update readers of Claude’s revised diagnostic. Treat the quoted reset hint in `rate-limit.txt` as display text. A single recognized full window can supply a measured reset.
+
+- Host runs now reuse the recorded model. For a new Codex run or the first resume of an older one, supply `-m MODEL`. Older Claude and Agy runs adopt the last observed model. Use `-m change:MODEL` to replace a selection or repair a damaged record. Drivers refuse a failed step-policy write before spawning. Report readers should allow the trailing model fields and shorter Claude session details. Custom backends now supply `Backend::model_source`.
 
 ### Added
 
-- With `--lane` and `--log`, `driver-host` records the run and deadline before launching a detached host step. `superloop-lane waits` lists named host steps across restarts. Take an ended step with `seen` and remove it from the list with `close`. `superloop-lane wait` returns a batch for the loop, `later` renews a live check, and `waits LOOP --summary` gives the session its coverage line.
+- With `--lane` and `--log`, `driver-host` records the run and deadline before launching a detached host step. Named continuations reject reused steps before registration. The host checks the effective directory even when `--step-letter-sha256` precedes it in the ordinary form. Owners can take an investigated uncertain result by explicit confirmation. `superloop-lane waits` lists named host steps across restarts. Take an ended step with `seen` and remove it from the list with `close`. `superloop-lane wait` returns a batch for the loop, `later` renews a live check, and `waits LOOP --summary` gives the session its coverage line.
 
 - [The security guide](https://github.com/coraxloop/superloop-tools/blob/main/SECURITY.md) explains when to report privately and what to leave out.
 
 - The [contributing guide](https://github.com/coraxloop/superloop-tools/blob/main/CONTRIBUTING.md) explains how to report a fault, suggest a change or offer a fix and what replies to expect.
 
-- The guide explains how to judge a change first needed on another system and how tools find files and programs without guessing their paths.
+- The README explains how to judge a change first needed on another system and how tools find files and programs without guessing their paths.
 
 - Library callers can look up an indexed approval by address without consuming it and record ordinary verdicts in a separate private stream.
 
 - Read the plan and backlog beside the installed changelog to see what comes next and find reported problems by the words on screen. Search the installed backlog decisions by an old label to see what happened to it.
 
+- If an interruption leaves you reconstructing which steps were running, start with `waits LOOP` for named host steps. The recovery design (``open:lanes:wait-and-step-recovery-design``) separates launch receipts from resuming the worker. Follow the remaining recovery work in the plan.
+
 - Since 0.31.0, 74 work items entered the backlog and 292 left it. The ten chapters now group 311 remaining items by what can be settled together.
-
-## [0.33.0] - 2026-12-25
-
-**Upgrading from 0.31.0.** Stop here if a loop already uses private Claude: it needs a migration route first. The import requires host-held sources and an empty private source. Without migration, private dispatch refuses `claude-pool-member-absent`.
-
-1. Install superloop-lint 0.34.0 and select it through `SUPERLOOP_LINTER_BINARY`. Implement `Backend::model_source` in custom backends before building.
-2. Build and install matching lane and entry binaries before any launch or pool command.
-3. Roll out the door at an idle boundary as described under Fixed.
-4. Before dispatch, teach verdict readers to accept `RATE-LIMITED` at exit 1 and report readers to accept trailing model fields. Supply `-m MODEL` for new host Codex runs and the first resume of a legacy run without a recorded selection.
-5. Do not import yet. Keep the existing separate journals. Before the first private Claude import, verify that a renewal cannot block import completion or a repeated return.
-
-### Fixed
-
-- After a workspace action, `requests list`, `wait` and `status` now show the reply’s final write result and timing. At an idle boundary follow the lane guide’s ``alg:superlooplane:door-rollout-sequence``: stop the door service, run `install-door LOOP --dry-run` and `install-door LOOP`, restart the service and repin each listed run before resuming it. Earlier `unknown` results may be permanent if another write has already saved them.
-
-### Changed
-
-- Codex now prints `RATE-LIMITED` instead of `FAILED` for a terminal usage stop (`spec:output:codex-lane-report`). The report keeps its field order. Compatibility: accept the new verdict at exit 1, check for partial work and keep the thread for resumption. Either boxed client can settle a limited round without a reply. Update readers of Claude’s revised diagnostic. Treat the quoted reset hint in `rate-limit.txt` as display text. A single recognized full window can supply a measured reset.
-
-- Host runs now reuse the recorded model. For a new Codex run or the first resume of an older one, supply `-m MODEL`. Older Claude and Agy runs adopt the last observed model. Use `-m change:MODEL` to replace a selection or repair a damaged record. Drivers refuse a failed step-policy write before spawning. Report readers should allow the trailing model fields and shorter Claude session details. Update custom backends to implement `Backend::model_source`.
-
-### Added
 
 - Run `pool-state --backend codex LOOP` to see the last account windows saved by host Codex. After switching sign-ins, use only a reading from a step started after the switch. The default Claude JSON stays unchanged.
 
 - Codex can select the newest listed model in a family once. Use `-m series:sol` on the host or `Model: series:sol` in a boxed letter (`--model series:sol` if omitted). A missing or invalid catalogue gives `model-catalogue`. No match or a tie at the newest version gives `model-series-unresolved`. Dispatch checks the cache again after a dry run. Later steps keep the literal across catalogue updates. Host reports include `model_catalogue_fetched_at` on selection. Boxed launches keep that evidence in the launch report. An older host driver treats a series record as damaged. Use `-m change:MODEL` to resume with a literal.
 
-## [0.32.0] - 2026-12-24
-
-### Fixed
-
-- Name a resumed private member's pool-reading refusal consistently in the suspend-attempt log and report.
-
-### Changed
-
-- Compatibility: install matching lane and entry binaries before any launch or pool command; their interface must agree, and a mismatched pair refuses launch. A reviewed one-time import moves each Claude member's renewable source into loop-private custody, where selection and per-member usage readings govern dispatch. A loop already using private Claude has no import route from its already private sign-in: this import requires host-held sources and an empty private source, and each private dispatch refuses `claude-pool-member-absent` after the upgrade. Such a loop needs a separate migration route before upgrading; host Claude and Codex loops that do not import are unaffected. The first private dispatch changes the host `lane-pool.json` to schema 2 with `members` and `legacy`. A private capped-member refusal follows run-directory allocation, names that directory and carries `cause=pool-reading` so the loop can distinguish the prior reading from a tooling fault. A completed first-loop return moves the pool back to its registered host home.
-
-- Select superloop-lint v0.34.0 for the tools build and checks. Compatibility: operations installs the 0.34.0 checker and selects it through `SUPERLOOP_LINTER_BINARY` before building.
-
 ### Known limits
 
+- A failed settings write can leave a prepared step unable to resume. The next resume fails with `MissingReport`. This remains open (`prob:lanelifecycle:recover-prepared-settings-publication-failure`). See ``prob:lifecycle:recover-prepared-settings-publication-failure``.
 - After a completed first-loop pool return, a second import is unsupported. The settled host import journal and private pool records require a reviewed reset before another move.
 
 ## [0.31.0] - 2026-12-23
@@ -1796,9 +1782,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `superloop-claude-hook` and `permission-triage-hook` for handling harness events and command permissions.
 - GPL-3.0-or-later code and CC0-1.0 documents, with no backwards compatibility before 1.0.
 
-[Unreleased]: https://github.com/coraxloop/superloop-tools/compare/v0.33.0...HEAD
-[0.33.0]: https://github.com/coraxloop/superloop-tools/compare/v0.32.0...v0.33.0
-[0.32.0]: https://github.com/coraxloop/superloop-tools/compare/v0.31.0...v0.32.0
+[Unreleased]: https://github.com/coraxloop/superloop-tools/compare/v0.34.0...HEAD
+[0.34.0]: https://github.com/coraxloop/superloop-tools/compare/v0.31.0...v0.34.0
 [0.31.0]: https://github.com/coraxloop/superloop-tools/compare/v0.30.1...v0.31.0
 [0.30.1]: https://github.com/coraxloop/superloop-tools/compare/v0.30.0...v0.30.1
 [0.30.0]: https://github.com/coraxloop/superloop-tools/compare/v0.29.0...v0.30.0
