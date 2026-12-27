@@ -360,7 +360,7 @@ These are supplied observations, not results from the final service. The origina
 
 ### M1: service-manager access · `sec:publictools:node-mail-measure-service`
 
-With SELinux enforcing, a service identity resolved consistently by database and manager read outbox, wrote outbox and staging, renamed into inbox and was refused a control directory. Both the manager-selected shell context ``system_u:system_r:initrc_t:s0`` and the explicitly requested ``system_u:system_r:unconfined_service_t:s0`` passed, exit 0 and wall 0.04 s each. Matching identity was established by database and transient-unit readings; no stand-in ``runuser`` reading is claimed. Earlier name resolution gave different identities, explaining an ACL refusal without identifying a mandatory-policy denial. The successful reads establish neither the final executable's transition nor its complete operation set.
+The following probes ran on Fedora 44 or 45. With SELinux enforcing, a service identity resolved consistently by database and manager read outbox, wrote outbox and staging, renamed into inbox and was refused a control directory. Both the manager-selected shell context ``system_u:system_r:initrc_t:s0`` and the explicitly requested ``system_u:system_r:unconfined_service_t:s0`` passed, exit 0 and wall 0.04 s each. Matching identity was established by database and transient-unit readings; no stand-in ``runuser`` reading is claimed. Earlier name resolution gave different identities, explaining an ACL refusal without identifying a mandatory-policy denial. The successful reads establish neither the final executable's transition nor its complete operation set.
 
 ### M2: confined account and ACLs · `sec:publictools:node-mail-measure-account`
 

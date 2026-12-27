@@ -218,7 +218,7 @@ We can widen unattended work once the intended worker gets the right rules, can 
 
 **Check the instructions at launch**
 
-**Problem (Codex lanes ran two weeks without their charter)** · `prob:lanes:a-codex-launch-checks-its-lane-homes-charter-link` **OPEN.** Preparing a Codex sign-in home links its `AGENTS.md` to the `--charter` path; moving the charter can leave a dangling link and a worker without instructions or warning. `check-signin-home --backend codex LOOP` names it under `missing`, but no launch runs that check. Decide refusal against report: a refusal stops work the day a path moves. Done when a Codex launch refuses or reports a home whose charter link does not reach a readable file.
+**Problem (A Codex lane can run without its charter)** · `prob:lanes:a-codex-launch-checks-its-lane-homes-charter-link` **OPEN.** Preparing a Codex sign-in home links its `AGENTS.md` to the `--charter` path; moving the charter can leave a dangling link and a worker without instructions or warning. `check-signin-home --backend codex LOOP` names it under `missing`, but no launch runs that check. Decide refusal against report: a refusal stops work the day a path moves. Done when a Codex launch refuses or reports a home whose charter link does not reach a readable file.
 
 **Problem (An unreadable Codex charter override could read as absent)** · `prob:homes:charter-observation-inspection-error-test` **OPEN.** When the metadata of a Codex `AGENTS.override.md` cannot be read, the charter observation records `override_present: null` with `override_error_kind`; no test reaches that arm, so a change that read the error as absence would report no override while one may steer the worker. Done when a test forces the inspection error and holds both fields.
 
@@ -312,7 +312,7 @@ We’re finished when the reviewer and installer can verify the same change and 
 
 **Problem (A one-line documentation change waits half an hour for the whole check)** · `prob:gates:gate-batteries-are-profiled-and-sized-to-the-change-class` **OPEN.** The whole check took 23 to 32 minutes on a shared 30-processor machine, and a red code test stops a pure text change. Known savings: build the lane test program once instead of twice (185 seconds), leave the public cut out for documents (115), and shorten tests that wait out real deadlines, such as the referral test's nine seconds of disk writes. Which checks a kind of change needs is decided in (`prob:docs:the-verification-section-follows-the-testing-principle`). Done when one command picks those checks from the changed files, a documents-only change is checked in under five minutes, and the time of the complete check is written down again after the savings.
 
-**Problem (I cannot tell whether a red test is mine or an accepted one)** · `prob:gates:recorded-failures-have-a-readable-home` **OPEN.** The full check allows known failures whose names are absent from the tree. Mail publication tests can need a second group. `runner_group_restart_reaps_roster_run` can report `replacement skipped TERM forwarding` for an unknown reason. Done when the tree lists each accepted failure with its cause and the condition under which it leaves, the check compares names and messages with that list, and the gateway case is either explained or repaired.
+**Problem (I cannot tell whether a red test is mine or an accepted one)** · `prob:gates:recorded-failures-have-a-readable-home` **OPEN.** The full check allows about fifteen known failures whose names are absent from the tree. Mail publication tests can need a second group. `runner_group_restart_reaps_roster_run` can report `replacement skipped TERM forwarding` for an unknown reason. Done when the tree lists each accepted failure with its cause and the condition under which it leaves, the check compares names and messages with that list, and the gateway case is either explained or repaired.
 
 **Problem (A wrapper change passed its own tests but failed the shell harness)** · `prob:docs:branch-checks-affected-shell-callers` **OPEN.** A copied priority shell fell behind the program in December. Done when the guide directs a branch author changing arguments or output to the relevant shell and contract checks before handoff and the product constant points back to its fixture.
 
@@ -344,7 +344,7 @@ We’re finished when the reviewer and installer can verify the same change and 
 
 **Retire the old installer**
 
-**Problem (Which installations still need the map installer?)** · `prob:build:retire-map-installation-after-last-caller` **PARKED.** Map installs still need an idempotent replacement. Revisit when the last map caller moves. Done when the replacement owns setup and the obsolete route is retired.
+**Problem (Which installations still need the map installer?)** · `prob:build:retire-map-installation-after-last-caller` **PARKED.** Some installations still use the map installer and check that repeating an install changes nothing. Revisit when the last map caller moves. Done when the replacement owns setup and the obsolete route is retired.
 
 ### Share accounts safely · `sec:toolsbacklog:share-accounts-safely`
 
@@ -424,7 +424,7 @@ We can add loops when renewal, missed delivery and a safe return work on the hos
 
 **Try shared access inside a box**
 
-**Problem (Can a box or the door use the shared Codex sign-in?)** · `prob:box:codex-shared-source-in-boxes` **PARKED.** Host proof does not cover box or door access. Revisit when a supervised node trial is available. Done when one supervised boxed round and one door call work with expiring access, survive a missed delivery, and the return is rehearsed on both routes.
+**Problem (Can a box or the door use the shared Codex sign-in?)** · `prob:box:codex-shared-source-in-boxes` **PARKED.** The shared sign-in is still on trial on the host. That trial covers neither boxes nor door calls. Revisit when a supervised node trial is available. Done when one supervised boxed round and one door call work with expiring access, survive a missed delivery, and the return is rehearsed on both routes.
 
 ### Keep requests fast · `sec:toolsbacklog:keep-requests-fast`
 
@@ -440,7 +440,7 @@ We stop when familiar requests still meet the time limits with ten times the his
 
 **Problem (Service changes can be staged against stale evidence)** · `prob:door:checked-service-contribution-staging` **OPEN.** Four command forms now reach the owner. Done when the owner derives the changed record and contributions from checked rows and history in one atomic write, refuses a wrong source, target or changed observation and covers missing, extra and duplicate members, nullable claims on both row kinds, all final-write values and the three checked reply associations before enabling staging.
 
-**Problem (A review answer reads every event of its request)** · `prob:requeststore:review-answer-reads-only-review-events` **OPEN.** Reading of the owner entry at 4c4572b1 on 2026-12-26 (unreleased): ten non-review events add ten history reads to review and adjudication although the answer includes only reviews. `review_ids` gives each review's ordinal but mutation has no checked bounded enumeration of that request's bindings. Done when the engine can enumerate that prefix and the owner reads only review events, with one more review adding one read and ten other events adding none.
+**Problem (A review answer reads every event of its request)** · `prob:requeststore:review-answer-reads-only-review-events` **OPEN.** In the unreleased store, ten non-review events add ten history reads to review and adjudication although the answer includes only reviews. The fixture described in ``docs/design/request-store-serial.md`` measures one extra read per event. `review_ids` gives each review's ordinal but mutation has no checked bounded enumeration of that request's bindings. Done when the engine can enumerate that prefix and the owner reads only review events, with one more review adding one read and ten other events adding none.
 
 **Problem (A caller's mistake is reported as a damaged store)** · `prob:requeststore:stored-faults-keep-provenance` **OPEN.** `append_history` reports integrity both for a missing committed tip and for a supplied row that skips an ordinal; `check_current_references` reports integrity for a batch row naming a payload the batch never added, a caller conflict; and `review_binding` reports conflict for committed history that is missing, a stored fault. Done when each path reports where the fault arose and a test covers the review-binding case.
 
@@ -498,7 +498,7 @@ We stop when familiar requests still meet the time limits with ten times the his
 
 **Identify an interrupted local request**
 
-**Problem (A request whose handler died looks as if it never ran)** · `prob:door:local-request-import-preserves-uncertain-outcome` **OPEN.** On a lane without a bound request channel, `claim_request` records no claim. If the handler dies, import can treat a local request as unperformed. Read in ``requests/channel.rs`` at `d044b1ea` on 2026-12-26, not traced end to end. Done when import reports “outcome unknown” or the child’s ending from `ending.local_child` for such a request.
+**Problem (A request whose handler died looks as if it never ran)** · `prob:door:local-request-import-preserves-uncertain-outcome` **OPEN.** On a lane without a bound request channel, `claim_request` records no claim. If the handler dies, import can treat a local request as unperformed. Observed in `claim_request_locked` in ``requests/channel.rs`` (unreleased), not traced end to end. Done when import reports “outcome unknown” or the child’s ending from `ending.local_child` for such a request.
 
 **Reconcile missing endings** · waits for owner commit path
 
@@ -694,9 +694,9 @@ We can leave operations in charge when every account reaches the intended server
 
 **On return** · acceptance of an image-based node
 
-**Check the rebuilt node**
+**Check an image-based node**
 
-**Problem (Will the node tools run on the rebuilt server?)** · `prob:servers:node-programs-verified-on-a-coreos-node` **PARKED.** Revisit when testing an image-based node. Acceptance exposed an undeclared `unzip` and Git date dependency. Done when `superloop-node-status`, `staff-provision`, the steward kit, the run wrapper and every node build step run on the new node, each dependency on a node python or distribution package is listed with its layer or replacement, and toolchains are placed system-wide or per account rather than in a shared workspace.
+**Problem (Will the node tools run on an image-based server?)** · `prob:servers:node-programs-verified-on-a-coreos-node` **PARKED.** Revisit when testing an image-based node. Acceptance exposed an undeclared `unzip` and Git date dependency. Done when `superloop-node-status`, `staff-provision`, the steward kit, the run wrapper and every node build step run on the image-based node, each dependency on a node python or distribution package is listed with its layer or replacement, and toolchains are placed system-wide or per account rather than in a shared workspace.
 
 **On return** · isolated node accounts available
 
@@ -958,7 +958,7 @@ Boxes are not ready for ordinary work until real rounds meet their limits, keep 
 
 **Diagnose interrupted box launches**
 
-**Problem (Two launches started together: `uid-race ... dry-run again`)** · `prob:lanes:concurrent-launch-worker-uid-race` **PARKED.** Two boxed launches of one loop within seconds refuse one with `prepare-home: ... uid-race: worker UID N is no longer the first available identity; dry-run again`; nothing is left behind. Staggering launches reduces contention. Revisit when boxed production resumes. Done when a launch claims its worker identity atomically, so two launches side by side both start, shown by a fixture.
+**Problem (Two launches started together: `uid-race ... dry-run again`)** · `prob:lanes:concurrent-launch-worker-uid-race` **PARKED.** Two boxed launches of one loop within seconds refuse one with `prepare-home: ... uid-race: worker UID N is no longer the first available identity; dry-run again`; nothing is left behind. Stagger launches to reduce contention. Intervals of up to 80 s have been used. Revisit when boxed production resumes. Done when a launch claims its worker identity atomically, so two launches side by side both start, shown by a fixture.
 
 **Problem (A host sleep fails a boxed round)** · `prob:lanes:host-sleep-fails-boxed-codex-run` **PARKED.** Host drivers survive a sleep, but a boxed Codex round ended `FAILED` after a 507 s gap (`write_stdin failed: Unknown process id`, `thread ... not found`), and after another wake a boxed vendor stream showed no event at all. Revisit when boxed production resumes. Done when a boxed round cut after a measured suspend gap resumes its thread, and after a wake its stream resumes or is ended and named within a bound.
 
@@ -1092,15 +1092,15 @@ Boxes are not ready for ordinary work until real rounds meet their limits, keep 
 
 **Problem (The permission probe's test helpers keep small doubts)** · `prob:gates:topology-suite-load-sensitive` **DECLINED.** A failed second sampling is remembered for the whole run and a trial already running keeps its old limit. Both make a test red on a very busy machine and neither hides a wrong permission verdict. Reopen when a ceiling classification fails after the 20-second probe repair or a cached sample failure masks the next trial.
 
-**Problem (A closed gateway lane leaves its target behind)** · `prob:gateway:closed-lane-target-directory-outlives-registration` **DECLINED.** No current lane use case requires this gateway change. Reopen when a loop runs lanes through the gateway again.
+**Problem (A closed gateway lane leaves its target behind)** · `prob:gateway:closed-lane-target-directory-outlives-registration` **DECLINED.** We know of nobody who runs lanes through the gateway. Reopen when a loop runs lanes through the gateway again.
 
-**Problem (Gateway approvals can stall)** · `prob:gateway:gateway-approve-watchdog` **DECLINED.** No current lane use case requires this gateway change. Reopen when a loop runs lanes through the gateway again.
+**Problem (Gateway approvals can stall)** · `prob:gateway:gateway-approve-watchdog` **DECLINED.** We know of nobody who runs lanes through the gateway. Reopen when a loop runs lanes through the gateway again.
 
-**Problem (Gateway acknowledgement is slow)** · `prob:gateway:gateway-day-frictions` **DECLINED.** No current lane use case requires this gateway change. Reopen when a loop runs lanes through the gateway again.
+**Problem (Gateway acknowledgement is slow)** · `prob:gateway:gateway-day-frictions` **DECLINED.** We know of nobody who runs lanes through the gateway. Reopen when a loop runs lanes through the gateway again.
 
-**Problem (A second loop needs a gateway)** · `prob:gateway:gateway-serve-per-loop` **DECLINED.** No current lane use case requires this gateway change. Reopen when a loop runs lanes through the gateway again.
+**Problem (A second loop needs a gateway)** · `prob:gateway:gateway-serve-per-loop` **DECLINED.** We know of nobody who runs lanes through the gateway. Reopen when a loop runs lanes through the gateway again.
 
-**Problem (Liveness options, atomic request reads and stop records landed, the gwfix2 review residue is carried by no item)** · `prob:gateway:lane-gateway-liveness-frictions` **DECLINED.** No current lane use case requires this gateway change. Reopen when a loop runs lanes through the gateway again.
+**Problem (Liveness options, atomic request reads and stop records landed, the gwfix2 review residue is carried by no item)** · `prob:gateway:lane-gateway-liveness-frictions` **DECLINED.** We know of nobody who runs lanes through the gateway. Reopen when a loop runs lanes through the gateway again.
 
 **Problem (A renamed loop needs its host settings changed)** · `prob:homes:a-loop-rename-runs-its-host-half-from-the-registry-row` **DECLINED.** Name continuity matters only across a rename. Reopen when another loop rename is planned.
 
@@ -1156,7 +1156,7 @@ Boxes are not ready for ordinary work until real rounds meet their limits, keep 
 
 **Problem (The node absence probe sees a process working inside the checkout without naming it)** · `prob:lanes:node-absence-probe-reads-a-process-working-directory` **DECLINED.** The run lock still holds retirement while the run's own processes live, and no orphaned process has been found inside a retired checkout. Reopen when node retirement removes a checkout under a live process.
 
-**Problem (The plan-read refusal for an older saved plan advises a repair that cannot work)** · `prob:lanes:repin-refusal-over-a-pre-move-plan-names-retirement` **DECLINED.** 0.17.0 names settlement, harvest and retirement for the repaired plan shape. No second failing shape is reproducible. Reopen when `plan-read` advises reconciling a plan that cannot be reconciled.
+**Problem (The plan-read refusal for an older saved plan advises a repair that cannot work)** · `prob:lanes:repin-refusal-over-a-pre-move-plan-names-retirement` **DECLINED.** 0.17.0 names settlement, harvest and retirement for the repaired plan shape. No second case is known. Reopen when `plan-read` advises reconciling a plan that cannot be reconciled.
 
 **Problem (The re-pin opens the reservation three times by path with no device and inode identity)** · `prob:lanes:repin-reservation-descriptor-identity` **DECLINED.** The runs root is private to the owner and checked on each open, so no other writer can swap the reservation between reads. Reopen when another identity can write beneath the runs root.
 
@@ -1168,13 +1168,13 @@ Boxes are not ready for ordinary work until real rounds meet their limits, keep 
 
 **Problem (An old run cannot settle or retire)** · `prob:lanes:retire-unrecoverable-settlement-with-retired-programs` **DECLINED.** The historical failure needs a reproducible example. Reopen when a retained run meets both `interrupted-settlement` and an irreconcilable `plan-read` refusal.
 
-**Problem (A refused gateway run still looks busy)** · `prob:lanes:roster-run-sequenceless-refusal-credit` **DECLINED.** No current lane use case requires this gateway change. Reopen when a loop runs lanes through the gateway again.
+**Problem (A refused gateway run still looks busy)** · `prob:lanes:roster-run-sequenceless-refusal-credit` **DECLINED.** We know of nobody who runs lanes through the gateway. Reopen when a loop runs lanes through the gateway again.
 
 **Problem (The run-directory allocation leaves two low review findings)** · `prob:lanes:run-directory-allocation-follow-ups` **DECLINED.** One fixture panics with `remove fresh run fixture` when its removal fails, and one test comment names the mapped error where the test checks the allocator error. A failed removal should be loud, and the comment misleads nobody who reads the test. Reopen when that panic appears in a real run.
 
 **Problem (A started run whose driver died without a report and whose container exited has no route while no interrupted settlement exists)** · `prob:lanes:started-run-dead-driver-exited-container-route` **DECLINED.** The shape was predicted in review and has not been met; every run cut so far was in interrupted settlement, which has a route. Reopen when a run in this shape is found.
 
-**Problem (The suspend-resume drivers keep the suspendok and watchsleep review residuals)** · `prob:lanes:suspend-resume-driver-review-residuals` **DECLINED.** Host drivers have survived long sleeps with correct elapsed times. No residual failure was reproduced. Reopen when a step fails or leaves its child because `/proc/uptime` or the clock could not be read.
+**Problem (The suspend-resume drivers keep the suspendok and watchsleep review residuals)** · `prob:lanes:suspend-resume-driver-review-residuals` **DECLINED.** Host drivers have survived long sleeps with correct elapsed times. None of these issues has been seen in a step. Reopen when a step fails or leaves its child because `/proc/uptime` or the clock could not be read.
 
 **Problem (The census reads rewrite journals through their owners' readers)** · `prob:lanes:the-census-reads-rewrite-journals-through-their-owners-readers` **DECLINED.** No journal has been miscounted and the colliding name is hypothetical. Reopen when the census counts a pending rewrite for a run that does not exist.
 

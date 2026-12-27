@@ -1057,7 +1057,7 @@ The service, the boxed `door-ssh` stub, its box template and the node runner ins
 
 **Problem (The door projection receiver reads the private home through its access ACL mask)** · `prob:door:door-sign-in-receiver-reads-the-private-home-through-its-acl-mask`
 
-**CLOSED (2026-11-13).** The hotfix 7dcbbcc6, makes the receiver admit a loop-owned private home at 0700 without an access ACL, or at 0710 with exactly the mail system's search-only entry, the uid deliberately not compared, default and unreadable ACLs refusing (``test:integration:door-sign-in-receiver-admits-only-private-home-traversal-acl``); a census found no other shipped lane Python exact-mode comparison that reads an object mail provisioning grants. The receiver continues to enforce those forms for access-only publication; its former full-source placement and private renewable copy retired with (`proto:superlooplane:door-access-projection`).
+**CLOSED (2026-11-13).** The hotfix 7dcbbcc6 makes the receiver admit a loop-owned private home at 0700 without an access ACL, or at 0710 with exactly the mail system's search-only entry, the uid deliberately not compared, default and unreadable ACLs refusing (``test:integration:door-sign-in-receiver-admits-only-private-home-traversal-acl``); a census found no other shipped lane Python exact-mode comparison that reads an object mail provisioning grants. The receiver continues to enforce those forms for access-only publication; its former full-source placement and private renewable copy retired with (`proto:superlooplane:door-access-projection`).
 
 **Problem (The launch command's usage states that a round's budget defaults to 3,600 s and is not inherited)** · `prob:lanes:launch-usage-states-the-round-budget-default`
 
