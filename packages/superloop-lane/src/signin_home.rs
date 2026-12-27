@@ -1125,16 +1125,50 @@ fn claude_overview() -> Result<(u8, String)> {
     let mut rows = Vec::new();
     let mut status = 0;
     for row in registry.rows(&owner) {
+        let host = if loop_home::workers_settings::read_host_execution_settings(
+            &owner, &row, None, "claude", None,
+        )
+        .is_ok()
+        {
+            "configured"
+        } else {
+            "review"
+        };
         let name = row.name;
         let home = claude_home(&owner, &name);
         let result = match claude::require_exclusions(&home, &name) {
-            Ok(()) => "ready".to_owned(),
+            Ok(()) => "exclusions-ready".to_owned(),
             Err(error) => {
                 status = 1;
-                error.replace(['\n', '\r'], " ")
+                let reason = error
+                    .strip_prefix("claude-home-path: absent component ")
+                    .map_or_else(
+                        || error.clone(),
+                        |part| format!("claude-home-absent: missing {part}"),
+                    );
+                reason.replace(['\n', '\r'], " ")
             }
         };
-        rows.push(format!("{name} {result}"));
+        let paths = claude_rewrite::spellings(&owner, &name, "destination");
+        let activity = match claude_scan::carriers(&paths) {
+            Ok(0) => "idle",
+            Ok(_) => "incomplete",
+            Err(reason) if reason.starts_with("claude-home-driver-live:") => "busy",
+            Err(_) => "unknown",
+        };
+        let signing = match fs::symlink_metadata(loop_home::custody_tier(&owner, &name)) {
+            Ok(meta) if meta.is_dir() => "custody",
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => "check",
+            _ => "unknown",
+        };
+        let boxed = match crate::read_worker_settings(&owner, &name) {
+            Ok(settings) if settings.backend_argv.contains_key("codex") => "yes",
+            Ok(_) => "no",
+            Err(_) => "unknown",
+        };
+        rows.push(format!(
+            "{name} activity={activity} signing={signing} boxed-codex={boxed} host-claude={host} {result}"
+        ));
     }
     Ok((status, rows.join("\n")))
 }

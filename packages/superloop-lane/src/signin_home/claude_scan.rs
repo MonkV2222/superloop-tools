@@ -9,6 +9,14 @@ fn gone(error: &std::io::Error) -> bool {
     error.kind() == std::io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
 }
 
+pub(super) fn carriers(paths: &[String]) -> Result<usize> {
+    #[cfg(debug_assertions)]
+    if let Some(root) = std::env::var_os("SUPERLOOP_CLAUDE_MOVE_TEST_PROC") {
+        return scan(Path::new(&root), paths);
+    }
+    scan(Path::new("/proc"), paths)
+}
+
 pub(super) fn scan(root: &Path, paths: &[String]) -> Result<usize> {
     let entries = fs::read_dir(root).map_err(|_| "claude-home-driver-unreadable")?;
     let words = paths

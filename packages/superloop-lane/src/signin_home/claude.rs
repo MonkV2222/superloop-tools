@@ -304,11 +304,7 @@ fn findings(
     {
         findings.push(json!({"name":"sandbox-fallback-enabled","field":"/sandbox/failIfUnavailable","expected":true}));
     }
-    for pointer in [
-        "/permissions/deny",
-        "/sandbox/filesystem/denyRead",
-        "/sandbox/filesystem/allowRead",
-    ] {
+    for pointer in RULE_LISTS {
         let required = expected
             .pointer(pointer)
             .and_then(Value::as_array)
@@ -615,6 +611,40 @@ fn merge_rules(
     Ok(())
 }
 
+const RULE_LISTS: [&str; 3] = [
+    "/permissions/deny",
+    "/sandbox/filesystem/denyRead",
+    "/sandbox/filesystem/allowRead",
+];
+
+fn rule_changes(before: Option<&[u8]>, after: Option<&[u8]>) -> Result<Value> {
+    let Some(after) = after else {
+        return Ok(json!({"added":0,"removed":0}));
+    };
+    let parse =
+        |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).map_err(|error| error.to_string());
+    let current = before.map(parse).transpose()?.unwrap_or(Value::Null);
+    let next = parse(after)?;
+    let mut added = 0;
+    for pointer in RULE_LISTS {
+        let old = current
+            .pointer(pointer)
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
+        let new = next
+            .pointer(pointer)
+            .and_then(Value::as_array)
+            .ok_or("claude-home-settings: missing rule list")?;
+        if !new.starts_with(old) {
+            return Err(format!(
+                "claude-home-settings: would replace existing rules in {pointer}"
+            ));
+        }
+        added += new.len() - old.len();
+    }
+    Ok(json!({"added":added,"removed":0}))
+}
+
 pub fn require_exclusions(home: &Path, name: &str) -> Result<()> {
     let owner = crate::caller_home().map_err(|error| error.to_string())?;
     let directory = Directory::open(&owner, home, false)?;
@@ -629,7 +659,9 @@ pub fn require_exclusions(home: &Path, name: &str) -> Result<()> {
         .ok_or_else(|| String::from("claude-home-settings: settings.json absent"))
         .and_then(|bytes| validate_merged_settings(&bytes, &settings))
         .map_err(|reason| {
-            format!("{reason}; run superloop-lane prepare-signin-home --backend claude {name} --reconcile --dry-run then replace --dry-run with --expect-digest HEX")
+            let program = std::env::current_exe()
+                .map_or_else(|_| "STAGE/bin/superloop-lane".to_owned(), |path| routes::shell_word(&path.to_string_lossy()));
+            format!("{reason}; run {program} prepare-signin-home --backend claude {name} --reconcile --dry-run then replace --dry-run with --expect-digest HEX")
         })
 }
 
@@ -868,6 +900,10 @@ pub(super) fn run(args: &[String], check: bool) -> Result<String> {
         .flatten()
         .map(|meta| meta["kind"].clone());
     let mut plan = json!({"charter":options.charter,"charter_link_change":charter_link_change,"charter_kind":charter_kind,"loop":options.name,"home":options.home,"identity":home.as_ref().map(Directory::identity).transpose()?,"create":!exists,"files":changes,"settings_digest":settings.as_ref().map(|bytes| digest(bytes))});
+    plan["rules"] = rule_changes(
+        settings.as_deref(),
+        files.get("settings.json").map(Vec::as_slice),
+    )?;
     let preview_digest = observed_plan_digest(&mut plan, &rows);
     plan["file_digests"] = json!(changes);
     plan["files"] = json!(file_previews(&options.home, &files, &before)?);

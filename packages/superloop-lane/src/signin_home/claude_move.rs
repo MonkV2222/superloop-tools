@@ -150,11 +150,7 @@ fn scan(options: &Options, paths: &[String]) -> Result<usize> {
         &options.name,
         "destination",
     ));
-    #[cfg(debug_assertions)]
-    if let Some(root) = std::env::var_os("SUPERLOOP_CLAUDE_MOVE_TEST_PROC") {
-        return claude_scan::scan(Path::new(&root), &paths);
-    }
-    claude_scan::scan(Path::new("/proc"), &paths)
+    claude_scan::carriers(&paths)
 }
 
 fn rename(

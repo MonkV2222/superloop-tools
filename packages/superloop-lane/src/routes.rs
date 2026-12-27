@@ -335,7 +335,7 @@ pub(super) fn known_hosts(rows: &[Row]) -> String {
     known
 }
 
-fn shell_word(value: &str) -> String {
+pub(crate) fn shell_word(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\"'\"'"))
 }
 

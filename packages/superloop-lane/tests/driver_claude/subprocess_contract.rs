@@ -128,6 +128,10 @@ fn claude_launch_records_charter_observation_forms() {
     );
     let report = String::from_utf8_lossy(&refused.stdout);
     assert!(!report.contains("claude-home-settings: claude-home-settings:"));
+    assert!(
+        report.contains(env!("CARGO_BIN_EXE_superloop-lane")),
+        "{report}"
+    );
     let _locked = nix::fcntl::Flock::lock(
         fs::File::open(stale.config()).expect("home"),
         nix::fcntl::FlockArg::LockExclusiveNonblock,

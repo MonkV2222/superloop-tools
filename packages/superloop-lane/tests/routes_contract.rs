@@ -1171,17 +1171,97 @@ fn claude_home_move_refuses_occupied_live_and_foreign_homes() {
 fn check_claude_overview(root: &tempfile::TempDir) {
     let registry = root.path().join("registry.toml");
     fs::write(&registry, "namespace = \"org.superloop-tools.loophome.registry\"\nversion = [1, 0, 0]\nloops = [{name=\"alpha\",uid=41001,launch=\"dev/alpha\"},{name=\"beta\",uid=41002,launch=\"dev/beta\"}]\n").expect("registry");
-    let survey = Command::new(env!("CARGO_BIN_EXE_superloop-lane"))
-        .env("HOME", root.path())
-        .env("ENTER_LOOP_REGISTRY", registry)
-        .args(["check-signin-home", "--backend", "claude", "--all"])
-        .output()
-        .expect("survey");
-    assert_eq!(survey.status.code(), Some(1), "{survey:?}");
-    let rows = String::from_utf8(survey.stdout).expect("rows");
-    assert!(rows.lines().any(|line| line == "alpha ready"), "{rows}");
-    assert!(rows.lines().any(|line| line.starts_with("beta ")));
+    let alpha = root.path().join(".config/loops/alpha");
+    let workers = alpha.join("workers.toml");
+    fs::write(&workers, "backend_argv = {codex = [\"/bin/codex\"]}\n").expect("settings");
+    fs::set_permissions(&workers, fs::Permissions::from_mode(0o600)).expect("settings mode");
+    let survey = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_superloop-lane"))
+            .env("HOME", root.path())
+            .env("ENTER_LOOP_REGISTRY", &registry)
+            .env(
+                "SUPERLOOP_CLAUDE_MOVE_TEST_PROC",
+                root.path().join("processes"),
+            )
+            .args(["check-signin-home", "--backend", "claude", "--all"])
+            .output()
+            .expect("survey");
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        String::from_utf8(output.stdout).expect("rows")
+    };
+    let rows = survey();
+    assert!(
+        rows.lines()
+            .any(|line| line == "alpha activity=idle signing=check boxed-codex=yes host-claude=review exclusions-ready"),
+        "{rows}"
+    );
+    assert!(
+        rows.lines()
+            .any(|line| line.starts_with("beta activity=idle signing=check boxed-codex=unknown host-claude=review claude-home-absent: ")),
+        "{rows}"
+    );
     assert!(!root.path().join(".config/loops/beta").exists());
+    let process = root.path().join("processes/42");
+    fs::create_dir(&process).expect("process");
+    fs::write(
+        process.join("environ"),
+        format!("CLAUDE_CONFIG_DIR={}/claude\0", alpha.display()),
+    )
+    .expect("process environment");
+    let private = alpha.join("private");
+    fs::create_dir(&private).expect("custody");
+    fs::set_permissions(private, fs::Permissions::from_mode(0o0)).expect("closed tier");
+    let rows = survey();
+    assert!(
+        rows.lines()
+            .any(|line| line == "alpha activity=busy signing=custody boxed-codex=yes host-claude=review exclusions-ready"),
+        "{rows}"
+    );
+    fs::remove_file(process.join("environ")).expect("finished");
+    fs::remove_dir(process).expect("finished process");
+}
+
+fn check_owner_rules(root: &std::path::Path, path: &std::path::Path) {
+    use serde_json::{Value, json};
+    let mut before: Value =
+        serde_json::from_slice(&fs::read(path).expect("settings")).expect("json");
+    let mut paths = vec![
+        "~/.config/gh-loops".to_owned(),
+        "~/.config/gpg-loops".to_owned(),
+        "~/.claude-pure".to_owned(),
+    ];
+    for group in ["archive", "draft", "inbox"] {
+        paths.extend((0..30).map(|id| format!("~/fixture/{group}/{id}")));
+    }
+    let rules = paths
+        .iter()
+        .flat_map(|path| ["Read", "Edit"].map(|tool| format!("{tool}({path}/**)")))
+        .collect::<Vec<_>>();
+    before["permissions"]["deny"] = json!(rules);
+    before["sandbox"]["filesystem"]["denyRead"] = json!([
+        "~/.config/loops",
+        "~/.claude-pure",
+        "~/.config/gh-loops",
+        "~/.config/gpg-loops",
+        "~/.gnupg"
+    ]);
+    fs::write(path, before.to_string()).expect("owner rules");
+    let preview = claude_apply(root, &["--reconcile"]);
+    assert_eq!(preview["plan"]["rules"], json!({"added":1,"removed":0}));
+    let after: Value = serde_json::from_slice(&fs::read(path).expect("merged")).expect("json");
+    assert!(
+        after["permissions"]["deny"]
+            .as_array()
+            .expect("deny")
+            .starts_with(
+                before["permissions"]["deny"]
+                    .as_array()
+                    .expect("owner deny")
+            )
+    );
+    assert_eq!(after["sandbox"], before["sandbox"]);
+    let again = claude_apply(root, &["--reconcile"]);
+    assert_eq!(again["plan"]["rules"], json!({"added":0,"removed":0}));
 }
 
 /// # Panics
@@ -1194,6 +1274,7 @@ fn claude_home_preparation_retains_owner_settings_and_credential() {
     let home = root.path().join(".config/loops/alpha/claude");
     let plan = claude_apply(root.path(), &[]);
     check_claude_overview(&root);
+    check_owner_rules(root.path(), &home.join("settings.json"));
     assert_eq!(plan["report"]["sign_in"], "absent");
     assert!(plan["report"]["findings"].as_array().expect("findings").contains(&serde_json::json!({"name":"sandbox-disabled","field":"/sandbox/enabled","expected":true})));
     assert_eq!(
