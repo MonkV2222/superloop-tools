@@ -382,7 +382,10 @@ fn unenrolled_codex_command_keeps_ordinary_vector() {
             command.env_remove("HOME");
         }
         if matches!(case, "unnamed-home" | "unnamed-unreadable") {
-            command.env("CODEX_HOME", "/codex");
+            let unnamed = harness.root().join("unregistered");
+            fs::create_dir(&unnamed).expect("physical unnamed home");
+            fs::set_permissions(&unnamed, fs::Permissions::from_mode(0o700)).expect("private home");
+            command.env("CODEX_HOME", unnamed);
         }
         if matches!(case, "unassigned-managed" | "unassigned-settings") {
             let managed = harness.home().join(".config/loops/alpha/codex");
@@ -448,7 +451,9 @@ fn unenrolled_codex_command_keeps_ordinary_vector() {
         let run = harness.run_dir("probe");
         assert_eq!(normalize(&harness, &run, &harness.read("argv")), b"exec\n--json\n--skip-git-repo-check\n-C\n$REPO\n-s\nworkspace-write\n-o\n$RUN_DIR/last-message.txt\n-m\nfixture-model\n-\n", "{case}");
         let expected_home = match case {
-            "unnamed-home" | "unnamed-unreadable" => "/codex".to_owned(),
+            "unnamed-home" | "unnamed-unreadable" => {
+                harness.root().join("unregistered").display().to_string()
+            }
             "unassigned-managed" | "unassigned-settings" => harness
                 .home()
                 .join(".config/loops/alpha/codex")
@@ -1150,7 +1155,7 @@ fn bound_roots_prior_shape_refuses_before_child() {
         ]);
         assert!(!result.status.success(), "{prior}: {result:?}");
         assert!(String::from_utf8_lossy(&result.stdout).contains("bound-roots-shape"));
-        assert_eq!(harness.read("argv"), [] as [u8; 0]);
+        assert_eq!(harness.read("argv"), b"");
         assert_eq!(
             fs::read_to_string(run.join("bound-roots.json")).expect("unchanged record"),
             prior.to_string()
@@ -1164,16 +1169,32 @@ fn bound_roots_prior_shape_refuses_before_child() {
 #[test]
 fn bound_roots_survive_config_removal_and_resume() {
     let harness = Harness::new("bound-roots");
-    let settings = harness.home().join(".codex/config.toml");
-    let sibling = harness.root().join("sibling/.git");
+    let home = harness.home().join(".codex");
+    let selected = harness.root().join("selected");
+    fs::rename(&home, &selected).expect("physical home");
+    std::os::unix::fs::symlink(&selected, &home).expect("operator alias");
+    fs::set_permissions(&selected, fs::Permissions::from_mode(0o700)).expect("private home");
+    let settings = home.join("config.toml");
+    let mut grants = vec![harness.root().join("sibling/.git")];
+    for index in 0..60 {
+        let tree = if index % 2 == 0 {
+            ".cache/loops/alpha/tmp/lanes"
+        } else {
+            ".cache/archive/alpha"
+        };
+        grants.push(harness.home().join(tree).join(format!("job-{index}/.git")));
+    }
+    fs::create_dir_all(&grants[2]).expect("live earlier checkout");
+    let alias = harness.root().join("checkout-link");
+    std::os::unix::fs::symlink(&grants[2], &alias).expect("checkout alias");
+    grants.push(alias);
+    let list = serde_json::to_string(&grants).expect("absolute paths");
     fs::write(
         &settings,
-        format!(
-            "[sandbox_workspace_write]\nwritable_roots = ['{}']\n",
-            sibling.display()
-        ),
+        format!("[sandbox_workspace_write]\nwritable_roots = {list}\n"),
     )
-    .expect("root configuration");
+    .expect("session settings");
+    fs::set_permissions(&settings, fs::Permissions::from_mode(0o664)).expect("shared group");
     let result = harness.run(&[
         OsStr::new("-t60"),
         OsStr::new("-nroots"),
@@ -1187,13 +1208,11 @@ fn bound_roots_survive_config_removal_and_resume() {
         serde_json::from_slice(&fs::read(run.join("bound-roots.json")).expect("root record"))
             .expect("root JSON")
     };
-    let expected = serde_json::json!({"schema":1,"roots":[harness.worktree(), sibling]});
-    assert_eq!(read(), expected);
-    fs::write(
-        &settings,
-        "[sandbox_workspace_write]\nwritable_roots = []\n",
-    )
-    .expect("remove root from later configuration");
+    grants.push(harness.worktree().to_owned());
+    grants.sort();
+    let prior = serde_json::json!({"schema":1,"roots":grants});
+    assert_eq!(read(), prior);
+    fs::remove_file(settings).expect("remove settings");
     let result = harness.run(&[
         OsStr::new("-t60"),
         OsStr::new("-nnext"),
@@ -1206,7 +1225,7 @@ fn bound_roots_survive_config_removal_and_resume() {
         OsStr::new("continue"),
     ]);
     assert_eq!(result.status.code(), Some(0), "{result:?}");
-    assert_eq!(read(), expected);
+    assert_eq!(read(), prior);
 }
 
 /// # Panics
@@ -1233,7 +1252,133 @@ fn bound_roots_invalid_config_refuses_before_child() {
             .expect("retained refusal")
             .contains("bound-roots-config-relative")
     );
-    assert_eq!(harness.read("argv"), [] as [u8; 0]);
+    assert_eq!(harness.read("argv"), b"");
+}
+
+fn stage_invalid_settings(harness: &Harness, case: &str, marker: &str) {
+    let home = harness.home().join(".codex");
+    let path = home.join("config.toml");
+    match case {
+        "unsafe" => {
+            fs::set_permissions(&home, fs::Permissions::from_mode(0o777)).expect("unsafe mode");
+        }
+        "malformed" => fs::write(&path, format!("{marker} = [")).expect("parse failure"),
+        "linked" => {
+            let outside = harness.root().join("other");
+            fs::write(&outside, "writable_roots = []").expect("synthetic sibling");
+            std::os::unix::fs::symlink(outside, &path).expect("redirect");
+        }
+        "links" => {
+            let other = harness.root().join("held");
+            fs::write(&other, marker).expect("held bytes");
+            fs::hard_link(other, &path).expect("second name");
+        }
+        "encoding" => fs::write(&path, [0xff]).expect("invalid UTF-8"),
+        "directory" => fs::create_dir(&path).expect("directory"),
+        "shape" => fs::write(
+            &path,
+            format!("[sandbox_workspace_write]\nwritable_roots = '{marker}'\n"),
+        )
+        .expect("wrong list type"),
+        "large" => fs::write(&path, vec![b' '; 4_194_305]).expect("oversized settings"),
+        "fifo" => nix::unistd::mkfifo(&path, nix::sys::stat::Mode::S_IRWXU).expect("pipe"),
+        _ => {
+            let root = match case {
+                "registered" | "registration" | "foreign" => {
+                    let registry = harness.home().join(".config/loops/registry.toml");
+                    let data = fs::read_to_string(&registry).expect("registry");
+                    let row = r#"{ name = "beta", uid = 41002, launch = "dev/neighbour" }"#;
+                    fs::write(registry, data.replace("}]", &format!("}}, {row}]")))
+                        .expect("second registration");
+                    let place = match case {
+                        "registration" => ".config/loops/beta",
+                        "foreign" => ".cache/loops/beta/tmp/lanes",
+                        _ => "dev/neighbour",
+                    };
+                    harness.home().join(place).join(marker)
+                }
+                "hidden" => harness.home().join(".private").join(marker),
+                "cache" => harness.home().join(".cache"),
+                "cache-child" => harness.home().join(".cache/shared"),
+                "private-session" => harness.home().join(".cache/loops/alpha/tmp/session"),
+                "redirect" => {
+                    let keys = harness.home().join(".ssh");
+                    fs::create_dir_all(&keys).expect("fake keys");
+                    let alias = harness.root().join("redirect");
+                    std::os::unix::fs::symlink(keys, &alias).expect("redirected grant");
+                    alias
+                }
+                "keys" => harness.home().join(".gnupg").join(marker),
+                "credentials" => harness.home().join(".ssh").join(marker),
+                "client" => home.join(marker),
+                "system" => Path::new("/etc").join(marker),
+                _ => harness.home().to_owned(),
+            };
+            let roots = serde_json::json!([root]);
+            fs::write(
+                &path,
+                format!("[sandbox_workspace_write]\nwritable_roots = {roots}\n"),
+            )
+            .expect("protected root");
+        }
+    }
+}
+
+/// # Panics
+/// Panics if a redirected or hostile configuration supplies a grant or leaks a marker.
+/// ´test:integration:bound-roots-never-trust-worker-settings´
+#[test]
+fn bound_roots_never_trust_worker_settings() {
+    const MARKER: &str = "fictional-private-marker";
+    for (case, rule) in [
+        ("foreign", "other-loop"),
+        ("registered", "other-loop"),
+        ("keys", "credentials"),
+        ("registration", "other-loop"),
+        ("links", "links"),
+        ("encoding", "encoding"),
+        ("shape", "shape"),
+        ("directory", "type"),
+        ("credentials", "credentials"),
+        ("hidden", "hidden-folder"),
+        ("cache", "cache"),
+        ("cache-child", "cache"),
+        ("private-session", "cache"),
+        ("redirect", "credentials"),
+        ("client", "client"),
+        ("system", "system"),
+        ("account", "home"),
+        ("unsafe", "mode"),
+        ("malformed", "invalid"),
+        ("linked", "link"),
+        ("large", "size"),
+        ("fifo", "type"),
+    ] {
+        let harness = Harness::new(case);
+        stage_invalid_settings(&harness, case, MARKER);
+        let result = harness.run(&[
+            OsStr::new("-t60"),
+            OsStr::new("-nroots"),
+            OsStr::new("hello"),
+        ]);
+        assert!(!result.status.success(), "{case}");
+        let reason = format!("bound-roots-config-{rule}");
+        assert!(
+            String::from_utf8_lossy(&result.stdout).contains(&reason),
+            "{case}"
+        );
+        let run = harness.run_dir("roots");
+        assert!(!run.join("bound-roots.json").exists(), "{case}");
+        assert_eq!(harness.read("argv"), b"");
+        for bytes in [
+            result.stdout,
+            result.stderr,
+            fs::read(run.join("stderr.txt")).expect("refusal"),
+            fs::read(run.join("run-report.txt")).expect("report"),
+        ] {
+            assert!(!String::from_utf8_lossy(&bytes).contains(MARKER), "{case}");
+        }
+    }
 }
 
 /// # Panics

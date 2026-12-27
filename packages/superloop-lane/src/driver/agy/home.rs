@@ -42,7 +42,7 @@ pub(super) fn resolve(arguments: &[OsString]) -> Result<PathBuf, String> {
     }
     // Also reject aliases above the vendor leaf before home preparation
     // can publish a charter through somebody else's registration.
-    super::view::physical(&home)
+    super::launcher::physical(&home)
         .map_err(|error| format!("agy-view-unavailable: registered directory: {error}"))?;
     Ok(home)
 }

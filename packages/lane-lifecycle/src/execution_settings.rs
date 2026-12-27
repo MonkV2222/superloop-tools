@@ -61,12 +61,114 @@ fn priority_words(mut words: Vec<String>, target: i32, marker: Option<&str>) -> 
     words
 }
 
+/// A client launch that only the lifecycle can unwrap and spawn.
+/// Backends may supply protocol arguments and environment edits.
+pub struct Prepared(pub(crate) Command);
+
+impl Prepared {
+    /// Seal an already checked launcher or runtime transport.
+    #[must_use]
+    pub const fn wrap(command: Command) -> Self {
+        Self(command)
+    }
+
+    /// Append one protocol argument.
+    pub fn arg(&mut self, value: impl AsRef<std::ffi::OsStr>) -> &mut Self {
+        self.0.arg(value);
+        self
+    }
+
+    /// Append protocol arguments in order.
+    pub fn args<I, S>(&mut self, values: I) -> &mut Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<std::ffi::OsStr>,
+    {
+        self.0.args(values);
+        self
+    }
+
+    /// Set the working directory.
+    pub fn current_dir(&mut self, dir: impl AsRef<Path>) -> &mut Self {
+        self.0.current_dir(dir);
+        self
+    }
+
+    /// Supply a client setting.
+    pub fn env(
+        &mut self,
+        key: impl AsRef<std::ffi::OsStr>,
+        value: impl AsRef<std::ffi::OsStr>,
+    ) -> &mut Self {
+        self.0.env(key, value);
+        self
+    }
+
+    /// Remove an inherited setting.
+    pub fn env_remove(&mut self, key: impl AsRef<std::ffi::OsStr>) {
+        self.0.env_remove(key);
+    }
+
+    /// Name the selected executable for pinning and evidence.
+    #[must_use]
+    pub fn program(&self) -> &std::ffi::OsStr {
+        self.0.get_program()
+    }
+
+    /// A descriptor mount needs the executable itself without a wrapper.
+    #[must_use]
+    pub fn is_direct(&self) -> bool {
+        self.0.get_args().next().is_none()
+    }
+
+    /// Transport explicit assignments into the isolated launcher.
+    pub fn copy_environment(&self, target: &mut Command) {
+        for (key, value) in self.0.get_envs() {
+            if let Some(value) = value {
+                target.env(key, value);
+            }
+        }
+    }
+
+    /// Start a status probe in a private session with no input.
+    ///
+    /// # Errors
+    /// Returns the launch error before any protocol exchange.
+    pub fn spawn_probe(mut self) -> std::io::Result<std::process::Child> {
+        use std::process::Stdio;
+
+        self.0
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        crate::private_session(&mut self.0);
+        self.0.spawn()
+    }
+
+    /// Complete the existing custody entry after its pinned helper checks.
+    pub fn append_entry_arguments(&self, target: &mut Command) {
+        for (name, value) in self.0.get_envs() {
+            if let Some(value) = value {
+                let mut assignment = name.to_os_string();
+                assignment.push("=");
+                assignment.push(value);
+                target.arg(assignment);
+            }
+        }
+        target.arg(self.program()).args(self.0.get_args());
+    }
+}
+
 /// Resolve the configured backend without a search path or home-derived default.
 ///
 /// # Errors
 ///
 /// Names the missing or malformed selector before a driver allocates run state.
-pub fn command(backend: &str) -> Result<Command, String> {
+pub fn prepare(backend: &str) -> Result<Prepared, String> {
+    command(backend).map(Prepared)
+}
+
+fn command(backend: &str) -> Result<Command, String> {
     let configured = required("LANE_BACKEND_ARGV", "backend_argv")?;
     let mut words = argv(&configured[backend], &format!("backend_argv.{backend}"))?;
     let target = superloop_cli_common::host_priority::current_niceness().ok();

@@ -28,6 +28,92 @@ pub const HIDDEN: &[(&str, &str)] = &[
     (".run", "persistent runtime sockets"),
 ];
 
+/// Placement of a session grant, independent of whether the checkout still exists.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Grant {
+    /// An ordinary dispatch folder.
+    Work,
+    /// This loop’s current lane tree.
+    Lane,
+    /// An unclaimed cache entry retained for cleanup.
+    Retained,
+}
+
+/// Classify a root without requiring it to exist or quoting its source.
+///
+/// # Errors
+/// Names the refused boundary. An unknown loop cannot claim a private lane.
+pub fn session_grant(
+    owner: &Path,
+    name: Option<&str>,
+    root: &Path,
+    foreign: &[PathBuf],
+) -> Result<Grant, &'static str> {
+    if !root.is_absolute() {
+        return Err("relative");
+    }
+    if root
+        .components()
+        .any(|part| part == std::path::Component::ParentDir)
+    {
+        return Err("traversal");
+    }
+    let overlaps = foreign.iter().any(|place| {
+        root.starts_with(place) || (!owner.starts_with(root) && place.starts_with(root))
+    });
+    if overlaps {
+        return Err("other-loop");
+    }
+    if owner.starts_with(root) {
+        return Err("home");
+    }
+    let system = [
+        "/dev", "/sys", "/proc", "/usr", "/etc", "/run", "/boot", "/root", "/bin", "/sbin", "/lib",
+        "/lib64",
+    ];
+    if ["/tmp", "/var", "/home", "/opt", "/srv", "/mnt"]
+        .iter()
+        .any(|base| root == Path::new(base))
+        || (system.iter().any(|base| root.starts_with(base)) && !root.starts_with("/run/media"))
+        || root == Path::new("/run/media")
+    {
+        return Err("system");
+    }
+    let Ok(relative) = root.strip_prefix(owner) else {
+        return Ok(Grant::Work);
+    };
+    if let Some(name) = name {
+        let partition = Path::new(CACHE).join(name);
+        if relative.starts_with(partition.join(LANES)) {
+            return Ok(Grant::Lane);
+        }
+        if relative.starts_with(partition) {
+            return Err("cache");
+        }
+    }
+    if let Ok(tail) = relative.strip_prefix(".cache") {
+        return if tail.components().nth(1).is_some() {
+            Ok(Grant::Retained)
+        } else {
+            Err("cache")
+        };
+    }
+    if relative.starts_with(REGISTERED) || relative.starts_with(EVIDENCE) {
+        return Err("registration");
+    }
+    if HIDDEN.iter().any(|(leaf, _)| relative.starts_with(leaf)) {
+        return Err("credentials");
+    }
+    if relative
+        .iter()
+        .next()
+        .is_some_and(|leaf| leaf.as_encoded_bytes().starts_with(b"."))
+    {
+        return Err("hidden-folder");
+    }
+    Ok(Grant::Work)
+}
+
 /// A writable return, with a specific purpose for the launcher.
 #[derive(Debug)]
 pub struct View {
@@ -150,6 +236,60 @@ mod tests {
         assert!(super::plan(owner, &client, &work, run).is_ok());
         let foreign = owner.join(".cache/loops/beta/tmp/lanes/job");
         assert!(super::plan(owner, &client, &foreign, run).is_err());
+        let legacy = owner.join(".cache/archive/alpha/removed/.git");
+        for (root, grant) in [
+            (&work, super::Grant::Lane),
+            (&legacy, super::Grant::Retained),
+        ] {
+            assert_eq!(
+                super::session_grant(owner, Some("alpha"), root, &[]),
+                Ok(grant)
+            );
+            assert_eq!(
+                super::session_grant(owner, Some("beta"), root, &[work.clone(), legacy.clone()]),
+                Err("other-loop")
+            );
+        }
+        let collision = work.join("beta");
+        assert_eq!(
+            super::session_grant(
+                owner,
+                Some("alpha"),
+                &collision,
+                std::slice::from_ref(&foreign)
+            ),
+            Ok(super::Grant::Lane)
+        );
+        assert_eq!(
+            super::session_grant(owner, Some("alpha"), &foreign, &[]),
+            Ok(super::Grant::Retained)
+        );
+        let partition = owner.join(super::CACHE).join("alpha");
+        for blocked in [
+            owner.join(".cache"),
+            owner.join(".cache/shared"),
+            owner.join(super::CACHE),
+            partition.clone(),
+            partition.join("cache/client"),
+            partition.join("tmp"),
+            partition.join("tmp/files/file"),
+            partition.join("tmp/session"),
+        ] {
+            assert_eq!(
+                super::session_grant(owner, Some("alpha"), &blocked, &[]),
+                Err("cache")
+            );
+        }
+        let older = owner.join(".cache/archive/removed");
+        assert_eq!(
+            super::session_grant(owner, Some("alpha"), &older, &[]),
+            Ok(super::Grant::Retained)
+        );
+        let keys = owner.join(".ssh");
+        let crossing = work.join("../../../../../../.ssh");
+        for root in [&keys, &crossing] {
+            assert!(super::session_grant(owner, Some("alpha"), root, &[]).is_err());
+        }
         assert!(super::HIDDEN.iter().all(|(_, why)| !why.is_empty()));
     }
 }

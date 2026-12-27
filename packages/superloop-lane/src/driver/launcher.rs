@@ -1,13 +1,15 @@
-//! Construct each view anew. Only the checked shell may release the client.
+//! Host launch boundary. Keep the executable vector here and verify every isolated return.
 use std::fs::File;
 use std::io::{self, Read as _};
 use std::os::fd::AsRawFd as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt as _;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Child, Command};
 use std::time::Duration;
 
+use lane_lifecycle::Prepared;
 use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
 
 // Only fixed system tools run before the last exec. Pass arbitrary paths as
@@ -272,26 +274,181 @@ fn sibling_controls(command: &mut Command, selected: &Path) -> Result<(), String
     Ok(())
 }
 
-pub(super) fn command(selected: &Path, cwd: &Path, run: &Path) -> Result<(Command, Proof), String> {
+/// Keep the installed vector at the launch boundary. Claude and Codex
+/// still use their existing host paths until each has a verified view.
+pub(super) enum Client {
+    Agy,
+    Claude,
+    Codex,
+}
+
+impl Client {
+    const fn name(&self) -> &'static str {
+        match self {
+            Self::Agy => "agy",
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+        }
+    }
+
+    #[allow(clippy::disallowed_methods)]
+    fn configured(&self) -> Result<Prepared, String> {
+        lane_lifecycle::execution_settings::prepare(self.name())
+    }
+
+    pub(super) fn program(&self) -> Option<std::ffi::OsString> {
+        self.configured()
+            .ok()
+            .map(|command| command.program().to_owned())
+    }
+}
+
+// These existing routes deliberately have no filesystem plan yet.
+#[allow(clippy::disallowed_methods)]
+pub(super) const fn prepare_transport(command: Command) -> Prepared {
+    Prepared::wrap(command)
+}
+
+pub(super) fn claude() -> Result<Prepared, String> {
+    Client::Claude.configured()
+}
+
+pub(super) fn codex() -> Result<Prepared, String> {
+    Client::Codex.configured()
+}
+
+#[allow(unsafe_code)]
+fn set_vendor_umask(command: &mut Command) {
+    // SAFETY: the child hook captures nothing and calls only async-signal-safe umask.
+    unsafe {
+        command.pre_exec(|| {
+            nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(0o077));
+            Ok(())
+        });
+    }
+}
+
+#[allow(clippy::disallowed_methods)]
+pub(super) fn preflight(command: Prepared) -> io::Result<Child> {
+    command.spawn_probe()
+}
+
+#[allow(clippy::disallowed_methods)]
+pub(super) fn entered_vendor_command(
+    vendor: &Prepared,
+    entry: &Path,
+    loop_name: &str,
+    cwd: &Path,
+    home: &Path,
+) -> Prepared {
+    let mut wrapped = entry_prefix(entry, loop_name, cwd, home);
+    vendor.append_entry_arguments(&mut wrapped);
+    Prepared::wrap(wrapped)
+}
+
+fn entry_prefix(entry: &Path, loop_name: &str, cwd: &Path, home: &Path) -> Command {
+    let mut wrapped = Command::new(entry);
+    wrapped
+        .args([
+            "enter",
+            loop_name,
+            "--",
+            "/usr/bin/sh",
+            "-c",
+            "cd \"$1\" || exit 2; client=$2; socat=$3; shift 3; client_hash=$(/usr/bin/sha256sum \"$client\") || exit 2; socat_hash=$(/usr/bin/sha256sum \"$socat\") || exit 2; if [ \"${client_hash%% *}\" != 74c5538dddbdbacc701f55ada9b49f5b28790929678fcefe7e2e0c0331e48eb2 ] || [ \"${socat_hash%% *}\" != e29926706abe1df3580a466eeb3712fdab2c5d77419051ca3166ec724d0c8764 ]; then printf 'claude-custody-pin-digest: bound program changed\\n' >&2; exit 2; fi; exec \"$@\"",
+            "sh",
+        ])
+        .arg(cwd)
+        .arg(home.join(".local/lib/claude-pinned/2.1.355/claude"))
+        .arg(home.join(".local/lib/sandbox-pinned/socat-1.8.1.1/socat"))
+        .arg("/usr/bin/env");
+    wrapped.current_dir("/");
+    wrapped
+}
+
+// A backend can populate the wrapper before the client is attached.
+pub(super) struct Environment<'a>(&'a mut Command);
+
+impl Environment<'_> {
+    pub(super) fn env(
+        &mut self,
+        key: impl AsRef<std::ffi::OsStr>,
+        value: impl AsRef<std::ffi::OsStr>,
+    ) -> &mut Self {
+        self.0.env(key, value);
+        self
+    }
+}
+
+/// The backend supplies its session files and prepares the environment.
+/// The executable and proof channel stay under launcher control.
+pub(super) struct HostView<'a> {
+    pub(super) client: Client,
+    pub(super) home: &'a Path,
+    pub(super) cwd: &'a Path,
+    pub(super) run: &'a Path,
+    pub(super) settings: &'a Path,
+    pub(super) environment: fn(&mut Environment<'_>, &Path, &Path) -> Result<(), String>,
+}
+
+fn hidden_controls(
+    command: &mut Command,
+    owner: &Path,
+    view: &HostView<'_>,
+    charter: &Path,
+    program: &Path,
+) {
+    for (leaf, _) in loop_home::worker_view::HIDDEN {
+        if !view.home.starts_with(owner.join(leaf))
+            && !charter.starts_with(owner.join(leaf))
+            && !view.cwd.starts_with(owner.join(leaf))
+            && !view.run.starts_with(owner.join(leaf))
+            && !program.starts_with(owner.join(leaf))
+        {
+            command.arg("absent").arg(owner.join(leaf));
+        }
+    }
+}
+
+fn clean_root(view: &HostView<'_>) -> Result<Command, String> {
+    let mut command = empty_root();
+    let nice_target = command.get_envs().find_map(|(name, value)| {
+        (name == "SUPERLOOP_NICE_TARGET")
+            .then(|| value.map(std::ffi::OsStr::to_owned))
+            .flatten()
+    });
+    command.env_clear();
+    (view.environment)(&mut Environment(&mut command), view.home, view.run)?;
+    if let Some(value) = nice_target {
+        command.env("SUPERLOOP_NICE_TARGET", value);
+    }
+    Ok(command)
+}
+
+pub(super) fn launch(view: &HostView<'_>) -> Result<(Prepared, Proof), String> {
+    let selected = view.home;
+    let cwd = view.cwd;
+    let run = view.run;
     let owner = std::env::var_os("HOME")
         .map(std::path::PathBuf::from)
         .ok_or_else(|| unavailable("missing account root"))?;
     let plan = loop_home::worker_view::plan(&owner, selected, cwd, run).map_err(unavailable)?;
-    let vendor = lane_lifecycle::execution_settings::command("agy")?;
-    let program = Path::new(vendor.get_program());
-    if program.file_name().is_none_or(|name| name != "agy") || vendor.get_args().len() != 0 {
-        return Err(unavailable("configure a direct absolute agy executable"));
+    let client = view.client.name();
+    if selected.file_name().is_none_or(|name| name != client) {
+        return Err(unavailable("client and registered folder disagree"));
+    }
+    let vendor = view.client.configured()?;
+    let program = Path::new(vendor.program());
+    if program.file_name().is_none_or(|name| name != client) || !vendor.is_direct() {
+        return Err(unavailable(format!(
+            "configure a direct absolute {client} executable"
+        )));
     }
     if !Path::new("/usr/bin/bwrap").is_file() {
         return Err(unavailable("install bubblewrap with descriptor mounts"));
     }
-    let mut command = empty_root();
-    super::isolated_environment(&mut command, selected, run)?;
-    for (key, value) in vendor.get_envs() {
-        if let Some(value) = value {
-            command.env(key, value);
-        }
-    }
+    let mut command = clean_root(view)?;
+    vendor.copy_environment(&mut command);
     let mut mounts = Mounts::default();
     let checkout = mounts
         .pin(&mut command, &plan.work, true)
@@ -307,11 +464,11 @@ pub(super) fn command(selected: &Path, cwd: &Path, run: &Path) -> Result<(Comman
         .pin(&mut command, &charter, false)
         .map_err(unavailable)?;
     mounts
-        .pin(&mut command, &run.join("agy-session-settings.json"), false)
+        .pin(&mut command, view.settings, false)
         .map_err(unavailable)?;
     if !loop_home::worker_view::separate_program(&owner, program) {
         return Err(unavailable(format!(
-            "select a separate installed agy executable: {}",
+            "select a separate installed {client} executable: {}",
             program.display()
         )));
     }
@@ -340,16 +497,7 @@ pub(super) fn command(selected: &Path, cwd: &Path, run: &Path) -> Result<(Comman
         .arg(child.as_raw_fd().to_string())
         .args(mounts.checks);
     sibling_controls(&mut command, selected)?;
-    for (leaf, _) in loop_home::worker_view::HIDDEN {
-        if !selected.starts_with(owner.join(leaf))
-            && !charter.starts_with(owner.join(leaf))
-            && !cwd.starts_with(owner.join(leaf))
-            && !run.starts_with(owner.join(leaf))
-            && !program.starts_with(owner.join(leaf))
-        {
-            command.arg("absent").arg(owner.join(leaf));
-        }
-    }
+    hidden_controls(&mut command, &owner, view, &charter, program);
     command
         .arg("absent")
         .arg(loop_home::registry_path(None, &owner))
@@ -366,8 +514,9 @@ pub(super) fn command(selected: &Path, cwd: &Path, run: &Path) -> Result<(Comman
     loop_home::CommandDescriptors::inherit(pins)
         .and_then(|descriptors| descriptors.configure(&mut command))
         .map_err(unavailable)?;
+    set_vendor_umask(&mut command);
     Ok((
-        command,
+        prepare_transport(command),
         Proof {
             channel: parent,
             _outside: outside,
@@ -377,6 +526,33 @@ pub(super) fn command(selected: &Path, cwd: &Path, run: &Path) -> Result<(Comman
 
 #[cfg(test)]
 mod tests {
+    /// # Panics
+    /// Panics if the fixture cannot be made or a changed bound program reaches its child.
+    /// ´test:unit:entered-claude-pin-digest-refuses-a-changed-program´
+    #[test]
+    fn entered_claude_pin_digest_refuses_a_changed_program() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().expect("fixture root");
+        let entry = root.path().join("entry");
+        fs::write(&entry, b"#!/bin/sh\nshift 3\nexec \"$@\"\n").expect("entry stub");
+        fs::set_permissions(&entry, fs::Permissions::from_mode(0o700)).expect("entry mode");
+        let client = root.path().join(".local/lib/claude-pinned/2.1.355/claude");
+        let socat = root
+            .path()
+            .join(".local/lib/sandbox-pinned/socat-1.8.1.1/socat");
+        for path in [&client, &socat] {
+            fs::create_dir_all(path.parent().expect("pin parent")).expect("pin directory");
+            fs::write(path, b"changed pin").expect("pin stub");
+        }
+        let output = super::entry_prefix(&entry, "alpha", root.path(), root.path())
+            .arg("/usr/bin/true")
+            .output()
+            .expect("entered stub");
+        assert_eq!(output.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("claude-custody-pin-digest"));
+    }
+
     /// ´claim:superlooplane:resolver-service-needs-a-direct-fallback´
     /// ´test:unit:resolver-service-needs-a-direct-fallback´
     #[test]

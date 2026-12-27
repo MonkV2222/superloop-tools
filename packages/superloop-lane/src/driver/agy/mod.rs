@@ -1,15 +1,13 @@
 #![doc = include_str!("README.md")]
 
 mod home;
-mod view;
 
 use std::ffi::OsString;
 use std::fs;
 use std::io::{Read as _, Write as _};
 use std::os::fd::{AsRawFd as _, OwnedFd};
-use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Child;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -18,6 +16,7 @@ use nix::sys::stat::{Mode, SFlag, fchmod, fstatat, mkdirat};
 use nix::unistd::{UnlinkatFlags, unlinkat};
 use serde_json::{Value, json};
 
+use super::launcher;
 pub use lane_lifecycle::Backend;
 pub use lane_lifecycle::{
     Config, LaneResult, TerminalResult, UsageError, fallback_report, fallback_result,
@@ -31,7 +30,7 @@ use lane_lifecycle::{last_complete_line, validate_resume};
 pub struct AgyBackend {
     home: Option<PathBuf>,
     cleanup: Mutex<Vec<PathBuf>>,
-    proof: Mutex<Option<view::Proof>>,
+    proof: Mutex<Option<launcher::Proof>>,
     pure_cwds: Mutex<Vec<PathBuf>>,
 }
 
@@ -319,7 +318,7 @@ fn authority_directory(home: &Path) -> Result<OwnedFd, String> {
 }
 
 fn isolated_environment(
-    command: &mut Command,
+    command: &mut launcher::Environment<'_>,
     selected: &Path,
     run_dir: &Path,
 ) -> Result<(), String> {
@@ -328,12 +327,6 @@ fn isolated_environment(
     let _tmp_fd = ensure_subdir_0700(&root, "agy-tmp")?;
     let runtime = run_dir.join("agy-runtime");
     let tmp = run_dir.join("agy-tmp");
-    let nice_target = command.get_envs().find_map(|(name, value)| {
-        (name == "SUPERLOOP_NICE_TARGET")
-            .then(|| value.map(std::ffi::OsStr::to_owned))
-            .flatten()
-    });
-    command.env_clear();
     for (name, value) in std::env::vars_os() {
         if matches!(
             name.to_str(),
@@ -354,21 +347,7 @@ fn isolated_environment(
         .env("BROWSER", "/usr/bin/false")
         .env("SUPERLOOP_HEADLESS_LANE", "1")
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "1");
-    if let Some(value) = nice_target {
-        command.env("SUPERLOOP_NICE_TARGET", value);
-    }
     Ok(())
-}
-
-#[allow(unsafe_code)]
-fn set_vendor_umask(command: &mut Command) {
-    // SAFETY: the child hook captures nothing and calls only async-signal-safe umask.
-    unsafe {
-        command.pre_exec(|| {
-            nix::sys::stat::umask(Mode::from_bits_truncate(0o077));
-            Ok(())
-        });
-    }
 }
 
 struct PreflightChild(Child);
@@ -380,6 +359,21 @@ impl Drop for PreflightChild {
         let _ignored = self.0.kill();
         let _ignored = self.0.wait();
     }
+}
+
+fn isolated_client(
+    home: &Path,
+    cwd: &Path,
+    run: &Path,
+) -> Result<(lane_lifecycle::Prepared, launcher::Proof), String> {
+    launcher::launch(&launcher::HostView {
+        client: launcher::Client::Agy,
+        home,
+        cwd,
+        run,
+        settings: &run.join("agy-session-settings.json"),
+        environment: isolated_environment,
+    })
 }
 
 fn auth_status(selected: &Path, cwd: &Path, run_dir: &Path) -> Result<(), String> {
@@ -398,20 +392,11 @@ fn auth_status(selected: &Path, cwd: &Path, run_dir: &Path) -> Result<(), String
     }) {
         return Err("agy-auth-absent: no file-backed sign-in".to_owned());
     }
-    let (mut command, proof) = view::command(selected, cwd, run_dir)?;
-    command
-        .args(["login", "--status"])
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    lane_lifecycle::private_session(&mut command);
-
-    set_vendor_umask(&mut command);
-    let child = command.spawn().map_err(|error| {
+    let (mut command, proof) = isolated_client(selected, cwd, run_dir)?;
+    command.args(["login", "--status"]).current_dir(cwd);
+    let child = launcher::preflight(command).map_err(|error| {
         format!("agy-view-unavailable: cannot start isolated preflight: {error}")
     })?;
-    drop(command);
     let mut child = PreflightChild(child);
     proof.confirm()?;
     let mut stderr = child
@@ -516,9 +501,7 @@ impl Backend for AgyBackend {
     }
 
     fn program(&self) -> Option<OsString> {
-        lane_lifecycle::execution_settings::command("agy")
-            .ok()
-            .map(|command| command.get_program().to_owned())
+        launcher::Client::Agy.program()
     }
 
     fn execution_evidence(&self) -> Result<Option<Value>, String> {
@@ -534,7 +517,7 @@ impl Backend for AgyBackend {
             .confirm()
     }
 
-    fn command(&self, config: &Config, run_dir: &Path) -> Result<Command, String> {
+    fn command(&self, config: &Config, run_dir: &Path) -> Result<lane_lifecycle::Prepared, String> {
         let home = self.home.as_ref().ok_or("agy-home-unregistered-loop")?;
         self.cleanup
             .lock()
@@ -550,7 +533,7 @@ impl Backend for AgyBackend {
         lane_lifecycle::atomic_write(&session_settings, b"{}\n")
             .map_err(|error| format!("agy session settings: {error}"))?;
         auth_status(home, config.workdir(), run_dir)?;
-        let (mut command, proof) = view::command(home, config.workdir(), run_dir)?;
+        let (mut command, proof) = isolated_client(home, config.workdir(), run_dir)?;
         *self.proof.lock().map_err(|error| error.to_string())? = Some(proof);
         command
             .args([
@@ -563,7 +546,6 @@ impl Backend for AgyBackend {
             ])
             .arg(&session_settings)
             .current_dir(config.workdir());
-        set_vendor_umask(&mut command);
         match config.sandbox().to_str() {
             Some("workspace-write") => {
                 command.args(["--mode", "auto", "--sandbox", "--disable-slash-commands"]);
@@ -930,9 +912,9 @@ mod tests {
         }
         // Model the descriptor of a bind alias without altering the test namespace.
         for path in [&owner, &hidden, &work] {
-            let pin = super::view::physical(path).expect("pin");
+            let pin = super::launcher::physical(path).expect("pin");
             assert_eq!(
-                super::view::check_workspace(&owner, &work, &pin).is_ok(),
+                super::launcher::check_workspace(&owner, &work, &pin).is_ok(),
                 path == &work
             );
         }

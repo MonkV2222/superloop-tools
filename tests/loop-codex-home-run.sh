@@ -672,8 +672,10 @@ assert len(config['skipped_comment_lines']) == 1
 before = pathlib.Path(sys.argv[3]).read_bytes()
 after = pathlib.Path(sys.argv[2]).read_bytes()
 assert after.startswith(before), (before, after)
-assert config['before'].encode() == before
-assert config['after'].encode() == after
+assert config['before'] is None and config['after'] is None
+import hashlib
+assert config['before_sha256'] == hashlib.sha256(before).hexdigest()
+assert config['after_sha256'] == hashlib.sha256(after).hexdigest()
 assert [line for line in after.splitlines() if line.startswith(b'#')] == [b'# owner dispatch roots']
 PY
 python3 - "$TEST_ROOT/repair-again.out" "$REPAIR_HOME/ssh_config" "$TEST_ROOT/repair-loop-stanza" "$TEST_ROOT/repair-explicit-again.out" <<'PY'

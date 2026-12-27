@@ -94,7 +94,132 @@ fn provider_auth_error(events: &[u8]) -> bool {
     })
 }
 
-fn record_bound_roots(config: &Config, run_dir: &Path) -> Result<(), String> {
+fn same_home(first: &Path, second: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    first == second
+        || fs::metadata(first).is_ok_and(|a| {
+            fs::metadata(second).is_ok_and(|b| (a.dev(), a.ino()) == (b.dev(), b.ino()))
+        })
+}
+
+pub(crate) fn loop_places(
+    owner: &Path,
+    runs: Option<&Path>,
+    home: &Path,
+) -> (Option<String>, Vec<PathBuf>) {
+    let source = std::env::var_os("ENTER_LOOP_REGISTRY");
+    let index = loop_home::registry_path(source.as_deref(), owner);
+    let Ok(table) = loop_home::load_registry(&index) else {
+        return (None, Vec::new());
+    };
+    let rows = table.rows(owner);
+    let name = runs
+        .and_then(|path| table.matching_runs_root(owner, path).ok())
+        .or_else(|| {
+            rows.iter()
+                .find(|row| same_home(&crate::signin_home::lane_home(owner, &row.name), home))
+                .map(|row| row.name.clone())
+        });
+    let mut foreign = Vec::new();
+    for row in rows {
+        if Some(row.name.as_str()) != name.as_deref() {
+            if let Some(custom) = table.runs_root(&row.name) {
+                foreign.push(custom.to_owned());
+            }
+            foreign.extend([
+                row.launch,
+                row.home,
+                owner.join(".config/loops").join(&row.name),
+                owner.join(".cache/loops").join(&row.name),
+            ]);
+        }
+    }
+    let physical = foreign
+        .iter()
+        .filter_map(|path| resolved_root(path).ok())
+        .collect::<Vec<_>>();
+    foreign.extend(physical);
+    (name, foreign)
+}
+
+pub(crate) fn classify(
+    owner: &Path,
+    home: &Path,
+    places: &(Option<String>, Vec<PathBuf>),
+    path: &Path,
+) -> Result<loop_home::worker_view::Grant, String> {
+    let (name, foreign) = places;
+    let kind = loop_home::worker_view::session_grant(owner, name.as_deref(), path, foreign);
+    if !owner.starts_with(path)
+        && (home.starts_with(path) || path.starts_with(home))
+        && !matches!(kind, Err("other-loop" | "traversal" | "relative"))
+    {
+        return Err("bound-roots-config-client".into());
+    }
+    kind.map_err(|reason| format!("bound-roots-config-{reason}"))
+}
+
+// A removed checkout can still have a redirected parent.
+pub(crate) fn resolved_root(path: &Path) -> Result<PathBuf, String> {
+    for parent in path.ancestors() {
+        match parent.canonicalize() {
+            Ok(base) if path == parent => return Ok(base),
+            Ok(base) => {
+                let tail = path
+                    .strip_prefix(parent)
+                    .map_err(|_| "bound-roots-config-resolve")?;
+                return Ok(base.join(tail));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if parent.symlink_metadata().is_ok() {
+                    return Err("bound-roots-config-dangling".into());
+                }
+            }
+            Err(_) => return Err("bound-roots-config-resolve".into()),
+        }
+    }
+    Err("bound-roots-config-resolve".into())
+}
+
+// Dispatch selects the loop. A session can retain many earlier lane grants.
+fn session_grants(
+    home: &Path,
+    run_dir: &Path,
+    roots: &mut std::collections::BTreeSet<String>,
+) -> Result<(), String> {
+    let grants = crate::signin_home::codex_roots(home)?;
+    if grants.is_empty() {
+        return Ok(());
+    }
+    let owner = crate::caller_home().map_err(|_| "bound-roots-config-account")?;
+    let runs = run_dir.parent().ok_or("bound-roots-config-runs")?;
+    let places = loop_places(&owner, Some(runs), home);
+    let physical_owner = owner
+        .canonicalize()
+        .map_err(|_| "bound-roots-config-account")?;
+    let physical_home = home
+        .canonicalize()
+        .map_err(|_| "bound-roots-config-client")?;
+    for path in grants {
+        classify(&owner, home, &places, &path)?;
+        let target = resolved_root(&path)?;
+        classify(&physical_owner, &physical_home, &places, &target)?;
+        roots.insert(
+            target
+                .into_os_string()
+                .into_string()
+                .map_err(|_| "bound-roots-config-encoding")?,
+        );
+        roots.insert(
+            path.into_os_string()
+                .into_string()
+                .map_err(|_| "bound-roots-config-encoding")?,
+        );
+    }
+    Ok(())
+}
+
+fn record_bound_roots(config: &Config, run_dir: &Path, home: &Path) -> Result<(), String> {
     let mut roots = std::collections::BTreeSet::new();
     let path = run_dir.join("bound-roots.json");
     if path.exists() {
@@ -114,34 +239,10 @@ fn record_bound_roots(config: &Config, run_dir: &Path) -> Result<(), String> {
             roots.insert(root.to_owned());
         }
     }
-    let home = CodexBackend.config_dir();
-    if let Some(home) = home {
-        let source = match fs::read_to_string(home.join("config.toml")) {
-            Ok(source) => source,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(error) => return Err(format!("bound-roots-config: {error}")),
-        };
-        let value: toml::Value =
-            toml::from_str(&source).map_err(|error| format!("bound-roots-config: {error}"))?;
-        if let Some(configured) = value
-            .get("sandbox_workspace_write")
-            .and_then(|table| table.get("writable_roots"))
-        {
-            for root in configured.as_array().ok_or("bound-roots-config-shape")? {
-                let root = root.as_str().ok_or("bound-roots-config-shape")?;
-                if !Path::new(root).is_absolute() {
-                    return Err("bound-roots-config-relative".into());
-                }
-                roots.insert(root.to_owned());
-            }
-        }
-    }
-    roots.insert(
-        std::path::absolute(config.workdir())
-            .map_err(|error| format!("bound-roots-workdir: {error}"))?
-            .to_string_lossy()
-            .into_owned(),
-    );
+    let checkout = std::path::absolute(config.workdir())
+        .map_err(|error| format!("bound-roots-workdir: {error}"))?;
+    session_grants(home, run_dir, &mut roots)?;
+    roots.insert(checkout.to_str().ok_or("bound-roots-workdir")?.to_owned());
     let record = serde_json::json!({"schema":1,"roots":roots});
     let bytes =
         serde_json::to_vec(&record).map_err(|error| format!("bound-roots-write: {error}"))?;
@@ -210,9 +311,7 @@ impl Backend for CodexBackend {
     }
 
     fn program(&self) -> Option<OsString> {
-        lane_lifecycle::execution_settings::command("codex")
-            .ok()
-            .map(|command| command.get_program().to_owned())
+        super::launcher::Client::Codex.program()
     }
 
     fn execution_evidence(&self) -> Result<Option<serde_json::Value>, String> {
@@ -248,7 +347,7 @@ impl Backend for CodexBackend {
         }
     }
 
-    fn command(&self, config: &Config, run_dir: &Path) -> Result<Command, String> {
+    fn command(&self, config: &Config, run_dir: &Path) -> Result<lane_lifecycle::Prepared, String> {
         if self.boxed_runtime() {
             let run_root = std::env::var_os("LANE_RUN_DIR")
                 .ok_or("LANE_RUN_DIR is absent for boxed runtime")?;
@@ -282,7 +381,7 @@ impl Backend for CodexBackend {
                 runtime_environment(&environment_bytes)
                     .map_err(|error| format!("{}: {error}", environment_path.display()))?,
             );
-            return Ok(command);
+            return Ok(super::launcher::prepare_transport(command));
         }
         let codex_home = self
             .config_dir()
@@ -326,8 +425,8 @@ impl Backend for CodexBackend {
                 }
             }
         }
-        record_bound_roots(config, run_dir)?;
-        let mut command = lane_lifecycle::execution_settings::command("codex")?;
+        record_bound_roots(config, run_dir, &codex_home)?;
+        let mut command = super::launcher::codex()?;
         command
             .args(["exec", "--json", "--skip-git-repo-check"])
             .arg("-C")

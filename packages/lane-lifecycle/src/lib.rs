@@ -24,6 +24,7 @@ use nix::libc;
 use nix::sys::signal::{SigSet, Signal};
 
 pub mod execution_settings;
+pub use execution_settings::Prepared;
 mod model_selection;
 pub use model_selection::{ModelSource, ResolvedSeries};
 mod observation;
@@ -273,7 +274,7 @@ pub trait Backend {
     /// # Errors
     ///
     /// Names the program or backend-specific configuration that refused.
-    fn command(&self, config: &Config, run_dir: &Path) -> Result<Command, String>;
+    fn command(&self, config: &Config, run_dir: &Path) -> Result<Prepared, String>;
 
     /// Wait for a mandatory inside check while group cleanup is armed.
     ///
@@ -5017,7 +5018,7 @@ fn run_child(
     let input_path = backend.child_input(config, run_dir, &input_path)?;
     let input = File::open(&input_path)
         .map_err(|error| format!("input {}: {error}", input_path.display()))?;
-    let mut command = backend
+    let Prepared(mut command) = backend
         .command(config, run_dir)
         .map_err(|error| format!("command build: {error}"))?;
     if backend.pool_selection_required()
@@ -6984,6 +6985,7 @@ fn boottime_seconds() -> io::Result<u64> {
 
 #[cfg(test)]
 mod tests {
+    use super::Prepared;
     use crate::dead_pid::DEAD_LOCK_PID;
     use std::ffi::{OsStr, OsString};
     use std::fs;
@@ -7362,7 +7364,7 @@ mod tests {
             None
         }
 
-        fn command(&self, _config: &Config, _run_dir: &Path) -> Result<Command, String> {
+        fn command(&self, _config: &Config, _run_dir: &Path) -> Result<Prepared, String> {
             Err("test backend has no command".into())
         }
 
@@ -7442,8 +7444,8 @@ mod tests {
             fn program(&self) -> Option<OsString> {
                 Some(OsString::from("/usr/bin/true"))
             }
-            fn command(&self, _config: &Config, _run_dir: &Path) -> Result<Command, String> {
-                Ok(Command::new("/usr/bin/true"))
+            fn command(&self, _config: &Config, _run_dir: &Path) -> Result<Prepared, String> {
+                Ok(Prepared(Command::new("/usr/bin/true")))
             }
             fn pool_selection_required(&self) -> bool {
                 true
@@ -7563,7 +7565,7 @@ mod tests {
             fn program(&self) -> Option<OsString> {
                 None
             }
-            fn command(&self, _config: &Config, _run_dir: &Path) -> Result<Command, String> {
+            fn command(&self, _config: &Config, _run_dir: &Path) -> Result<Prepared, String> {
                 panic!("command must not be constructed after child-input refusal")
             }
             fn child_input(
@@ -9045,7 +9047,7 @@ mod tests {
             fn program(&self) -> Option<OsString> {
                 None
             }
-            fn command(&self, _config: &Config, run_dir: &Path) -> Result<Command, String> {
+            fn command(&self, _config: &Config, run_dir: &Path) -> Result<Prepared, String> {
                 let attempt_end = run_dir.join(".attempt-end");
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_millis(100));
@@ -9057,7 +9059,7 @@ mod tests {
                 });
                 let mut command = Command::new("/usr/bin/sleep");
                 command.arg("1");
-                Ok(command)
+                Ok(Prepared(command))
             }
             fn thread_id(&self, _events: &[u8]) -> Option<String> {
                 None
@@ -9152,7 +9154,7 @@ mod tests {
             fn program(&self) -> Option<OsString> {
                 None
             }
-            fn command(&self, _config: &Config, _run_dir: &Path) -> Result<Command, String> {
+            fn command(&self, _config: &Config, _run_dir: &Path) -> Result<Prepared, String> {
                 Err("synthetic command refusal".into())
             }
             fn thread_id(&self, _events: &[u8]) -> Option<String> {
@@ -9273,7 +9275,7 @@ mod tests {
             fn program(&self) -> Option<OsString> {
                 None
             }
-            fn command(&self, _config: &Config, run_dir: &Path) -> Result<Command, String> {
+            fn command(&self, _config: &Config, run_dir: &Path) -> Result<Prepared, String> {
                 let mut command = Command::new("/bin/sh");
                 if self.hard {
                     command
@@ -9281,10 +9283,10 @@ mod tests {
                         .arg("printf '%s\\n' \"$$\" > \"$1\"; exec sleep 30")
                         .arg("sh")
                         .arg(run_dir.join("client-pid"));
-                    return Ok(command);
+                    return Ok(Prepared(command));
                 }
                 command.arg("-c").arg("group=$1; marker=$2; child_group=$3; wait_for_child=$4; read -r stat < /proc/self/stat; set -- $stat; printf '%s\\n' \"$5\" > \"$group\"; (read -r stat < /proc/self/stat; set -- $stat; printf '%s\\n' \"$5\" > \"$child_group.tmp\" && mv \"$child_group.tmp\" \"$child_group\"; sleep 3; printf marker > \"$marker\") & if [ \"$wait_for_child\" = yes ]; then wait; fi").arg("sh").arg(run_dir.join("group")).arg(run_dir.join("marker")).arg(run_dir.join("child-group")).arg(if self.wait { "yes" } else { "no" });
-                Ok(command)
+                Ok(Prepared(command))
             }
             fn thread_id(&self, _events: &[u8]) -> Option<String> {
                 None
@@ -9417,7 +9419,7 @@ mod tests {
             wait: true,
             hard: false,
         };
-        let mut command = backend
+        let Prepared(mut command) = backend
             .command(&group_config.expect("group config"), &fixture.0)
             .expect("group command");
         command.process_group(0);

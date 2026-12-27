@@ -61,6 +61,9 @@ pattern = "SECURITY.md"
 pattern = "Cargo.toml"
 
 [[include.rows]]
+pattern = "clippy.toml"
+
+[[include.rows]]
 pattern = "LICENSE-CODE"
 
 [[include.rows]]
@@ -2473,9 +2476,6 @@ pattern = "packages/superloop-lane/src/driver/agy/home.rs"
 pattern = "packages/superloop-lane/src/driver/agy/mod.rs"
 
 [[include.rows]]
-pattern = "packages/superloop-lane/src/driver/agy/view.rs"
-
-[[include.rows]]
 pattern = "packages/superloop-lane/src/driver/claude/README.md"
 
 [[include.rows]]
@@ -2510,6 +2510,9 @@ pattern = "packages/superloop-lane/src/driver/follow/mod.rs"
 
 [[include.rows]]
 pattern = "packages/superloop-lane/src/driver/follow/tests/mod.rs"
+
+[[include.rows]]
+pattern = "packages/superloop-lane/src/driver/launcher.rs"
 
 [[include.rows]]
 pattern = "packages/superloop-lane/src/driver/mod.rs"

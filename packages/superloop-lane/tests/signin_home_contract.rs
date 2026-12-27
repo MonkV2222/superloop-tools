@@ -262,6 +262,51 @@ fn codex_home_location_findings_never_select_old_homes() {
     );
 }
 
+fn assert_cleanup_roots(fixture: &CodexHomeFixture, path: &std::path::Path, config: &str) {
+    use std::fs;
+    let owner = fixture.root.path();
+    let old = owner.join(".cache/archive/alpha/early/.git");
+    let missing = owner.join(".cache/loops/alpha/tmp/lanes/missing");
+    let live = owner.join(".cache/loops/alpha/tmp/lanes/live");
+    fs::create_dir_all(&old).expect("old checkout");
+    fs::create_dir_all(&live).expect("current checkout");
+    let roots = serde_json::json!([old, missing, live, old]);
+    let varied = config.replace("writable_roots = []", &format!("writable_roots = {roots}"));
+    let invalid = config.replace("writable_roots = []", "writable_roots = [\"/usr\"]");
+    fs::write(path, invalid).expect("system grant");
+    let refusal = fixture.invoke(
+        "check-signin-home",
+        None,
+        nix::unistd::Uid::effective().as_raw(),
+    );
+    assert!(!refusal.status.success());
+    assert!(String::from_utf8_lossy(&refusal.stderr).contains("bound-roots-config-system"));
+    fs::write(path, &varied).expect("session list");
+    let (status, report) = fixture.check();
+    assert_eq!(status, Some(0));
+    assert_eq!(report["cleanup_roots"], serde_json::json!([old, missing]));
+    assert_eq!(fs::read_to_string(path).expect("retained settings"), varied);
+}
+
+fn assert_route_redirects(fixture: &CodexHomeFixture) {
+    use std::fs;
+
+    let expected = fixture.home();
+    let owner = fixture.root.path();
+    let uid = nix::unistd::Uid::effective().as_raw();
+    for leaf in ["ssh_config", "known_hosts.routes"] {
+        let path = expected.join(leaf);
+        let outside = owner.join(leaf);
+        fs::rename(&path, &outside).expect("move route file");
+        std::os::unix::fs::symlink(&outside, &path).expect("redirect");
+        let output = fixture.invoke("check-signin-home", None, uid);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("bound-roots-config-link"));
+        fs::remove_file(&path).expect("unlink");
+        fs::rename(outside, path).expect("restore route file");
+    }
+}
+
 fn assert_root_variations(fixture: &CodexHomeFixture, config_path: &std::path::Path, config: &str) {
     use std::fs;
     let listed = "writable_roots = [\"/lane/clone\"]";
@@ -274,7 +319,7 @@ fn assert_root_variations(fixture: &CodexHomeFixture, config_path: &std::path::P
         serde_json::json!([{
             "label": "config-roots",
             "expected": "writable_roots = []",
-            "actual": listed,
+            "actual": null,
         }])
     );
     fs::write(config_path, config.replace("writable_roots = []\n", "")).expect("absent roots key");
@@ -331,6 +376,9 @@ fn codex_home_keeps_canonical_signin_and_owner_custody() {
     let config_path = expected.join("config.toml");
     let config = fs::read_to_string(&config_path).expect("config");
     assert_root_variations(&fixture, &config_path, &config);
+    assert_cleanup_roots(&fixture, &config_path, &config);
+    assert_route_redirects(&fixture);
+    assert_redirect_refusal(&fixture, &config_path, &config, uid);
     let varied = config
         .replace("writable_roots = []", "writable_roots = [\"/lane/clone\"]")
         .replace(
@@ -349,8 +397,8 @@ fn codex_home_keeps_canonical_signin_and_owner_custody() {
     assert_eq!(
         report["varied_lines"],
         serde_json::json!([
-            {"label": "config-roots", "expected": "writable_roots = []", "actual": "writable_roots = [\"/lane/clone\"]"},
-            {"label": "config-project", "expected": format!("[projects.\"{}\"]", owner.display()), "actual": "[projects.\"/lane/clone\"]"},
+            {"label": "config-roots", "expected": "writable_roots = []", "actual": null},
+            {"label": "config-project", "expected": format!("[projects.\"{}\"]", owner.display()), "actual": null},
         ])
     );
     fs::write(
@@ -389,6 +437,22 @@ fn codex_home_keeps_canonical_signin_and_owner_custody() {
         assert_eq!(refused.status.code(), Some(2));
         assert!(String::from_utf8_lossy(&refused.stderr).contains("sign-in-source:"));
     }
+}
+
+fn assert_redirect_refusal(
+    fixture: &CodexHomeFixture,
+    config_path: &std::path::Path,
+    config: &str,
+    uid: u32,
+) {
+    use std::fs;
+    let sibling = fixture.root.path().join("synthetic-neighbour");
+    fs::write(&sibling, config).expect("synthetic sibling");
+    fs::remove_file(config_path).expect("release configuration");
+    std::os::unix::fs::symlink(&sibling, config_path).expect("redirect");
+    let refusal = fixture.invoke("check-signin-home", None, uid);
+    assert!(!refusal.status.success());
+    fs::remove_file(config_path).expect("release link");
 }
 
 /// # Panics

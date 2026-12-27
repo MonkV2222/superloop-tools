@@ -7,6 +7,7 @@ pub mod agy;
 pub mod claude;
 pub mod codex;
 pub mod follow;
+mod launcher;
 pub mod status;
 
 use std::ffi::OsString;

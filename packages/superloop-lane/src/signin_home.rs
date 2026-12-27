@@ -42,35 +42,41 @@ struct Settings {
     missing: Vec<String>,
     varied: Vec<String>,
     varied_lines: Vec<VariedLine>,
+    cleanup_roots: Vec<PathBuf>,
     locations: Vec<PathBuf>,
 }
 
 struct VariedLine {
     label: String,
     expected: String,
-    actual: Option<String>,
 }
 
-/// The home's first line carrying the varied label's key: after leading whitespace,
-/// `writable_roots` or `trust_level` followed by optional whitespace and `=`, or the
-/// `[projects."` header prefix, kept whole as spelled; `None` when no line carries the key.
-fn varied_line(label: &str, expected: &str, current: &str) -> VariedLine {
-    let prefix = match label {
-        "config-roots" => "writable_roots",
-        "config-project" => "[projects.\"",
-        "config-trust" => "trust_level",
-        _ => "",
+fn session_roots(source: &str) -> Result<Vec<PathBuf>> {
+    let value: toml::Value = toml::from_str(source).map_err(|_| "bound-roots-config-invalid")?;
+    let Some(table) = value.get("sandbox_workspace_write") else {
+        return Ok(Vec::new());
     };
-    let actual = current.lines().find(|line| {
-        line.trim_start()
-            .strip_prefix(prefix)
-            .is_some_and(|suffix| label == "config-project" || suffix.trim_start().starts_with('='))
-    });
-    VariedLine {
-        label: label.into(),
-        expected: expected.into(),
-        actual: actual.map(str::to_owned),
-    }
+    let sandbox = table.as_table().ok_or("bound-roots-config-shape")?;
+    let Some(roots) = sandbox.get("writable_roots") else {
+        return Ok(Vec::new());
+    };
+    roots
+        .as_array()
+        .ok_or("bound-roots-config-shape")?
+        .iter()
+        .map(|item| {
+            let path = PathBuf::from(item.as_str().ok_or("bound-roots-config-shape")?);
+            if !path.is_absolute() {
+                return Err("bound-roots-config-relative".into());
+            }
+            Ok(path)
+        })
+        .collect()
+}
+
+pub(crate) fn codex_roots(home: &Path) -> Result<Vec<PathBuf>> {
+    let held = repair::SelectedHome::hold(home)?;
+    session_roots(&held.read("config.toml")?.unwrap_or_default())
 }
 
 struct Node {
@@ -442,6 +448,7 @@ fn settings(args: &[String], verify: bool) -> Result<Settings> {
         missing,
         varied: Vec::new(),
         varied_lines: Vec::new(),
+        cleanup_roots: Vec::new(),
         locations: Vec::new(),
     })
 }
@@ -821,7 +828,9 @@ fn verify(mut settings: Settings) -> Result<(u8, String)> {
             settings.missing.push(label);
         }
     }
-    let current = text(&settings.home.join("config.toml"));
+    let folder = repair::SelectedHome::hold(&settings.home)?;
+    let current = folder.read("config.toml")?.unwrap_or_default();
+    settings.cleanup_roots = cleanup_candidates(&settings, &current)?;
     if current
         .lines()
         .any(|line| line == "sandbox_mode = \"workspace-write\"")
@@ -841,20 +850,52 @@ fn verify(mut settings: Settings) -> Result<(u8, String)> {
         if !current.lines().any(|existing| existing == line) {
             if matches!(label, "config-roots" | "config-project" | "config-trust") {
                 settings.varied.push(label.into());
-                settings
-                    .varied_lines
-                    .push(varied_line(label, line, &current));
+                settings.varied_lines.push(VariedLine {
+                    label: label.to_owned(),
+                    expected: line.to_owned(),
+                });
             } else {
                 settings.missing.push(label.into());
             }
         }
     }
-    verify_ssh(&mut settings)?;
+    verify_ssh(&mut settings, &folder)?;
     Ok(verification_report(&settings))
 }
 
-fn verify_ssh(settings: &mut Settings) -> Result<()> {
-    let current = text(&settings.home.join("ssh_config"));
+// A cleanup suggestion is never an instruction to remove a checkout.
+fn cleanup_candidates(settings: &Settings, current: &str) -> Result<Vec<PathBuf>> {
+    use crate::driver::codex::{classify, loop_places, resolved_root};
+    use loop_home::worker_view::Grant;
+
+    let places = loop_places(&settings.owner, None, &settings.home);
+    let owner = settings
+        .owner
+        .canonicalize()
+        .map_err(|_| "bound-roots-config-account")?;
+    let home = settings
+        .home
+        .canonicalize()
+        .map_err(|_| "bound-roots-config-client")?;
+    let mut candidates = BTreeSet::new();
+    for path in session_roots(current)? {
+        let kind = classify(&settings.owner, &settings.home, &places, &path)?;
+        let target = resolved_root(&path)?;
+        let physical = classify(&owner, &home, &places, &target)?;
+        if kind == Grant::Retained
+            || physical == Grant::Retained
+            || !target
+                .try_exists()
+                .map_err(|_| "bound-roots-config-resolve")?
+        {
+            candidates.insert(path);
+        }
+    }
+    Ok(candidates.into_iter().collect())
+}
+
+fn verify_ssh(settings: &mut Settings, folder: &repair::SelectedHome) -> Result<()> {
+    let current = folder.read("ssh_config")?.unwrap_or_default();
     if header(settings)
         .lines()
         .any(|line| !current.lines().any(|existing| existing == line))
@@ -866,7 +907,7 @@ fn verify_ssh(settings: &mut Settings) -> Result<()> {
         .join("known_hosts.routes")
         .to_string_lossy()
         .into_owned();
-    if text(&settings.home.join("known_hosts.routes"))
+    if folder.read("known_hosts.routes")?.unwrap_or_default()
         != crate::routes::known_hosts(&settings.routes)
     {
         settings.missing.push("known-hosts".into());
@@ -896,6 +937,11 @@ fn verify_ssh(settings: &mut Settings) -> Result<()> {
 }
 
 fn verification_report(settings: &Settings) -> (u8, String) {
+    let cleanup = if settings.cleanup_roots.is_empty() {
+        String::new()
+    } else {
+        format!(",\"cleanup_roots\":{}", json!(settings.cleanup_roots))
+    };
     let location = if settings.locations.is_empty() {
         String::new()
     } else {
@@ -921,7 +967,7 @@ fn verification_report(settings: &Settings) -> (u8, String) {
     (
         u8::from(!settings.missing.is_empty()),
         format!(
-            "{{\"loop\":{},\"home\":{},\"charter\":{},\"ok\":{},\"missing\":{},\"varied\":{},\"varied_lines\":{}{location}{observation}}}",
+            "{{\"loop\":{},\"home\":{},\"charter\":{},\"ok\":{},\"missing\":{},\"varied\":{},\"varied_lines\":{}{location}{observation}{cleanup}}}",
             json!(settings.name),
             json!(settings.home),
             json!(settings.charter),
@@ -935,7 +981,7 @@ fn verification_report(settings: &Settings) -> (u8, String) {
                     .map(|line| json!({
                         "label": line.label,
                         "expected": line.expected,
-                        "actual": line.actual,
+                        "actual": null,
                     }))
                     .collect::<Vec<_>>()
             )
@@ -1325,7 +1371,6 @@ pub fn agy_home(owner: &Path, loop_name: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::varied_line;
 
     /// The ordinary Codex probe retains the 0.34.0 effort flag.
     /// ´test:unit:ordinary-codex-probe-keeps-effort-flag´
@@ -1334,47 +1379,5 @@ mod tests {
         let line = super::codex_probe_advice("'/owner/codex'", "'/owner/tmp'");
         assert!(line.contains("exec -m MODEL --effort EFFORT -C '/owner/tmp'"));
         assert!(!line.contains("model_reasoning_effort"));
-    }
-
-    /// # Panics
-    /// Panics only if a varied line loses its original spelling or matches another key.
-    /// ´test:unit:varied-line-matches-the-key-and-preserves-the-whole-line´
-    #[test]
-    fn varied_line_matches_the_key_and_preserves_the_whole_line() {
-        let actual = "writable_roots = [\"/lane/clone\"] # owner roots";
-        let detail = varied_line("config-roots", "writable_roots = []", actual);
-        assert_eq!(detail.label, "config-roots");
-        assert_eq!(detail.expected, "writable_roots = []");
-        assert_eq!(detail.actual.as_deref(), Some(actual));
-        let indented = "  writable_roots = [\"/x\"]";
-        assert_eq!(
-            varied_line("config-roots", "writable_roots = []", indented)
-                .actual
-                .as_deref(),
-            Some(indented)
-        );
-        assert!(
-            varied_line(
-                "config-roots",
-                "writable_roots = []",
-                "writable_roots_extra = []"
-            )
-            .actual
-            .is_none()
-        );
-        let header = "[projects.\"/lane/clone\"] # owner project";
-        assert_eq!(
-            varied_line("config-project", "[projects.\"/project\"]", header)
-                .actual
-                .as_deref(),
-            Some(header)
-        );
-        let trust = "trust_level = \"untrusted\"";
-        assert_eq!(
-            varied_line("config-trust", "trust_level = \"trusted\"", trust)
-                .actual
-                .as_deref(),
-            Some(trust)
-        );
     }
 }
