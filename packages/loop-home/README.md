@@ -204,25 +204,82 @@ When a private Claude home has prepared both pin targets and the host has instal
 
 The sticky shared-memory parent admits the switched UID in both rootless entry forms. An owner’s mode-0700 session directory would require a separate access grant for every entered user. A name collision fails closed. With entries stopped, ask the host operator to inspect the exact path without following links and rename a conflicting entry out of the way, or reboot.
 
-**Existing Podman stores.** After installing the new entry, at a quiet boundary before reboot, open a fresh shell with `superloop enter LOOP -- /bin/sh`. Run this guard inside it as the loop account before moving anything. Continue only on `runtime ready`. On refusal leave both children in place and verify the installed entry, loop UID and mode. An old shell can link a child back to itself.
+**Signing before custody.** Before installation each signing loop marked `signing=check` opens its own `superloop enter LOOP -- /bin/sh` and sets `SIGNER` to its approved uppercase signing subkey fingerprint. The entered `USER` supplies the registered name. Run the following in that shell.
+
+```sh
+d=$HOME/.config/gpg-loops/$USER
+[ -n "$SIGNER" ] && [ -d "$d" ] || exit 1
+[ "$(LC_ALL=C stat -c '%u:%a:%F' -- "$d")" = "$(id -u):700:directory" ] || exit 1
+keys=$(gpg --homedir "$d" --batch --with-colons --list-secret-keys "$SIGNER") || exit 1
+printf '%s\n' "$keys" | awk -F: -v signer="$SIGNER" '
+    $1=="ssb" { signing=($2 !~ /^[erdi]$/ && $12 ~ /s/ && $15!="#") }
+    $1=="fpr" && signing && $10==signer { found=1 }
+    END { if(found) print "signer present"
+          exit !found }'
+result=$?
+unset keys
+[ "$result" = 0 ] || exit 1
+```
+
+Expect `signer present`. Share only the outcome. On silence or error stop signing. Have the authorized key holder prepare the registered mode-0700 directory and establish the intended key using (`[ORCHESTRATION-alg:signing:establish-a-loop-signing-key]`) before retrying. Keep the default keyring until a signature through the registered one verifies. After installation ordinary entry always selects this path and the signing bridge refuses an absent directory as `gpg-keyring-absent`.
+
+**Existing Podman stores.** This concerns the loop account on the entry host. SSH accounts on compute nodes and the session owner's boxed store have their own runtimes. Entry starts the loop command under the loop UID. The boxed helper retains the owner’s store. A fresh entry leaves ordinary runtime directories in place. A store can keep both paths in its database. On the same boot the pinned store can still accept new containers. After reboot a stale boot ID can make Podman refuse it. A boxed launch can proceed before this move once the pilot and door checks in the lane guide pass.
+
+After installation, each loop runs these commands for itself at a quiet boundary before reboot. If reboot came first, keep services held for the recovery branch. Hold all users of its store, including services and old shells. Check custom storage settings separately. In a fresh `superloop enter LOOP -- /bin/sh` run the guard below. It must print `runtime ready`. On failure check entry version, loop UID and mode and start over in a fresh entry. An old shell can link a directory to itself.
 
 ```sh
 expected=/dev/shm/superloop-$(id -u)
 [ "$XDG_RUNTIME_DIR" = "$expected" ] || exit 1
 [ "$(realpath -e -- "$expected")" = "$expected" ] || exit 1
-[ "$(stat -c '%u:%a' -- "$expected")" = "$(id -u):700" ] || exit 1
+[ "$(LC_ALL=C stat -c '%u:%a:%F' -- "$expected")" = "$(id -u):700:directory" ] || exit 1
 home=$(realpath -e -- "$HOME") || exit 1
 case "$expected/" in "$home/"*) exit 1 ;; esac
 echo 'runtime ready'
 ```
 
-Inspect `podman info --format '{{.Store.RunRoot}}'` and `podman --log-level=debug info` (“Using tmp dir”). A database can pin both paths. The old `$HOME/.run/libpod/tmp/alive` can then carry the previous boot identity. Overriding the recorded run root on the command line can cause a database mismatch.
+For the default storage layout, run `ls -A -- "$XDG_DATA_HOME"`. Success with no `containers` entry means **no store to move**. Finish here. On a read error or custom storage configuration, verify the actual graph root with the owner before proceeding. An existing `containers` entry calls for inspection. Check for the storage directory before querying Podman because a first query can create a store. Keep the graph root and databases intact. If entry refuses a runtime link, use an authorized maintenance session to inspect `readlink -- "$HOME/.run/PART"` for the named child. Stop for owner review unless the target exactly matches the absolute path in the refusal.
 
-If both paths already use the verified runtime, leave the store alone. Stop for owner review on a mixed layout or a failed inspection. If entry refuses a migrated link, inspect it from an authorized maintenance session with `readlink -- "$HOME/.run/$part"`. Expect exactly the absolute target printed by the refusal. Stop for owner review before correcting any link. If the database names `$HOME/.run/containers` and `$HOME/.run/libpod/tmp`, save the inventory with `podman ps -a`, drain the loop, containers and services before reboot and run `podman system migrate` to stop the pause process. With exclusive access confirm that `$HOME/.run`, `containers` and `libpod` are real loop-owned directories, the two children contain only runtime files and neither backup name exists. Keep `$HOME/.run` itself as a real directory at mode 0700. Entry and the door check that directory.
+**Same boot.** Run `podman info --format '{{.Store.RunRoot}}'` and `podman --log-level=debug info`. Read the `Using tmp dir` line. If both paths use `$XDG_RUNTIME_DIR/containers` and `$XDG_RUNTIME_DIR/libpod/tmp`, finish here. For `$HOME/.run/containers` and `$HOME/.run/libpod/tmp` with both links already present, check the identities below and finish. Stop for owner review on mixed paths or unexpected errors.
 
-For each `part` in `containers` and `libpod`, save the child with `mv -T -n -- "$HOME/.run/$part" "$HOME/.run/$part.before-runtime"`. Before either link, run `test ! -e "$HOME/.run/$part" && test -d "$HOME/.run/$part.before-runtime"` for both children. Stop if either check fails. A no-clobber move can return success without moving anything. Then run `ln -sT -- "$XDG_RUNTIME_DIR/$part" "$HOME/.run/$part"` for each child. Re-enter before starting the engine. Entry creates the two link targets under the verified boot-local directory after every boot. Keep the saved trees and graph root. If the machine already rebooted and the boot ID differs, stop every user of this store before moving either directory. The old pause process is gone after a reboot.
+For those two old paths with real directories, drain containers and stop services. Save `podman ps -a --no-trunc` and `podman images --no-trunc` outside the runtime tree. Expect `podman ps -q` to print nothing and `podman system migrate` to exit 0 and stop the pause process. Set `phase=warm` in this shell. Carry the quiet runtime files including the current boot marker. Empty targets on the same boot can cause `acquiring lock` errors on existing containers even when listing them returns zero.
 
-Check `podman ps -a` against the saved inventory. Stop if containers are missing. For each child, `stat -Lc '%d:%i' "$HOME/.run/$part" "$XDG_RUNTIME_DIR/$part"` should print two equal identities. Stop for operator review on another layout, a foreign link, a name collision or a database refusal. To roll back at a quiet boundary, move only the two links to unused names and restore their corresponding saved directories.
+**If reboot came first.** Before starting any service, try `podman ps -a`. A normal inventory goes through the same-boot checks above. If the error says `current system boot ID differs from cached boot ID` and names both old paths above, compare `cat "$HOME/.run/libpod/tmp/alive"` and `cat /proc/sys/kernel/random/boot_id`. Expect different IDs. Confirm a real reboot, exclusive access and no restarted clients. The previous pause process died at reboot. Skip migration, set `phase=cold` and use the last saved inventory for comparison. Stop on matching IDs, another error, uncertain inventory or concurrent use. Preserve both directories even if the diagnostic suggests deleting them.
+
+**Move only the pinned runtime directories.** Hold exclusive access until verification. Run `LC_ALL=C stat -c '%u:%a:%F' "$HOME/.run" "$HOME/.run/containers" "$HOME/.run/libpod"`. Require three real directories owned by `id -u` and mode 0700 on `.run`. Keep that parent in place. Check both children and both boot destinations for runtime files only. Podman may have created a temporary directory on inspection. Stop for owner review of other data, links, mounts, active processes or occupied backup names. Run this block once in the guarded shell. A no-clobber move can return success without moving anything.
+
+```sh
+set -e
+case "$phase" in warm|cold) ;; *) exit 1 ;; esac
+for part in containers libpod; do
+    src=$HOME/.run/$part
+    dst=$XDG_RUNTIME_DIR/$part
+    test ! -L "$src" && test -d "$src" || exit 1
+    test ! -L "$src.before-runtime" && test ! -e "$src.before-runtime" || exit 1
+    test ! -L "$dst" && test ! -L "$dst.before-runtime" && test ! -e "$dst.before-runtime" || exit 1
+    if test -e "$dst"; then
+        test -d "$dst" || exit 1
+        mv -T -n -- "$dst" "$dst.before-runtime"
+        test ! -e "$dst" || exit 1
+    fi
+    if test "$phase" = warm; then
+        cp -aT -- "$src" "$dst"
+    fi
+done
+for part in containers libpod; do
+    mv -T -n -- "$HOME/.run/$part" "$HOME/.run/$part.before-runtime"
+done
+for part in containers libpod; do
+    src=$HOME/.run/$part
+    test ! -e "$src" && test ! -L "$src" && test -d "$src.before-runtime" || exit 1
+done
+for part in containers libpod; do
+    ln -sT -- "$XDG_RUNTIME_DIR/$part" "$HOME/.run/$part"
+done
+echo 'links ready'
+exit
+```
+
+On `links ready`, re-enter and repeat the guard before starting Podman. Entry creates missing targets on each boot. Run `stat -Lc '%d:%i' "$HOME/.run/$part" "$XDG_RUNTIME_DIR/$part"` for `part=containers` and `part=libpod`. Expect two equal identities for each pair. Expect `podman ps -a --no-trunc` and `podman images --no-trunc` to match the saved IDs. A nonzero exit, refresh error such as `acquiring lock` or missing ID keeps the store on hold. Save diagnostics for owner review even on exit zero. Keep the saved trees. For rollback under exclusive access, preserve the current boot trees, move only verified links to unused names and restore their corresponding saved directories. On partial failure retain all evidence and ask the store owner to reconcile both names before another entry. Check boot identity again before using restored runtime state.
 
 A tiered loop home holds its clone, memory and keys under `private/`, so ordinary entry resolves its `HOME` there; the ensure step keeps that tier present. `verify` uses the same resolution only for a complete home, and skips entry when the ensure step would create, correct or refuse a row.
 
