@@ -766,9 +766,7 @@ We can rely on a passing check when it ran the intended program with realistic p
 
 **Problem (My tests are green and the release check refuses a program call)** · `prob:docs:a-changed-meson-call-re-pins-its-ledger-and-runs-the-dependency-census` **OPEN.** Whoever adds a `Command::new`, even in a test, or changes a Meson call owes a row in the build ledger. Only the test `release-dependency-census` says so. It takes seconds, but it runs in the release suite, so at least six changes met it after all their own checks had passed. Its finding names the row to add. Done when the guide gives the one command that runs this test alone and says when: after any change to a program call or a Meson file, in the same commit.
 
-**Isolate fixture files and shell choice**
-
-**Problem (A build test needs Debian's shell)** · `prob:gates:fixtures-find-the-posix-shell-instead-of-assuming-dash` **OPEN.** On a system without `/usr/bin/dash`, `private_directory_stdin_does_not_inherit_a_second_descriptor` fails although the code under test is right. It is the one test that still names that program. Done when it uses `/bin/sh`, the POSIX shell named in the build ledger, and passes on a system without dash.
+**Isolate fixture files**
 
 **Problem (My test run fills /tmp although I set TMPDIR, and leaves its directories there)** · `prob:gates:lane-fixture-homes-leave-no-temporary-root-behind` **OPEN.** Check empty_loop, resume host installation, short launch sockets and the 159 MB tree left on success. Before the first repair repeated runs left 30 GB in a memory-backed `/tmp`, and other tests then met `Disk quota exceeded (os error 122)`. Permission tests also leave their directories under TMPDIR, and a killed sign-in test leaves `claude-pool-import-*` or `claude-pool-rollback-*` owned by a mapped user, which I cannot delete without `podman unshare` and which makes the next check refuse. Done when a complete passing run with TMPDIR elsewhere leaves no unintended files or processes, classifies literal /tmp callers and confines any short-path exceptions, and leftovers of a killed run do not stop the next.
 

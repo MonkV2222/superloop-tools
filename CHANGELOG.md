@@ -26,6 +26,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - After an interrupted private Claude pool switch, the next authority selection that can take the switch exclusions settles the recorded switch before reading a sign-in. Compatibility: operators need not run `pool-reconcile` first. Wait out a live lease on `pool-reconcile-busy`. A `pool-reconcile` refusal still requires an operator to inspect the journal and resolve the named fault.
 
+- The private directory stdin test now resolves ``/bin/sh`` so it can check descriptor inheritance on systems without dash. Closes ``prob:gates:fixtures-find-the-posix-shell-instead-of-assuming-dash``.
+
 - The private Claude entry also excludes the registered signing and forge directories from shell and file-tool reads.
 
 - Loop entries put XDG_RUNTIME_DIR on boot-cleared storage. Existing Podman databases can keep both previous paths.
@@ -66,7 +68,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Read the plan and backlog beside the installed changelog to see what comes next and find reported problems by the words on screen. Search the installed backlog decisions by an old label to see what happened to it.
 
-- Since 0.31.0, 72 work items entered the backlog and 290 left it. The ten chapters now group 311 remaining items by what can be settled together.
+- Since 0.31.0, 72 work items entered the backlog and 291 left it. The ten chapters now group 310 remaining items by what can be settled together.
 
 ## [0.33.0] - 2026-12-25
 

@@ -2573,7 +2573,8 @@ mod tests {
         let fixture = TempDir::new_in("/tmp").expect("fixture");
         let directory: OwnedFd = fs::File::open(fixture.path()).expect("directory").into();
         let spec = ChildSpec {
-            program: PathBuf::from("/usr/bin/dash"),
+            // The child checks the resolved executable without following links.
+            program: fs::canonicalize("/bin/sh").expect("resolve the POSIX shell"),
             argv: vec![
                 "-c".into(),
                 r#"test -d /proc/self/fd/0 || exit 1
