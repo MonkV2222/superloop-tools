@@ -1147,16 +1147,28 @@ pub mod tests {
     use std::path::PathBuf;
     use std::process::Command;
 
-    // In particular, receive-pack must not start maintenance while we walk
-    // the object files to set their modes and take the fixture manifest.
+    // The test owns configuration and hooks, including maintenance policy.
     fn fixture_git() -> Command {
         let mut git = Command::new("/usr/bin/git");
         git.env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .args(["-c", "receive.autogc=false", "-c", "maintenance.auto=false"]);
+            .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"]);
         git
+    }
+
+    // Fetch on the fixture side. No receive-pack or detached cleanup can race
+    // the mode walk and manifest, even when local transport drops -c settings.
+    fn fixture_fetch(bare: &Path, work: &Path, reference: &str) {
+        fixture_command(
+            fixture_git()
+                .arg("-C")
+                .arg(bare)
+                .args(["fetch", "--no-auto-maintenance", "--no-write-fetch-head"])
+                .arg(work)
+                .arg(reference),
+        );
     }
 
     fn fixture_command(command: &mut Command) -> Vec<u8> {
@@ -1208,9 +1220,13 @@ pub mod tests {
         std::fs::create_dir(preserved.join("inbox")).expect("inbox");
         std::fs::create_dir(preserved.join("outbox")).expect("outbox");
         let bare = sources.join("tools.git");
-        fixture_command(fixture_git().args(["init", "-q", "--bare"]).arg(&bare));
+        fixture_command(
+            fixture_git()
+                .args(["init", "-q", "--bare", "--template="])
+                .arg(&bare),
+        );
         let work = fixture.path().join("work");
-        fixture_command(fixture_git().args(["init", "-q"]).arg(&work));
+        fixture_command(fixture_git().args(["init", "-q", "--template="]).arg(&work));
         std::fs::write(work.join("note"), b"preserved commit\n").expect("note");
         fixture_command(fixture_git().arg("-C").arg(&work).args(["add", "note"]));
         fixture_command(fixture_git().arg("-C").arg(&work).args([
@@ -1244,22 +1260,8 @@ pub mod tests {
             "-qam",
             "lane",
         ]));
-        fixture_command(
-            fixture_git()
-                .arg("-C")
-                .arg(&work)
-                .arg("push")
-                .arg(&bare)
-                .arg("HEAD:refs/heads/lane/R"),
-        );
-        fixture_command(
-            fixture_git()
-                .arg("-C")
-                .arg(&work)
-                .arg("push")
-                .arg(&bare)
-                .arg(format!("{}:refs/seeds/tools", seed.trim())),
-        );
+        fixture_fetch(&bare, &work, "HEAD:refs/heads/lane/R");
+        fixture_fetch(&bare, &work, &format!("{}:refs/seeds/tools", seed.trim()));
         fixture_command(fixture_git().arg("-C").arg(&bare).args([
             "symbolic-ref",
             "HEAD",
@@ -1310,7 +1312,11 @@ pub mod tests {
         let (fixture, plan, settings, mut record, shipped) = collected_preserved_fixture();
         let snapshot = plan.driver_dir.join("preserved/1");
         let unborn = snapshot.join("sources/unborn.git");
-        fixture_command(fixture_git().args(["init", "-q", "--bare"]).arg(&unborn));
+        fixture_command(
+            fixture_git()
+                .args(["init", "-q", "--bare", "--template="])
+                .arg(&unborn),
+        );
         secure_fixture(settings.runs_root.as_deref().expect("runs root"));
         let mut files = Vec::new();
         fixture_manifest(&snapshot, &snapshot, &mut files);
@@ -1535,7 +1541,11 @@ pub mod tests {
         let (_fixture, plan, settings, mut record, _bare) = collected_preserved_fixture();
         let preserved = plan.driver_dir.join("preserved/1");
         let unborn = preserved.join("sources/unborn.git");
-        fixture_command(fixture_git().args(["init", "-q", "--bare"]).arg(&unborn));
+        fixture_command(
+            fixture_git()
+                .args(["init", "-q", "--bare", "--template="])
+                .arg(&unborn),
+        );
         fixture_command(fixture_git().arg("-C").arg(&unborn).args([
             "symbolic-ref",
             "HEAD",
@@ -1602,23 +1612,10 @@ pub mod tests {
                 .env("GIT_COMMITTER_EMAIL", "fixture@invalid"),
         ))
         .expect("foreign object");
-        fixture_command(
-            fixture_git()
-                .arg("-C")
-                .arg(&work)
-                .arg("push")
-                .arg(&bare)
-                .arg(format!("{}:refs/heads/foreign", foreign.trim())),
-        );
-        fixture_command(
-            fixture_git()
-                .arg("-C")
-                .arg(&work)
-                .arg("push")
-                .arg(&bare)
-                .arg(format!("+{}:refs/seeds/tools", foreign.trim())),
-        );
-        record["checkpoints"][0]["bares"][0]["seed"] = json!(foreign.trim());
+        let foreign = foreign.trim();
+        fixture_fetch(&bare, &work, &format!("{foreign}:refs/heads/foreign"));
+        fixture_fetch(&bare, &work, &format!("+{foreign}:refs/seeds/tools"));
+        record["checkpoints"][0]["bares"][0]["seed"] = json!(foreign);
         let preserved = plan.driver_dir.join("preserved/1");
         secure_fixture(&preserved);
         let mut files = Vec::new();
