@@ -1,6 +1,6 @@
 # Backlog of the tools repository · `plan:toolsbacklog:superloop-tools-backlog`
 
-Start with the plan in ``docs/plan.md`` (`reg:toolsbacklog:priorities`) for priorities, decisions and allocations. Find earlier labels in the installed decision record (`rec:backloghistory:dispositions`). The old text is in this file at commit 78ce6c4fa3460ab4526f356e0827c5506761c513. Search here by symptom or diagnostic and in ``CHANGELOG.md`` for completed changes.
+Start with the plan in ``docs/plan.md`` (`reg:toolsbacklog:priorities`) for priorities, decisions and allocations. Find earlier labels in the installed decision record (`rec:backloghistory:dispositions`). Search here by symptom or diagnostic and in ``CHANGELOG.md`` for completed changes.
 
 ## Charter · `sec:toolsbacklog:charter`
 
@@ -54,15 +54,15 @@ We can stop a worker, upgrade and clear old records once we’ve shown that no s
 
 **Protect credentials across all workers**
 
-**Problem (Workers can read other accounts’ credentials)** · `prob:lanes:codex-sandbox-masks-host-credential-directories` **OPEN.** In December 2026 in the 0.33.0 tree, the shell could read sibling loop sign-ins. Claude file rules cover signing and forge stores but omit sibling loop homes. A blanket parent denial also hides the active home. A custom client path or a managed launch can avoid home preparation. Done when a single dispatch boundary protects other loops’ sign-ins, SSH material and custody, signing and forge stores for every launch, refuses a missing boundary and passes shell and file-tool probes with synthetic homes.
+**Problem (Workers can read other accounts’ credentials)** · `prob:lanes:codex-sandbox-masks-host-credential-directories` **OPEN.** A worker’s shell or file tool can read a neighbouring loop’s sign-in without effective exclusions. Claude file rules cover signing and forge stores but omit sibling loop homes. A blanket parent denial also hides the active home. A custom client path or a managed launch can avoid home preparation. Done when a single dispatch boundary protects other loops’ sign-ins, SSH material and custody, signing and forge stores for every launch, refuses a missing boundary and passes shell and file-tool probes with synthetic homes.
 
 **Problem (A retirement preview could hide any read error as `not-visible-to-caller`)** · `prob:lanes:the-retirement-previews-hidden-home-arm-has-its-test-chapter` **OPEN.** Since 0.11.0 a permission denial reading a worker's sign-in projection reports `{"present":null,"visibility":"not-visible-to-caller"}`; no test shows that another error, such as a regular file where the state directory should be, still refuses, or that `--confirm-missing-lease` takes the same arm. Done when both cases are tested.
 
-**Open Question (Claude allowRead can reopen a denied region)** · `open:homes:claude-allow-read-overlap` **ACTIVE.** An owner’s sandbox.filesystem.allowRead can reopen a protected subtree. Ask operations for the entry read probe and SSH wrapper checks of 21 December 2026. Done when preparation refuses overlapping entries by name and a worker probe confirms the protected path stays unreadable.
+**Open Question (Claude allowRead can reopen a denied region)** · `open:homes:claude-allow-read-overlap` **ACTIVE.** An owner’s sandbox.filesystem.allowRead can reopen a protected subtree. Done when preparation refuses overlapping entries by name and a worker probe confirms the protected path stays unreadable.
 
 **Stop the right worker**
 
-**Problem (A stopped Claude step keeps running)** · `prob:lanes:a-stopped-claude-lane-driver-ends-its-vendor-child` **OPEN.** At the first incident eleven bridges lived up to 26 hours after their steps. The host driver now kills its own step group. Private entry creates separate groups and ordinary exit can leave a helper and its socket behind. A detached helper can also leave the host group. A step cgroup would cover separate sessions, but crossing the entry’s UID and container boundaries needs delegated control. Done when both launches collect all step helpers, including adopted zombies outside the group, without consuming another child’s status, remove bridge sockets and name survivors on a bounded deadline. Test a helper outside the group and a client ignoring TERM.
+**Problem (A stopped Claude step keeps running)** · `prob:lanes:a-stopped-claude-lane-driver-ends-its-vendor-child` **OPEN.** A bridge can outlive its step by a day. The host driver now kills its own step group. Private entry creates separate groups and ordinary exit can leave a helper and its socket behind. A detached helper can also leave the host group. A step cgroup would cover separate sessions, but crossing the entry’s UID and container boundaries needs delegated control. Done when both launches collect all step helpers, including adopted zombies outside the group, without consuming another child’s status, remove bridge sockets and name survivors on a bounded deadline. Test a helper outside the group and a client ignoring TERM.
 
 **Problem (A lock can cross a boot or process namespace)** · `prob:watchers:lock-stamps-cross-boot-and-process-boundaries` **OPEN.** Review of the unreleased stamped locks found that start ticks distinguish reused PIDs only within a common boot and PID namespace. A different process can match both fields after reboot or from a container. Done when writers bind both identities, readers compare only evidence from a common scope, inconclusive evidence blocks unsafe recovery and tests change boot and namespace independently.
 
@@ -74,7 +74,7 @@ We can stop a worker, upgrade and clear old records once we’ve shown that no s
 
 **Reconnect after a reboot**
 
-**Problem (After a reboot, podman inside my loop tells me to delete its state)** · `prob:homes:podman-in-an-entry-survives-a-reboot` **OPEN.** On 26 December 2026 a loop kept the stored runtime root after XDG_RUNTIME_DIR changed. New stores use boot-local storage. Existing databases can retain disk paths and refuse with `current system boot ID differs from cached boot ID`. A stale boot ID blocked a fixture even with the new environment. Linking only the two runtime children restored `podman ps -a` with a fresh runtime root. The entry guide preserves both database names. Done when a migrated store survives a reboot, `podman ps -a` succeeds and the operator can verify both runtime paths without deleting any state.
+**Problem (After a reboot, podman inside my loop tells me to delete its state)** · `prob:homes:podman-in-an-entry-survives-a-reboot` **OPEN.** After a reboot a loop can retain the old runtime root despite a change to `XDG_RUNTIME_DIR`. New stores use boot-local storage. Existing databases can retain disk paths and refuse with `current system boot ID differs from cached boot ID`. A stale boot ID blocked a fixture even with the new environment. Linking only the two runtime children restored `podman ps -a` with a fresh runtime root. The entry guide preserves both database names. Done when a migrated store survives a reboot, `podman ps -a` succeeds and the operator can verify both runtime paths without deleting any state.
 
 **Recover a broken home repair**
 
@@ -104,11 +104,11 @@ We can stop a worker, upgrade and clear old records once we’ve shown that no s
 
 **Open Question (How does close-out read a loop's private runs?)** · `open:lanes:close-out-census-private-runs-route` **OPEN.** The owner's `superloop-lane bound-roots --runs-root DIR PATH` cannot open loop-owned 0700 runs of boxed rounds or door checks, reports `bound-roots-lock` and `bound-roots-read` and exits 1 with no verdict on the clone asked about. Decide whether close-out reads through the loop's namespace, as migration does, or passes over runs whose bindings it cannot read and says so. Done when a private bound clone is reported or explicitly marked unreadable and never reported clear.
 
-**Problem (An index rebuild says busy without saying who)** · `prob:docs:index-rebuild-guide-names-live-launch-as-busy` **OPEN.** On 26 November an index rebuild against a stopped door service refused `install-busy` because a launch was still live, and neither the guide nor the refusal says that both must be absent. Done when the guide and the refusal's remedy name the stopped service and the absent launch as separate conditions.
+**Problem (An index rebuild says busy without saying who)** · `prob:docs:index-rebuild-guide-names-live-launch-as-busy` **OPEN.** An index rebuild against a stopped door service refused `install-busy` because a launch was still live, and neither the guide nor the refusal says that both must be absent. Done when the guide and the refusal's remedy name the stopped service and the absent launch as separate conditions.
 
 **Limit retired records** · waits for retention decision
 
-**Problem (Retired records keep lengthening the runs directory)** · `prob:lanes:retired-run-records-are-pruned` **OPEN.** On 2026-12-26 one loop reported 1,170 `.retired-*` entries alongside `.prepare-*.lock` files since October (version unknown). The census lists and sorts every entry. Exercise an interrupted cleanup and a concurrent launch. Done when an agreed retention rule supports a preview and repeatable pruning of eligible records, protects evidence and pending recovery, keeps an occupied lock from being replaced, and measurements show ordinary lookups stay bounded as retirement history grows.
+**Problem (Retired records keep lengthening the runs directory)** · `prob:lanes:retired-run-records-are-pruned` **OPEN.** Retirement records accumulate beside preparation locks without a pruning rule. A runs directory can grow past a thousand retired entries. The census lists and sorts every entry. Exercise an interrupted cleanup and a concurrent launch. Done when an agreed retention rule supports a preview and repeatable pruning of eligible records, protects evidence and pending recovery, keeps an occupied lock from being replaced, and measurements show ordinary lookups stay bounded as retirement history grows.
 
 ### Pick up interrupted work · `sec:toolsbacklog:pick-up-interrupted-work`
 
@@ -120,13 +120,13 @@ We stop here when a loop can find a wait or step by name and both readers can co
 
 **Record each launch by name**
 
-**Problem (After a restart I have no list of work still owed)** · `prob:watchers:launch-records-a-wait` **ACTIVE.** Operations reconstructed nine waits on 2026-12-26 (version unknown). The first implementation slice is underway. Done when launch confirms a durable wait by lane, worker and step or reports refusal, `waits` lists it with the deadline from launch and budget, `seen` takes an ending once and `close` retires resolved work. A pre-boot step without a report shows a local cut when launch is proven. Unknown effects remain visible.
+**Problem (After a restart I have no list of work still owed)** · `prob:watchers:launch-records-a-wait` **ACTIVE.** After restart a loop must reconstruct its outstanding waits. Launch recording is in development. Done when launch confirms a durable wait by lane, worker and step or reports refusal, `waits` lists it with the deadline from launch and budget, `seen` takes an ending once and `close` retires resolved work. A pre-boot step without a report shows a local cut when launch is proven. Unknown effects remain visible.
 
 **Remember waits** · waits for launch records
 
 **Problem (A watch says finished while the work runs)** · `prob:watchers:service-status-refusal-is-not-completion` **OPEN.** After a user-manager reload a transient unit's status query can be refused, and a watch that reads every nonzero `is-active` exit as finished reports completion while the step still runs; after a restart every watch is set up again by hand. Done when a watch tells a refused status from an inactive unit, survives a session restart during a wait and reports one completion once.
 
-**Problem (My waits disappear when the application or host restarts)** · `prob:watchers:a-wait-outlives-its-session` **OPEN.** Operations restarted nine waits and calculated deadlines by hand on 2026-12-26 (version unknown). Done when startup shows outstanding work, one background wait covers host steps, a reader can take a result or defer a live alert, and completion breaks through deferral. Prove rearming after timeout and restart, including recovery after a lost receipt. Keep independent inbox coverage and the existing watcher wherever wake-up is unproved.
+**Problem (My waits disappear when the application or host restarts)** · `prob:watchers:a-wait-outlives-its-session` **OPEN.** A restart loses the wait and leaves the caller to calculate the deadline. Done when startup shows outstanding work, one background wait covers host steps, a reader can take a result or defer a live alert, and completion breaks through deferral. Prove rearming after timeout and restart, including recovery after a lost receipt. Keep independent inbox coverage and the existing watcher wherever wake-up is unproved.
 
 **Problem (A worker awaiting its loop's answer is recorded as stalled)** · `prob:lanes:read-back-wait-is-credited-by-monitor` **OPEN.** Past budget and 120 seconds without new events the monitor records `stalled`, and past four budgets `runaway`; it credits an approved gateway run but not a delivered read-back awaiting its loop's reply, which the budget rule now credits. Done when a delivered read-back's wait counts as progress, recorded apart from the loop's later choice to stop.
 
@@ -138,11 +138,11 @@ We stop here when a loop can find a wait or step by name and both readers can co
 
 **Reconnect to the original job** · waits for run detail
 
-**Problem (After a cut I cannot tell whether a remote check is still running)** · `prob:watchers:register-and-rejoin-detached-work` **OPEN.** On 2026-12-26 server work outlived its host step (version unknown). Done when gates and detached jobs register before submission, the loop checks the original log and ending through an independently authorised route and two reconnections yield one start and one receipt. A refused query, a missing registration or another job’s marker leaves the outcome unknown.
+**Problem (After a cut I cannot tell whether a remote check is still running)** · `prob:watchers:register-and-rejoin-detached-work` **OPEN.** A server job can outlive its host step. Done when gates and detached jobs register before submission, the loop checks the original log and ending through an independently authorised route and two reconnections yield one start and one receipt. A refused query, a missing registration or another job’s marker leaves the outcome unknown.
 
 **Resume once by name** · waits for job registration and run status
 
-**Problem (After a restart I write a continuation letter for every cut step)** · `prob:lanes:an-interrupted-lane-step-is-taken-up-again-by-one-command` **OPEN.** Operations counted ten boots in eleven days and eight steps cut, each sent again under a new name with a hand-written brief, every watcher restarted by hand. A step dies with the session that launched it, and after a wake a driver can meet `codex-rt is not running` before its runtime returns. Done when `continue` by lane, worker and step starts one successor with its wait, recorded model and current roster effort. Show both readers the cut time or last confirmed instant and last event. Retain read-back, require inspection before repeating uncertain work and refuse racing continuations.
+**Problem (After a restart I write a continuation letter for every cut step)** · `prob:lanes:an-interrupted-lane-step-is-taken-up-again-by-one-command` **OPEN.** A restart can force a new brief and watch for each cut step. A step dies with the session that launched it, and after a wake a driver can meet `codex-rt is not running` before its runtime returns. Done when `continue` by lane, worker and step starts one successor with its wait, recorded model and current roster effort. Show both readers the cut time or last confirmed instant and last event. Retain read-back, require inspection before repeating uncertain work and refuse racing continuations.
 
 **Account for sleep**
 
@@ -180,7 +180,7 @@ We stop here when a loop can find a wait or step by name and both readers can co
 
 **Preview the next step** · waits for lane identity and roster
 
-**Problem (I retype the thread and model to start the next step)** · `prob:lanes:step-by-worker-name` **OPEN.** Operations reported about five stops at read-back by 2026-12-26 (versions unknown). One unconfirmed `thread ... not found` followed about 80 rounds and a thread record of about 120 MB. Done when naming the lane and worker previews the recorded run, thread and model, effort from the single estate roster and required declarations including signed-letter status and read-back instructions before dispatch.
+**Problem (I retype the thread and model to start the next step)** · `prob:lanes:step-by-worker-name` **OPEN.** One unconfirmed `thread ... not found` followed about 80 rounds and a thread record of about 120 MB. Done when naming the lane and worker previews the recorded run, thread and model, effort from the single estate roster and required declarations including signed-letter status and read-back instructions before dispatch.
 
 **Separate machine load from failure**
 
@@ -208,7 +208,7 @@ We can widen unattended work once the intended worker gets the right rules, can 
 
 **Redirect retired drivers**
 
-**Problem (A retired driver still accepts old launches)** · `prob:lanes:retired-driver-names-successor` **OPEN.** 37 of 647 reports in a week used `codex-lane` or `claude-lane`. Done when an obsolete installed entry refuses before starting a worker and directs the caller to `superloop driver-host`.
+**Problem (A retired driver still accepts old launches)** · `prob:lanes:retired-driver-names-successor` **OPEN.** Old launch forms still invoke `codex-lane` and `claude-lane`. Done when an obsolete installed entry refuses before starting a worker and directs the caller to `superloop driver-host`.
 
 **Make the first checkout writable**
 
@@ -218,7 +218,7 @@ We can widen unattended work once the intended worker gets the right rules, can 
 
 **Check the instructions at launch**
 
-**Problem (Codex lanes ran two weeks without their charter)** · `prob:lanes:a-codex-launch-checks-its-lane-homes-charter-link` **OPEN.** Preparing a Codex sign-in home links its `AGENTS.md` to the `--charter` path; when the charter moved, three loops' links dangled and their Codex lanes ran without a charter, one for about two weeks, with no warning. `check-signin-home --backend codex LOOP` names it under `missing`, but no launch runs that check. Decide refusal against report: a refusal stops work the day a path moves. Done when a Codex launch refuses or reports a home whose charter link does not reach a readable file.
+**Problem (Codex lanes ran two weeks without their charter)** · `prob:lanes:a-codex-launch-checks-its-lane-homes-charter-link` **OPEN.** Preparing a Codex sign-in home links its `AGENTS.md` to the `--charter` path; moving the charter can leave a dangling link and a worker without instructions or warning. `check-signin-home --backend codex LOOP` names it under `missing`, but no launch runs that check. Decide refusal against report: a refusal stops work the day a path moves. Done when a Codex launch refuses or reports a home whose charter link does not reach a readable file.
 
 **Problem (An unreadable Codex charter override could read as absent)** · `prob:homes:charter-observation-inspection-error-test` **OPEN.** When the metadata of a Codex `AGENTS.override.md` cannot be read, the charter observation records `override_present: null` with `override_error_kind`; no test reaches that arm, so a change that read the error as absence would report no override while one may steer the worker. Done when a test forces the inspection error and holds both fields.
 
@@ -238,13 +238,13 @@ We can widen unattended work once the intended worker gets the right rules, can 
 
 **Problem (Claude preparation accepts a missing worker key)** · `prob:homes:claude-home-preparation-checks-worker-identity` **OPEN.** Claude home preparation succeeds when the worker key that its ssh stanza names is missing, while Codex preparation refuses that absence, so the first node call fails instead. Done when Claude preparation refuses or reports a missing worker identity file by path, as Codex does.
 
-**Open Question (Who supplies a new Claude home’s missing settings?)** · `open:homes:claude-lane-settings-creation-owner` **OPEN.** A new Claude lane home still lacks the automatic allowance for sandboxed shell calls, the default permission mode and the temporary directory, and its first review lane asked approval for every shell call beyond plain reads. `prepare-signin-home --dry-run` reports `owner-settings-drift` but offers no apply, and refuses while a lane carries the home; in nine of twelve homes the drift was merged by hand. Done when creation writes complete settings or names who supplies them, and reported drift has a digest-bound apply.
+**Open Question (Who supplies a new Claude home’s missing settings?)** · `open:homes:claude-lane-settings-creation-owner` **OPEN.** A new Claude lane home still lacks the automatic allowance for sandboxed shell calls, the default permission mode and the temporary directory, and its first review lane asked approval for every shell call beyond plain reads. `prepare-signin-home --dry-run` reports `owner-settings-drift` but offers no apply, and refuses while a lane carries the home; drift needs a manual merge in each home. Done when creation writes complete settings or names who supplies them, and reported drift has a digest-bound apply.
 
 **Problem (The Claude settings byte editor has no exact insertion test)** · `prob:homes:claude-settings-preserves-surrounding-json` **OPEN.** The lane guide says Claude home preparation adds missing entries while preserving the surrounding JSON text, but no test compares bytes after an insertion; the final parse checks only validity, so a reformatted owner file would pass unseen. Done when a case table inserts into owner files that differ in spacing, member order and nesting and asserts every byte outside the insertion unchanged.
 
 **Problem (The Claude sign-in paragraph sits under the Codex route)** · `prob:homes:claude-signin-paragraph-placement` **OPEN.** In the lane guide the Claude home preparation sentences stand inside the Codex sign-in source procedure ``alg:superlooplane:sign-in-source-preparation``, so a reader looking for the Claude route reads Codex rules. Done when the Claude account has its own paragraph and the labelled procedure keeps its meaning.
 
-**Open Problem (The Claude home move's live-driver scan cannot read a desktop host's process environments)** · `open:homes:claude-home-scan-process-evidence` **OPEN.** Before a Claude home or pool move, the scan reads every owner-uid process environment; on a desktop host about 22 are unreadable, so since the October hotfix it guesses from their command lines, misses carriers under other uids and counts bridges falsely. Estate scripts copy the scan to decide whether a home is in use. Done when the scan rests on recorded evidence, such as the run record's driver pid or the home's lock, and a read-only command answers whether a home is carried.
+**Open Problem (The Claude home move's live-driver scan cannot read a desktop host's process environments)** · `open:homes:claude-home-scan-process-evidence` **OPEN.** Before a Claude home or pool move, the scan reads every owner-uid process environment; when some are unreadable it guesses from their command lines, misses carriers under other uids and counts bridges falsely. Done when the scan rests on recorded evidence, such as the run record's driver pid or the home's lock, and a read-only command answers whether a home is carried.
 
 **Measure worker access**
 
@@ -254,7 +254,7 @@ We can widen unattended work once the intended worker gets the right rules, can 
 
 **Problem (A Codex worker may load tool servers its launch never chose)** · `prob:lanes:codex-driver-records-and-bounds-session-tools` **OPEN.** The Claude driver can turn off account plugin sync, connectors and configured tool servers and records what loaded; the Codex driver takes the home's defaults and leaves no record of what a session loaded. Done when the Codex driver records each session's loaded tools and keeps out what the launch did not choose where Codex permits, and an offered but unused tool is reported without counting as contamination.
 
-**Claim (Can account plugins reach a Claude worker?)** · `claim:lanes:a-claude-worker-session-loads-no-account-plugin` **OPEN.** The driver turns off plugin sync, connectors and configured tool servers, and an operations session fell from 32 tools to 24, but no worker session on an account carrying a synced plugin has been read. Done when such a session's start record lists none of the plugin's tools or skills, or the driver records what it could not turn off.
+**Claim (Can account plugins reach a Claude worker?)** · `claim:lanes:a-claude-worker-session-loads-no-account-plugin` **OPEN.** The driver turns off plugin sync, connectors and configured tool servers. One measured session fell from 32 tools to 24, but no worker session on an account carrying a synced plugin has been read. Done when such a session's start record lists none of the plugin's tools or skills, or the driver records what it could not turn off.
 
 **Render instructions once**
 
@@ -274,11 +274,11 @@ We can widen unattended work once the intended worker gets the right rules, can 
 
 **Problem (A launch preview inside the desktop sandbox says the door's directory moved)** · `prob:door:door-generation-check-names-a-namespaced-caller` **OPEN.** A preview refused in two milliseconds with `registered socket directory differs from generation`; nothing had moved: inside the application's user namespace the directory's group reads as the loop's own id, so it differs from the recorded host group. Done when the check reads the caller's uid map first and, inside a user namespace, says so and names the host route.
 
-**On return** · estate activates signed letters
+**On return** · signed-letter activation
 
 **Verify incoming letters**
 
-**Problem (Which worker letters have verified signatures?)** · `prob:lanes:a-worker-reads-its-superloops-letters-only-under-a-good-signature` **PARKED.** A reader that prints a letter only under a good signature, a one-key verifier home and the install switch are built on a review branch and parked; no estate has activated signed letters. Revisit when an estate decides to activate them. Done when the verifier and activation route land with distinct statuses for a broken home, an unusable key and an expired signature, and a signed letter is read through real delivery into a resumed round.
+**Problem (Which worker letters have verified signatures?)** · `prob:lanes:a-worker-reads-its-superloops-letters-only-under-a-good-signature` **PARKED.** Signed letters cannot be used until the verified reader, single-key verifier home and activation switch ship together. Revisit at activation. Done when the verifier and activation route land with distinct statuses for a broken home, an unusable key and an expired signature, and a signed letter is read through real delivery into a resumed round.
 
 ### Publish what was reviewed · `sec:toolsbacklog:publish-what-was-reviewed`
 
@@ -304,15 +304,15 @@ We’re finished when the reviewer and installer can verify the same change and 
 
 **Review the same revision**
 
-**Problem (I copy reports, diffs and branches between checkouts by hand)** · `prob:lanes:review-papers-by-revision` **OPEN.** Operations counted about 25 manual moves by 2026-12-26 (versions unknown). Done when worker and reviewer can find the same papers and pinned revision in separate checkouts even after another push.
+**Problem (I copy reports, diffs and branches between checkouts by hand)** · `prob:lanes:review-papers-by-revision` **OPEN.** Moving papers by hand can leave the reviewer on a different revision. Done when worker and reviewer can find the same papers and pinned revision in separate checkouts even after another push.
 
 **Choose checks for each change** · waits for product owner
 
 **Problem (I change two sentences and have to run every suite)** · `prob:docs:the-verification-section-follows-the-testing-principle` **OPEN.** The guide asks each change to report all workspace tests, and a change of prose to run the census, lint and release suites. A filtered run once missed a failure in the touched package. Which checks must a landing pass, and which must a deploy pass? Done when the product owner decides and the guide distinguishes author, landing and deployment checks for prose, declarations, a package and a changed record, including how to establish an unrelated base failure.
 
-**Problem (A one-line documentation change waits half an hour for the whole check)** · `prob:gates:gate-batteries-are-profiled-and-sized-to-the-change-class` **OPEN.** The whole check took 23 to 32 minutes on a shared 30-processor machine on 26 November, and a red code test stops a pure text change. Known savings: build the lane test program once instead of twice (185 seconds), leave the public cut out for documents (115), and shorten tests that wait out real deadlines, such as the referral test's nine seconds of disk writes. Which checks a kind of change needs is decided in (`prob:docs:the-verification-section-follows-the-testing-principle`). Done when one command picks those checks from the changed files, a documents-only change is checked in under five minutes, and the time of the complete check is written down again after the savings.
+**Problem (A one-line documentation change waits half an hour for the whole check)** · `prob:gates:gate-batteries-are-profiled-and-sized-to-the-change-class` **OPEN.** The whole check took 23 to 32 minutes on a shared 30-processor machine, and a red code test stops a pure text change. Known savings: build the lane test program once instead of twice (185 seconds), leave the public cut out for documents (115), and shorten tests that wait out real deadlines, such as the referral test's nine seconds of disk writes. Which checks a kind of change needs is decided in (`prob:docs:the-verification-section-follows-the-testing-principle`). Done when one command picks those checks from the changed files, a documents-only change is checked in under five minutes, and the time of the complete check is written down again after the savings.
 
-**Problem (I cannot tell whether a red test is mine or an accepted one)** · `prob:gates:recorded-failures-have-a-readable-home` **OPEN.** The whole check is accepted with some fifteen known failures, but their names stand only in a file of a server account. Five are the mail publication tests that want a second group; one, `runner_group_restart_reaps_roster_run`, ends with `replacement skipped TERM forwarding` on that server and has no known cause. Done when the tree lists each accepted failure with its cause and the condition under which it leaves, the check compares names and messages with that list, and the gateway case is either explained or repaired.
+**Problem (I cannot tell whether a red test is mine or an accepted one)** · `prob:gates:recorded-failures-have-a-readable-home` **OPEN.** The full check allows known failures whose names are absent from the tree. Mail publication tests can need a second group. `runner_group_restart_reaps_roster_run` can report `replacement skipped TERM forwarding` for an unknown reason. Done when the tree lists each accepted failure with its cause and the condition under which it leaves, the check compares names and messages with that list, and the gateway case is either explained or repaired.
 
 **Problem (A wrapper change passed its own tests but failed the shell harness)** · `prob:docs:branch-checks-affected-shell-callers` **OPEN.** A copied priority shell fell behind the program in December. Done when the guide directs a branch author changing arguments or output to the relevant shell and contract checks before handoff and the product constant points back to its fixture.
 
@@ -322,7 +322,7 @@ We’re finished when the reviewer and installer can verify the same change and 
 
 **Problem (I install a release and nothing checks who signed it)** · `prob:build:installation-verifies-release-tag-signature` **OPEN.** With `-Drelease_tag` the build checks that the tag is the clean checkout. It does not check the signature or the key, and neither does `superloop-install`. The rule (`rule:deployment:tag-before-install`) leaves that to the person who installs, so an unsigned tag or one signed with another key installs like any other. Done when the installer names the expected publishing key once, and configuration and `superloop-install` refuse an unsigned tag, a damaged signature and another key by name before anything is built or changed.
 
-**Problem (I mistyped a commit while preparing publication)** · `prob:pack:publish-reviewed-revision` **OPEN.** Operations counted at least five caught copying errors by 2026-12-26 (versions unknown). Done when one approved operation checks the reviewed commit, tree and patch, publishes to the required destinations and shows where to continue after an interruption.
+**Problem (I mistyped a commit while preparing publication)** · `prob:pack:publish-reviewed-revision` **OPEN.** Copying publication commands by hand can change the revision or destination. Done when one approved operation checks the reviewed commit, tree and patch, publishes to the required destinations and shows where to continue after an interruption.
 
 **Check the installed package**
 
@@ -338,13 +338,13 @@ We’re finished when the reviewer and installer can verify the same change and 
 
 **Problem (A door update repins runs that are finished)** · `prob:lanes:installer-repin-unmeasured-list-scope` **OPEN.** One door update listed eleven runs to repin, seven of them finished or retired, and the door was down eleven seconds instead of three; a blocked preview always shows an empty list, and a measurement refusal other than two kinds stops the install without naming its run. Done when the list holds only runs that can resume, against each run's own pin, and every refusal names its run.
 
-**Open Problem (A release that only changes the number still costs every loop a step)** · `open:build:a-release-is-light-enough-to-follow-every-deploy` **OPEN.** The version is part of every program, so every file changes. The proxy record of each installation and the door record of each loop must then be renewed, and the release itself needs some forty ledger lines renewed by hand. In December there was almost a release a day. Done when one command makes the version change with its ledger lines, a release that leaves a program's behaviour alone asks nothing of a running loop, and the notes of a release point to the one list of steps instead of repeating it.
+**Open Problem (A release that only changes the number still costs every loop a step)** · `open:build:a-release-is-light-enough-to-follow-every-deploy` **OPEN.** The version is part of every program, so every file changes. The proxy record of each installation and the door record of each loop must then be renewed, and the release itself needs some forty ledger lines renewed by hand. Done when one command makes the version change with its ledger lines, a release that leaves a program's behaviour alone asks nothing of a running loop, and the notes of a release point to the one list of steps instead of repeating it.
 
-**On return** · operations replaces its last map caller
+**On return** · the last map caller moves
 
 **Retire the old installer**
 
-**Problem (Which installations still need the map installer?)** · `prob:build:retire-map-installation-after-last-caller` **PARKED.** Operations still installs three maps at every publication and checks idempotence. Revisit when operations replaces the last map caller. Done when the replacement owns setup and the obsolete route is retired.
+**Problem (Which installations still need the map installer?)** · `prob:build:retire-map-installation-after-last-caller` **PARKED.** Map installs still need an idempotent replacement. Revisit when the last map caller moves. Done when the replacement owns setup and the obsolete route is retired.
 
 ### Share accounts safely · `sec:toolsbacklog:share-accounts-safely`
 
@@ -360,7 +360,7 @@ We can add loops when renewal, missed delivery and a safe return work on the hos
 
 **Keep unproved routes stopped**
 
-**Problem (A restart can reopen an unproved sign-in route)** · `prob:homes:codex-host-only-route-hold` **ACTIVE.** A paused service can restart and a fresh login would undo enrolment. Done when an enrolled loop’s ordinary box starts and door calls refuse even after boot or resume with ‘The shared sign-in is proven for the host only. Do not log in.’ until both supervised proofs pass.
+**Problem (A restart can reopen an unproved sign-in route)** · `prob:homes:codex-host-only-route-hold` **ACTIVE.** A paused service can restart and a fresh login would undo enrolment. Done when ordinary box starts and door calls for a host-only enrolment refuse even after boot or resume with ‘The shared sign-in is proven for the host only. Do not log in.’ until both supervised proofs pass.
 
 **Protect the first login**
 
@@ -370,13 +370,13 @@ We can add loops when renewal, missed delivery and a safe return work on the hos
 
 **Prove shared access on one host**
 
-**Problem (I have to hand back work when an account reaches its limit)** · `prob:homes:codex-shared-source-pilot` **ACTIVE.** Operations counted seven hand-backs by 2026-12-26. Keep the keeper’s login template. Done when enforced route holds, safe staging and custody approval precede enrolment, host start, resume and return work, delivery is withheld throughout five days and the same earlier issue time is verified before and after the late step without fallback. Require immediate and late success, restored delivery on every exit, one renewal by timer alone, one failed run reaching the operations inbox and a second loop alone starting, resuming and receiving a shared renewal before a third joins.
+**Problem (I have to hand back work when an account reaches its limit)** · `prob:homes:codex-shared-source-pilot` **ACTIVE.** A shared sign-in needs one renewal service and a safe return to local custody. Keep the keeper’s login template. Done when enforced route holds, safe staging and custody approval precede enrolment, host start, resume and return work, delivery is withheld throughout five days and the same earlier issue time is verified before and after the late step without fallback. Require immediate and late success, restored delivery on every exit, one renewal by timer alone, one failed run reaching the operations inbox and an isolated second enrolment with start, resume and shared renewal before wider use.
 
 **Question (Does Codex renew through its own program as Claude does?)** · `q:box:codex-adapter-moves-to-the-owner-program-refresh` **OPEN.** The Codex adapter keeps its own HTTP refresh exchange, while Claude's renewal runs the vendor's program in the owner helper; the two vendors refresh differently, and the exchange is protocol code the tools keep or retire. Decide at account enrolment for the shared Codex sign-in. Done when decided and the adapter follows.
 
-**Problem (A new loop's first Codex sign-in is placed by hand)** · `prob:homes:first-codex-signin-placement-form` **OPEN.** The copy-in form replaces a failing canonical sign-in and refuses a missing one, so operations placed a new loop's first sign-in by hand, about 6 s, before preparation linked the home and `check-signin-home` reported `ok: true`. Done when a placement form tells first enrolment from replacement and places the first sign-in in custody.
+**Problem (A new loop's first Codex sign-in is placed by hand)** · `prob:homes:first-codex-signin-placement-form` **OPEN.** The copy-in form replaces a failing sign-in but refuses a missing one, leaving first placement to the operator. Done when a placement form tells first enrolment from replacement and places the first sign-in in custody.
 
-**Problem (A loop cannot say in one line whether its vendor answers)** · `prob:homes:vendor-sign-in-probe-is-an-installed-command` **OPEN.** After a vendor limit or at a wave, a loop asked whether its Codex answers had no command: the lane driver refused on a missing setting before reaching the vendor, and the probe operations uses is a script in a scratch place that takes a loop's name. Done when one installed command, used by loops and operations alike, probes the caller's own vendor home with closed input and prints a class (usable, limit, authorisation, other) and a wall, never content.
+**Problem (A loop cannot say in one line whether its vendor answers)** · `prob:homes:vendor-sign-in-probe-is-an-installed-command` **OPEN.** A driver can refuse a missing setting before it reaches the vendor, so its refusal cannot establish vendor availability. Done when one installed command, used by loops and operations alike, probes the caller's own vendor home with closed input and prints a class (usable, limit, authorisation, other) and a wall, never content.
 
 **See and switch accounts** · waits for pilot for shared switching
 
@@ -384,13 +384,13 @@ We can add loops when renewal, missed delivery and a safe return work on the hos
 
 **Problem (Operators mistake the Codex usage table for a gate)** · `prob:superlooplane:codex-allowance-reading` **OPEN.** Guides and usage text call the windows `pool-state --backend codex LOOP` shows by several names, which hide that they only display usage while the Claude pool's readings refuse dispatch. Done when one term names the Codex reading across guides and usage, apart from the Claude gate.
 
-**Problem (A step starts with the account nearly spent)** · `prob:lanes:prelaunch-usage-window-is-visible` **OPEN.** Drivers do not show the remaining allowance before launch, so a step cannot stop at a clean boundary before the limit; on one day sixteen and eleven review lanes took a shared week to 0.95, about seven points an hour. `pool-state --backend codex LOOP` shows only windows saved by earlier steps. Done when a launch reports the allowance, its reset and the reading's age, distinguishes expired observations and reports the change since the preceding step where comparable, and warns or refuses by name below a chosen threshold.
+**Problem (A step starts with the account nearly spent)** · `prob:lanes:prelaunch-usage-window-is-visible` **OPEN.** Drivers do not show the remaining allowance before launch, so a step cannot stop at a clean boundary before the limit. A wave of reviews can use a shared weekly allowance. `pool-state --backend codex LOOP` shows only windows saved by earlier steps. Done when a launch reports the allowance, its reset and the reading's age, distinguishes expired observations and reports the change since the preceding step where comparable, and warns or refuses by name below a chosen threshold.
 
 **Problem (My first dispatch after a host sign-in change sees the previous account at 0.95)** · `prob:lanes:pool-reading-binds-to-the-sign-in-it-was-observed-on` **OPEN.** Private selection binds a usage reading to a member. An ordinary host can still read a home-wide lane-pool.json without that selection. Done when switching accounts outside private custody cannot block the new account on the previous reading and renewal of the same account preserves a valid reading.
 
-**Problem (Homes on one account spend past the threshold)** · `prob:lanes:the-pool-guard-reads-the-newest-reading-of-the-shared-pool` **OPEN.** Each home refuses only on its own last reading, so with three homes on one account one was refused at 0.95 while another dispatched minutes later on an older record; work outside the driver, such as a session's subagents, is not seen at all. Decide at account enrolment which reading governs. Done when every driver reads the newest reading for its account before dispatch, and the guide says what work it cannot see.
+**Problem (Homes on one account spend past the threshold)** · `prob:lanes:the-pool-guard-reads-the-newest-reading-of-the-shared-pool` **OPEN.** Each home refuses only on its own last reading, so another home on the same account can dispatch on a stale record after a refusal; work outside the driver, such as a session's subagents, is not seen at all. Decide at account enrolment which reading governs. Done when every driver reads the newest reading for its account before dispatch, and the guide says what work it cannot see.
 
-**Problem (How do I switch Claude accounts on the host?)** · `prob:homes:a-claude-home-holds-a-pool-of-sign-ins-with-a-switch` **OPEN.** The entered pool commands cover private custody. The host procedure uses a separate walk and once left 52 probe records behind. Done when the supported host route is stated, switching keeps the correct reading with each account, and any required probe cleans up or retains at most one record per loop.
+**Problem (How do I switch Claude accounts on the host?)** · `prob:homes:a-claude-home-holds-a-pool-of-sign-ins-with-a-switch` **OPEN.** The pool commands cover private custody. The separate host walk can leave probe records behind. Done when the supported host route is stated, switching keeps the correct reading with each account, and any required probe cleans up or retains at most one record per loop.
 
 **Protect a busy member**
 
@@ -424,7 +424,7 @@ We can add loops when renewal, missed delivery and a safe return work on the hos
 
 **Try shared access inside a box**
 
-**Problem (Can a box or the door use the shared Codex sign-in?)** · `prob:box:codex-shared-source-in-boxes` **PARKED.** Only the host route is being proved as of 2026-12-26 (nothing released). Revisit after the server's new layout. Done when one supervised boxed round and one door call work with expiring access, survive a missed delivery, and the return is rehearsed on both routes.
+**Problem (Can a box or the door use the shared Codex sign-in?)** · `prob:box:codex-shared-source-in-boxes` **PARKED.** Host proof does not cover box or door access. Revisit when a supervised node trial is available. Done when one supervised boxed round and one door call work with expiring access, survive a missed delivery, and the return is rehearsed on both routes.
 
 ### Keep requests fast · `sec:toolsbacklog:keep-requests-fast`
 
@@ -454,7 +454,7 @@ We stop when familiar requests still meet the time limits with ten times the his
 
 **Problem (A door credential failure tells the owner to log in for nothing)** · `prob:door:door-agent-credential-refusals-keep-their-cause` **OPEN.** The receiver's own reason is dropped, so a session sees only `receiver refused`; with under one millisecond left the owner passes zero and the receiver's timer is switched off instead of reading as expired; and every unmapped error, clock and custody faults included, becomes `door-agent-owner-credential-unavailable` with the remedy to log in again. Done when the receiver's reason reaches the evidence, no remaining time reads as expired, and only an authority fault names the login remedy.
 
-**Problem (A door's agent fails and nobody hears)** · `prob:door:door-reports-an-agent-that-cannot-answer` **OPEN.** A door whose agent cannot answer refers every agent-judged request without telling its loop; sixty-nine compute requests took the learned lane and the failure showed only on pushes, and two first requests stayed open without a reply while the triage agent could not reach its model. Since 0.8.0 unusable authority refers before the vendor starts. Done when the door keeps a readiness state its loop can read, suppresses repeated failing starts, and a triage that cannot reach its model refuses at once naming the vendor exit even on empty output or a reserved model_providers entry.
+**Problem (A door's agent fails and nobody hears)** · `prob:door:door-reports-an-agent-that-cannot-answer` **OPEN.** A door whose agent cannot answer refers every agent-judged request without telling its loop. Learned requests can mask the failure while new requests wait for an unreachable model. Since 0.8.0 unusable authority refers before the vendor starts. Done when the door keeps a readiness state its loop can read, suppresses repeated failing starts, and a triage that cannot reach its model refuses at once naming the vendor exit even on empty output or a reserved model_providers entry.
 
 **Problem (A door verdict can arrive without a completed turn)** · `prob:door:entered-agent-runner-reads-the-answer-the-vendor-gave` **OPEN.** The runner can accept an agent message without a turn completion. Check the actual client arguments, including --disable, safe refusal evidence and older client behaviour. Done when the answer contract states which endings are admissible and replay of real client output covers a missing turn, reasoning before notices, an unknown or non-string event kind and notice overflow.
 
@@ -508,7 +508,7 @@ We stop when familiar requests still meet the time limits with ten times the his
 
 **Deliver referrals** · waits for caller switch
 
-**Problem (Nobody is told of a referral)** · `prob:door:a-referral-reaches-a-queue-its-tier-is-told-of` **OPEN.** A referral prints `unprovisioned:operations`, which names nothing a loop can act on, and waits for the lane's end; after two rounds a loop's queue held three `door-before-effect` and a dozen `door-after-effect` requests in state `filed`, and no notice had reached it. The tools give no route to operations or the owner. Done when a referral or after-effect review reaches a queue whose holder is told at once, and the printed route names that queue.
+**Problem (Nobody is told of a referral)** · `prob:door:a-referral-reaches-a-queue-its-tier-is-told-of` **OPEN.** A referral prints `unprovisioned:operations`, which names nothing a loop can act on, and waits for the lane's end. `door-before-effect` and `door-after-effect` requests can stay `filed` without notice. The tools give no route to operations or the owner. Done when a referral or after-effect review reaches a queue whose holder is told at once, and the printed route names that queue.
 
 **Problem (A referred push waits two minutes and never says it was referred)** · `prob:door:a-referred-git-request-ends-at-once-by-name-as-a-workspace-referral-does` **OPEN.** A referred Git request holds its box's admission to its 120 s deadline, so the run's next request ends `door-request-concurrent`, and the worker reads `door-request-deadline: stop_cause=deadline; no remote command started` and Git's access-rights text, with no word of the referral, to whom or why. The workspace route ends a referral at once as `door-workspace-referred`. Done when a referred Git request ends at once naming the referral, its reason and its queue, and whether it releases admission while judged is decided under ``rule:superlooplane:door-request-admission``.
 
@@ -540,7 +540,7 @@ We stop when familiar requests still meet the time limits with ten times the his
 
 **Control a request through retirement**
 
-**Problem (Retiring a run leaves its placed workspace behind)** · `prob:door:w4-workspace-retirement-and-two-loop-activation` **PARKED.** Retirement does not clean a run's placed workspace from its placement record or count what is left, and no door loop has switched the workspace route on. Revisit when the converted store's rehearsal is done. Done when retirement removes a placed workspace with a residue census that reports only bytes it measured, and each door loop has activated the route or said why not.
+**Problem (Retiring a run leaves its placed workspace behind)** · `prob:door:w4-workspace-retirement-and-two-loop-activation` **PARKED.** Retirement does not clean a run's placed workspace from its placement record or count what is left. The route is untried in ordinary use. Revisit when the converted store's rehearsal is done. Done when retirement removes a placed workspace with a residue census that reports only bytes it measured, and each door loop has activated the route or said why not.
 
 **Problem (A worker cannot tell whether its door call still runs, or stop it)** · `prob:door:a-door-requests-life-is-watched-stopped-bounded-and-recovered` **PARKED.** At a door restart a call reads `door-socket: door peer closed` or `Connection refused (os error 111)`, with no word that the door went away, whether the remote command stopped or when to ask again; a request whose ssh is lost runs on the node to its deadline holding the lane's compute lock; and no one can stop a request by its id. Revisit when the converted store's rehearsal is done. Done when an owner-only control socket shows live status and stops a request by its id under an authority the owner has decided, a caller can distinguish queued, running and expired work, an expired ticket cannot start later, the node confirms the remote stop, and a cut-off call names the door's absence.
 
@@ -598,7 +598,7 @@ We stop when familiar requests still meet the time limits with ten times the his
 
 **Send spending alarms**
 
-**Problem (A door agent's outsized token use stays in the journal)** · `prob:door:token-alarm-publisher-sends-a-self-addressed-letter` **PARKED.** An excess over `agent_expected_tokens` is an error line in the door's journal that no session reads. A self-addressed letter reaches a loop's inbox in 1.5 s since 14 November. Revisit when boxed production resumes. Done when the alarm arrives as a letter the loop addresses to itself.
+**Problem (A door agent's outsized token use stays in the journal)** · `prob:door:token-alarm-publisher-sends-a-self-addressed-letter` **PARKED.** An excess over `agent_expected_tokens` is an error line in the door's journal without a session notification. A self-addressed letter reaches a loop's inbox since 0.5.0. Revisit when boxed production resumes. Done when the alarm arrives as a letter the loop addresses to itself.
 
 ### Connect loops and deliver mail · `sec:toolsbacklog:connect-loops-and-deliver-mail`
 
@@ -606,13 +606,13 @@ We can leave operations in charge when every account reaches the intended server
 
 **Tell the sender a letter failed**
 
-**Problem (A refused letter reads as sent)** · `prob:mail:a-letter-the-transport-refuses-reaches-its-sender` **OPEN.** A boxed worker's round report refused `io-failure` (EACCES) was lost until the next round; a slug with a dot sat refused `invalid-name` for ten hours; an all-loops notice sat two hours while its sender's log called it sent. Only a reason file beside the letter says so. Done when a refusal reaches the sending loop as a notice, or the round report names it.
+**Problem (A refused letter reads as sent)** · `prob:mail:a-letter-the-transport-refuses-reaches-its-sender` **OPEN.** A refused report can appear sent. `io-failure` (EACCES) and `invalid-name` for a dotted slug appear only in the refusal file. Done when a refusal reaches the sending loop as a notice, or the round report names it.
 
 **Change every server route together**
 
-**Problem (The table of servers holds addresses where only names should stand)** · `prob:homes:route-table-keeps-endpoints-in-host-custody` **OPEN.** The rule says that shared documents name a server by its alias only (`[ORCHESTRATION-rule:server:alias-only-addressing]`), but `render-routes` and the home preparation need `hostname`, `port` and `host_key` in the shared table. So nobody can remove them there. Prepare one record beside the server registry for host, port, key type and host key. Switch all loops at the storage window and prove every account’s route. Done when it is decided where the addresses live, both commands take the names from the table and the addresses from that private place, and a table without address columns is accepted.
+**Problem (The table of servers holds addresses where only names should stand)** · `prob:homes:route-table-keeps-endpoints-in-host-custody` **OPEN.** The rule says that shared documents name a server by its alias only (`[ORCHESTRATION-rule:server:alias-only-addressing]`), but `render-routes` and the home preparation need `hostname`, `port` and `host_key` in the shared table. So nobody can remove them there. Prepare one record beside the server registry for host, port, key type and host key. Switch routes together and prove each account’s access. Done when it is decided where the addresses live, both commands take the names from the table and the addresses from that private place, and a table without address columns is accepted.
 
-**Problem (A server changes and my hand-kept worker home cannot take it over)** · `prob:homes:lane-homes-render-node-routes-from-the-routes-table` **OPEN.** `prepare-signin-home … --reconcile` refuses with `reconcile requires the generated Codex node header` when the `ssh_config` was written by hand. The refusal does not say what to do, and after a server change seven homes were edited by hand again. Done when the preview shows how such a file would be taken over once, keeps foreign entries, and the refusal names that command.
+**Problem (A server changes and my hand-kept worker home cannot take it over)** · `prob:homes:lane-homes-render-node-routes-from-the-routes-table` **OPEN.** `prepare-signin-home … --reconcile` refuses with `reconcile requires the generated Codex node header` when the `ssh_config` was written by hand. The refusal does not say what to do, so a server change can require manual edits in each home. Done when the preview shows how such a file would be taken over once, keeps foreign entries, and the refusal names that command.
 
 **Provision a safe mailbox**
 
@@ -624,19 +624,19 @@ We can leave operations in charge when every account reaches the intended server
 
 **Problem (I register a loop in one place and a second file is still missing)** · `prob:homes:entry-provisions-standard-roots` **OPEN.** My new loop stands in ``registry.toml``, but before preparation the home check says `project: no LOOP_CWD in …/loops.d/NAME.env`, and the permission check knows only the loops with such a file. I wrote it by hand, copying another loop's. Chat export also defaults to loops.d. Done when chat export, the permission check and Codex home preparation read the registry too, a loop that is only registered there works with all three, and the old files can be removed without a refusal.
 
-**Open Question (Provision fails while the mail service runs)** · `open:mail:new-mailbox-provision-under-running-service` **OPEN.** With the service running, `superloop provision` ends with status 2, `Resource temporarily unavailable` and `identity provisioning step refused`, even for a healthy home that `superloop verify` reads clean; a new loop made twenty roots and then failed to publish its mailbox. The service holds `writer.lock`. At every birth since November through 2026-12-26, stopping it for 1.5 s let a retry succeed. Decide whether provision waits, asks the service, or lets it adopt staging. Done when the refusal names the lock (a missing lock too), an unchanged home succeeds, and the birth route says what to do meanwhile.
+**Open Question (Provision fails while the mail service runs)** · `open:mail:new-mailbox-provision-under-running-service` **OPEN.** With the service running, `superloop provision` ends with status 2, `Resource temporarily unavailable` and `identity provisioning step refused`, even for a healthy home that `superloop verify` reads clean; a new loop made twenty roots and then failed to publish its mailbox. The service holds `writer.lock`. Stopping the service for 1.5 s let a retry succeed. Decide whether provision waits, asks the service, or lets it adopt staging. Done when the refusal names the lock (a missing lock too), an unchanged home succeeds, and the birth route says what to do meanwhile.
 
-**Problem (A new loop needs a session before it can prepare its Codex home)** · `prob:homes:a-loop-without-a-session-gets-its-codex-home` **OPEN.** Before the first session, `superloop-lane prepare-signin-home --backend codex NAME` refused with `registry-record: NAME: no session id` on 2026-12-26 (version unknown). Claude worked on the same row. Operations made the Codex home by hand. Done when the command prepares that home before the first session and only operations that need a session id ask for it at use.
+**Problem (A new loop needs a session before it can prepare its Codex home)** · `prob:homes:a-loop-without-a-session-gets-its-codex-home` **OPEN.** Before the first session, `superloop-lane prepare-signin-home --backend codex NAME` refused with `registry-record: NAME: no session id`. The Claude form accepts the same row. Done when the command prepares that home before the first session and only operations that need a session id ask for it at use.
 
 **Explain and clear refused mail**
 
 **Problem (`invalid-name` does not say what was wrong)** · `prob:mail:a-refused-outgoing-name-is-told-to-its-sender` **OPEN.** A letter named with a dot in its slug reads `invalid-name: outgoing` in its reason file, one repair took two guesses, and the reason file disappears when the corrected letter is delivered. Done when the reason names the refused part (unknown recipient, dot in slug, length, suffix) with one example of `RECIPIENT.SLUG.letter`, and stays readable after a later delivery.
 
-**Problem (A refused letter stays in a finished worker's outbox for good)** · `prob:mail:a-loop-withdraws-a-refused-letter-from-its-workers-outbox` **OPEN.** The worker's mailbox belongs to its identity at mode 0700 and the mail program offers only `serve`, `scan` and `initialize`, so a loop cannot withdraw a refused letter a finished worker left; fifteen sat in two loops on 14 November, and 383 of 397 watched mailboxes were workers'. Done when the loop or the round's settlement withdraws such a letter and a finished worker's mailbox stops being watched.
+**Problem (A refused letter stays in a finished worker's outbox for good)** · `prob:mail:a-loop-withdraws-a-refused-letter-from-its-workers-outbox` **OPEN.** The worker's mailbox belongs to its identity at mode 0700 and the mail program offers only `serve`, `scan` and `initialize`, so a loop cannot withdraw a refused letter a finished worker left. The service keeps watching the mailbox. Done when the loop or the round's settlement withdraws such a letter and a finished worker's mailbox stops being watched.
 
-**Problem (I cannot tell whether refused letters are retried)** · `prob:mail:the-hourly-retry-of-refused-letters-leaves-no-trace` **OPEN.** After 136 minutes the activity file showed `due_retries = 0` and `refusals_written = 0`, and the 21 refusal records were unchanged, so an hourly retry could not be told from a stall. Done when the service's activity record counts each hourly reconsideration of refused letters with its last instant.
+**Problem (I cannot tell whether refused letters are retried)** · `prob:mail:the-hourly-retry-of-refused-letters-leaves-no-trace` **OPEN.** After two retry periods the activity file showed `due_retries = 0` and `refusals_written = 0`, and the refusal records were unchanged, so an hourly retry could not be told from a stall. Done when the service's activity record counts each hourly reconsideration of refused letters with its last instant.
 
-**Problem (A refused letter says only `unavailable endpoint`)** · `prob:mail:inventory-skips-are-events-and-the-refusal-names-its-class` **OPEN.** An extra ACL entry on one outbox made the service refuse every letter to that loop for hours as `unavailable endpoint`. Skips are now `warn` events, but `journalctl --user -u superloop-mail.service` showed none of them, and a vanished worker folder is dropped without one. Done when the sidecar names the reason class and a fixture shows a skip reaching the unit's journal.
+**Problem (A refused letter says only `unavailable endpoint`)** · `prob:mail:inventory-skips-are-events-and-the-refusal-names-its-class` **OPEN.** An extra ACL entry on one outbox made the service refuse every letter to that loop as `unavailable endpoint`. Skips are now `warn` events, but `journalctl --user -u superloop-mail.service` showed none of them, and a vanished worker folder is dropped without one. Done when the sidecar names the reason class and a fixture shows a skip reaching the unit's journal.
 
 **Problem (Steering and submission name an unavailable mailbox differently)** · `prob:mail:loop-home-mail-follows-the-stated-record-bound-and-endpoint-refusal` **OPEN.** A steering letter to an unavailable worker mailbox is refused `invalid-directory: ... endpoint unavailable`, while submission names the same condition `io-failure`, the code the mail part reserves for it. Done when both paths name an unavailable endpoint alike, with a test.
 
@@ -650,21 +650,21 @@ We can leave operations in charge when every account reaches the intended server
 
 **Decide which remote paths are allowed** · waits for scope owner
 
-**Open Problem (Which remote words are paths?)** · `open:hooks:remote-operand-roles-are-decided-on-a-measurement-by-command-form` **OPEN.** The scope hook judges bare and relative words of a remote command as an approximation, because holding every unknown remote operand at estate scope would deny ordinary compute rounds with no route out. Done when operand roles are decided from a measurement of denials by command form, with the owner's answer on whether a loop's remote domain covers its staff account's home, before the hook is enabled for any loop.
+**Open Problem (Which remote words are paths?)** · `open:hooks:remote-operand-roles-are-decided-on-a-measurement-by-command-form` **OPEN.** The scope hook judges bare and relative words of a remote command as an approximation, because holding every unknown remote operand at estate scope would deny ordinary compute rounds with no route out. Done when operand roles are decided from a measurement of denials by command form, with the owner's answer on whether a loop's remote domain covers its staff account's home, before relying on the hook.
 
-**Problem (The scope check can miss expanded names and piped commands)** · `prob:hooks:the-scope-floor-reads-expansions-remote-standard-input-and-copy-operands` **OPEN.** The permission-triage scope floor, landed with the hook off for every loop, catches a visible protected path in any literal text but cannot see a script a shell reads from a pipe, a transformed producer such as `printf '\057etc…' | xargs cat`, or copy and `xargs` operand roles, and every new refusal carries only the generic reason. Done when the owner has chosen what loops may rely on, a replay of each loop's piped-script commands has priced the refusals, and refusal families name a route, before the hook is enabled.
+**Problem (The scope check can miss expanded names and piped commands)** · `prob:hooks:the-scope-floor-reads-expansions-remote-standard-input-and-copy-operands` **OPEN.** The permission-triage scope floor is no security boundary. It catches a visible protected path in any literal text but cannot see a script a shell reads from a pipe, a transformed producer such as `printf '\057etc…' | xargs cat`, or copy and `xargs` operand roles, and every new refusal carries only the generic reason. Done when the owner has chosen what loops may rely on, a replay of each loop's piped-script commands has priced the refusals, and refusal families name a route, before the guide recommends the hook.
 
 **Reduce idle mail cost**
 
-**Problem (The idle mail service uses a sixth of a processor again)** · `prob:mail:service-passes-walk-every-mailbox` **OPEN.** After the notification repair an idle service cost about 0.1 s of processor a minute. On 1 December it had used 5,955 s in 35,950 s of running (16.5 per cent), and on 3 December 261 s in 1,241 s of idle wall, while no letter moved. Done when what it does at rest is read and an idle service again measures a small fraction of a second a minute.
+**Problem (The idle mail service uses a sixth of a processor again)** · `prob:mail:service-passes-walk-every-mailbox` **OPEN.** Idle processor use rose from about 0.1 s per minute to over 16 per cent of one processor with no mail moving. Done when what it does at rest is read and an idle service again measures a small fraction of a second a minute.
 
-**Problem (Every mail service restart reads as a failure)** · `prob:mail:service-exits-cleanly-on-stop-and-its-live-unit-file-is-not-rewritten` **OPEN.** On an ordinary stop the journal reads `Main process exited, code=exited, status=1/FAILURE`, and at restart the manager warns that the unit file changed on disk; last seen 1 December. Done when a requested stop exits 0 after finishing held work, a test stops the built service by its signal, and a deploy leaves the live unit file untouched until its install and reload.
+**Problem (Every mail service restart reads as a failure)** · `prob:mail:service-exits-cleanly-on-stop-and-its-live-unit-file-is-not-rewritten` **OPEN.** On an ordinary stop the journal reads `Main process exited, code=exited, status=1/FAILURE`, and at restart the manager warns that the unit file changed on disk. Done when a requested stop exits 0 after finishing held work, a test stops the built service by its signal, and a deploy leaves the live unit file untouched until its install and reload.
 
 **Retire one-time migrations**
 
-**Problem (The old mail migration is still installed)** · `prob:mail:migration-reconciles-pre-record-run-history` **OPEN.** After the November cutover no installation needs migrate prepare again. The old path copies vendor homes, refuses historical runs and can obscure failures. Done when the migration commands and their one-time support are retired, retained records remain readable and ordinary provision and delivery still work.
+**Problem (The old mail migration is still installed)** · `prob:mail:migration-reconciles-pre-record-run-history` **OPEN.** Only installations predating 0.4.0 need the migration. The old path copies vendor homes, refuses historical runs and can obscure failures. Done when the migration commands and their one-time support are retired, retained records remain readable and ordinary provision and delivery still work.
 
-**Problem (The unused cache mover can still rename live data)** · `prob:homes:retire-cache-migration` **OPEN.** All loops have moved. Nineteen still have old roots that may hold work. Done when the command and its one-time helpers are retired, ordinary entry still works and retained roots remain accessible.
+**Problem (The unused cache mover can still rename live data)** · `prob:homes:retire-cache-migration` **OPEN.** After migration old roots may still hold work. Done when the command and its one-time helpers are retired, ordinary entry still works and retained roots remain accessible.
 
 **Walk through first setup**
 
@@ -674,11 +674,11 @@ We can leave operations in charge when every account reaches the intended server
 
 **Apply one priority setting**
 
-**Open Question (Why does one loop by name get more of the processor than mine?)** · `open:homes:per-loop-registered-value` **OPEN.** On a shared host the entry lowers the priority of everything a loop starts, by 10; for the loop named `orchestration` only by 5. The name stands in the program (``host_priority.rs``), so an estate that calls its leading loop otherwise cannot give it this place, and nobody finds the reason in the registry. Done when the value is a field of the loop's row in the registry with 10 as the default, the entry report shows which value was applied and from where, and no program compares a loop's name with a literal.
+**Open Question (Why does one loop by name get more of the processor than mine?)** · `open:homes:per-loop-registered-value` **OPEN.** On a shared host the entry lowers the priority of everything a loop starts, by 10; by 5 for one hard-coded name. The name stands in the program (``host_priority.rs``), so an estate that calls its leading loop otherwise cannot give it this place, and nobody finds the reason in the registry. Done when the value is a field of the loop's row in the registry with 10 as the default, the entry report shows which value was applied and from where, and no program compares a loop's name with a literal.
 
 **Problem (An engine override can bypass the loop’s priority)** · `prob:homes:entry-host-priority-route-followups` **OPEN.** The loop's niceness now reaches direct and boxed drivers, the shared container and `run-host`, but an opaque engine override still escapes it, a usage refusal prints the priority line, and no real container's starting niceness or chain marker has been measured. Done when the override carries the loop value or is refused, the usage refusal is clean, and one measured launch per route shows the value and marker inside its container.
 
-**Problem (Loop services compete with desktop applications at equal CPU weight)** · `prob:homes:host-service-units-take-the-loop-cpu-weight` **OPEN.** On 2026-12-10 the lane door and vendor slices and `superloop-mail.service` stood at weight 100 inside `app.slice` as siblings of desktop applications, so niceness alone did not rank them. Done when the installed units take the weight chosen under (`dec:workercontracts:host-process-niceness`) or the guide records why equal weight is intended.
+**Problem (Loop services compete with desktop applications at equal CPU weight)** · `prob:homes:host-service-units-take-the-loop-cpu-weight` **OPEN.** By default the lane door and vendor slices and `superloop-mail.service` stand at weight 100 inside `app.slice` as siblings of desktop applications, so niceness alone does not rank them. Done when the installed units take the weight chosen under (`dec:workercontracts:host-process-niceness`) or the guide records why equal weight is intended.
 
 **Explain node exit status**
 
@@ -690,25 +690,25 @@ We can leave operations in charge when every account reaches the intended server
 
 **Prove custody on the server** · waits for estate rehearsal decision
 
-**Problem (How do we know the sealer is confined?)** · `prob:servers:custody-launcher-wires-the-manager-route-and-shows-the-sealer-confined` **OPEN.** The credential-custody launcher's cores and campaign records are landed, but no root rehearsal has run: the November review found that a root sealer child could still signal other root processes and that the host-key directory rule refused the real directory, and the owner has not said whether to prepare the rehearsal, who attests its exclusion roster, where its evidence lives or which unit the probe adapter runs under. Done when both findings are closed under test and the owner's decisions let one approved rehearsal show the sealer confined.
+**Problem (How do we know the sealer is confined?)** · `prob:servers:custody-launcher-wires-the-manager-route-and-shows-the-sealer-confined` **OPEN.** The root sealer needs a confinement rehearsal. A child could signal other root processes and the host-key directory check rejected a valid layout. Decide who attests exclusions, where evidence lives and which unit runs the adapter. Done when both findings are closed under test and the owner's decisions let one approved rehearsal show the sealer confined.
 
-**On return** · new server layout
+**On return** · acceptance of an image-based node
 
 **Check the rebuilt node**
 
-**Problem (Will the node tools run on the rebuilt server?)** · `prob:servers:node-programs-verified-on-a-coreos-node` **PARKED.** Revisit when the compute server is laid out anew. The first root-full node found an undeclared `unzip` and a Git date dependency only at its acceptance gates. Done when `superloop-node-status`, `staff-provision`, the steward kit, the run wrapper and every node build step run on the new node, each dependency on a node python or distribution package is listed with its layer or replacement, and toolchains are placed system-wide or per account rather than in a shared workspace.
+**Problem (Will the node tools run on the rebuilt server?)** · `prob:servers:node-programs-verified-on-a-coreos-node` **PARKED.** Revisit when testing an image-based node. Acceptance exposed an undeclared `unzip` and Git date dependency. Done when `superloop-node-status`, `staff-provision`, the steward kit, the run wrapper and every node build step run on the new node, each dependency on a node python or distribution package is listed with its layer or replacement, and toolchains are placed system-wide or per account rather than in a shared workspace.
 
-**On return** · new layout accepted
+**On return** · isolated node accounts available
 
 **Manage virtual security devices**
 
-**Problem (Who manages virtual security devices for node users?)** · `prob:servers:a-vtpm-tools-package-manages-root-owned-virtual-tpms` **PARKED.** Revisit when the new layout is accepted. Each node user is to get a software TPM as `/dev/tpm` in their containers, owned by root and narrowed per user; nothing is built. A signing-only key needs a non-exportable origin or a dedicated signer. Blocking one operation alone cannot establish that property. Done when one root-configured instance is published to one account only, survives restart, refuses a second writer and a missing state, reports its profile, and its engine runs without `CAP_SYS_ADMIN`.
+**Problem (Who manages virtual security devices for node users?)** · `prob:servers:a-vtpm-tools-package-manages-root-owned-virtual-tpms` **PARKED.** Revisit when provisioning isolated node accounts. Each node user could receive a software TPM as `/dev/tpm` in their containers, owned by root and narrowed per user; nothing is built. A signing-only key needs a non-exportable origin or a dedicated signer. Blocking one operation alone cannot establish that property. Done when one root-configured instance is published to one account only, survives restart, refuses a second writer and a missing state, reports its profile, and its engine runs without `CAP_SYS_ADMIN`.
 
 **On return** · node mail scheduled
 
 **Build the node sender**
 
-**Open Question (When is the node mail service built?)** · `open:mail:node-mail-build-followups` **PARKED.** Registration, sending, recovery, observation and the publication primitive are library code; the service's commands and unit are not built and no node mail service is installed. Revisit when node mail is ordered in the plan. Done when the open reading lines kept in the node-mail design are answered by the built service or by its design.
+**Open Question (When is the node mail service built?)** · `open:mail:node-mail-build-followups` **PARKED.** Registration, sending, recovery, observation and the publication primitive are library code; the service's commands and unit are not built. Revisit when node mail is ordered in the plan. Done when the open reading lines kept in the node-mail design are answered by the built service or by its design.
 
 **On return** · node sender built
 
@@ -754,7 +754,7 @@ We can rely on a passing check when it ran the intended program with realistic p
 
 **Problem (A build test needs Debian's shell)** · `prob:gates:fixtures-find-the-posix-shell-instead-of-assuming-dash` **OPEN.** On a system without `/usr/bin/dash`, `private_directory_stdin_does_not_inherit_a_second_descriptor` fails although the code under test is right. It is the one test that still names that program. Done when it runs with `/bin/sh` and passes on a system without dash.
 
-**Problem (My test run fills /tmp although I set TMPDIR, and leaves its directories there)** · `prob:gates:lane-fixture-homes-leave-no-temporary-root-behind` **OPEN.** Check empty_loop, resume host installation, short launch sockets and the 159 MB tree left on success. Before the first repair one account left 30 GB in a memory-backed `/tmp` in a day, and other tests then met `Disk quota exceeded (os error 122)`. Permission tests also leave their directories under TMPDIR, and a killed sign-in test leaves `claude-pool-import-*` or `claude-pool-rollback-*` owned by a mapped user, which I cannot delete without `podman unshare` and which makes the next check refuse. Done when a complete passing run with TMPDIR elsewhere leaves no unintended files or processes, classifies literal /tmp callers and confines any short-path exceptions, and leftovers of a killed run do not stop the next.
+**Problem (My test run fills /tmp although I set TMPDIR, and leaves its directories there)** · `prob:gates:lane-fixture-homes-leave-no-temporary-root-behind` **OPEN.** Check empty_loop, resume host installation, short launch sockets and the 159 MB tree left on success. Before the first repair repeated runs left 30 GB in a memory-backed `/tmp`, and other tests then met `Disk quota exceeded (os error 122)`. Permission tests also leave their directories under TMPDIR, and a killed sign-in test leaves `claude-pool-import-*` or `claude-pool-rollback-*` owned by a mapped user, which I cannot delete without `podman unshare` and which makes the next check refuse. Done when a complete passing run with TMPDIR elsewhere leaves no unintended files or processes, classifies literal /tmp callers and confines any short-path exceptions, and leftovers of a killed run do not stop the next.
 
 **Format every door test**
 
@@ -808,7 +808,7 @@ We can stop when people can follow the installed instructions, find the right de
 
 **Keep private names out of print**
 
-**Problem (A published page names our own working rooms)** · `prob:linter:commit-bodies-and-tracked-prose-are-checked-for-the-process-identifier-forms` **OPEN.** Names of lanes, runs and reviews, of other loops and of machines mean nothing to a stranger, and (`[ORCHESTRATION-rule:environment:process-names-stay-in-process-records]`) keeps them out of published files. Nothing checks it: the old backlog held hundreds. The linter's policy `labels.refused-patterns` refuses configured forms today and is not active here. Done when it is active for the repository owner with the forms of lane, run and review names, refuses an invented one in `docs/backlog.md` and in a source comment, and passes the tree; names of loops and machines are refused by the private register at the public-pack check, and the guide states which private names to omit and how to record release scan counts.
+**Problem (A published page names private work identifiers)** · `prob:linter:commit-bodies-and-tracked-prose-are-checked-for-the-process-identifier-forms` **OPEN.** Names of lanes, runs and reviews, of other loops and of machines mean nothing to a stranger, and (`[ORCHESTRATION-rule:environment:process-names-stay-in-process-records]`) keeps them out of published files. The repository policy does not enable `labels.refused-patterns`. Done when it is active for the repository owner with the forms of lane, run and review names, refuses an invented one in `docs/backlog.md` and in a source comment, and passes the tree; names of loops and machines are refused by the private register at the public-pack check, and the guide states which private names to omit and how to record release scan counts.
 
 **Refresh old chat pages**
 
@@ -822,7 +822,7 @@ We can stop when people can follow the installed instructions, find the right de
 
 ### Bring boxes back · `sec:toolsbacklog:bring-boxes-back`
 
-We reopen ordinary work only when real rounds stay within their limits, keep pace with the host and return their results safely.
+Boxes are not ready for ordinary work until real rounds meet their limits, keep pace with the host and return their results safely.
 
 **Recover a stranded round** · waits for retained case or boxed rehearsal
 
@@ -844,7 +844,7 @@ We reopen ordinary work only when real rounds stay within their limits, keep pac
 
 **Rescue work before retirement**
 
-**Problem (A worker's unpushed commits stay in a finished box)** · `prob:lanes:finished-box-round-publishes-unpushed-work` **OPEN.** On 2026-12-26, 90 retained runs had empty `checkouts` and `imports`. Seven heads were missing from one loop’s bares. Another found 60 heads only in boxes. Both session and entry get `Permission denied`. Operations recovered the work by hand and retains a trial case. Before ordinary boxed work resumes, cover more than the registered source. Done when settlement records branches and detached heads in every clone and work tree, shows which heads the loop’s bare lacks, counts unreachable commits per clone (22–404 observed) and lets the loop choose whether to keep them. The loop can fetch preserved work with recorded authority and evidence without reopening the round or asking operations to enter the home.
+**Problem (A worker's unpushed commits stay in a finished box)** · `prob:lanes:finished-box-round-publishes-unpushed-work` **OPEN.** Checkpoint and harvest cover only the registered source. With empty `checkouts` and `imports`, other commits can remain in the box alone. Both session and entry get `Permission denied`. Require recovery before ordinary boxed work resumes. Done when settlement records branches and detached heads in every clone and work tree, shows which heads the loop’s bare lacks, counts unreachable commits per clone and lets the loop choose whether to keep them. The loop can fetch preserved work with recorded authority and evidence without reopening the round or asking operations to enter the home.
 
 **Problem (An interrupted retirement leaves the home and box behind)** · `prob:lanes:interrupted-retirement-resumes-from-its-retired-record` **OPEN.** A retirement cut after renaming the reservation left no reservation, no driver directory and a lane home with an exited box; `launch` refused the name as existing, and a retiring record without an absence plan is told to settle when its remedy is to repeat the retirement. Done when an interrupted retirement resumes from its retired record, `retire --node` then finishes, and the refusal names the retirement.
 
@@ -852,17 +852,17 @@ We reopen ordinary work only when real rounds stay within their limits, keep pac
 
 **Problem (A run's plan can be read with the wrong worker)** · `prob:lanes:a-record-reader-refuses-a-provisional-worker-plan` **OPEN.** Plan loaders fill the worker uid, path owners, runtime `--user`, mail identity and door peer with the allocation's first slot and mark it `provisional-first-slot`, and nothing reads the mark; that is how boxed rounds refused `round-thread-files: session directory owner differs from worker` until one reader was repaired. Done when every production read of a worker-dependent field follows a selection or refuses on the provisional mark, and fixtures give base and allocated worker different ids.
 
-**On return** · after the storage window, before paired trials
+**On return** · at node acceptance, before paired trials
 
 **Prove execution confinement**
 
-**Open Question (Must the workspace executor confine its commands to the workspace?)** · `open:door:whether-the-workspace-executor-runs-confined-to-its-workspace` **PARKED.** Revisit after the storage window. The executor runs a command as the node account under mediation, not confinement, and the agent never sees what a build script, a test or a committed link does. An ordinary node account now gets user, mount and PID namespaces, a `bwrap` view with read-only `/usr` and one writable directory, and a delegated scope in 3 to 17 ms. Done when the joint text for the execution boundary is agreed and an acceptance on a registered node shows commands cannot reach beyond the declared view, with real builds and their cost under load.
+**Open Question (Must the workspace executor confine its commands to the workspace?)** · `open:door:whether-the-workspace-executor-runs-confined-to-its-workspace` **PARKED.** Revisit at node acceptance. The executor runs a command as the node account under mediation, not confinement, and the agent never sees what a build script, a test or a committed link does. A trial with user, mount and PID namespaces, a `bwrap` view and a delegated scope took 3 to 17 ms. Done when the joint text for the execution boundary is agreed and an acceptance on a registered node shows commands cannot reach beyond the declared view, with real builds and their cost under load.
 
 **On return** · converted store rehearsal
 
 **Start Claude in a box**
 
-**Problem (Claude workers still run on the host)** · `prob:box:claude-boxed-workers` **PARKED.** Every Claude lane runs as the host uid in a host lane home, so its sign-in and transcripts are readable there and its state lies outside a box's harvest. Backend selection, plan and home layout, entry dispatch, credential custody, saved-run readers and per-backend metadata have landed behind a closed gate; the program pin, the owner's sign-in trial, rounds in one home, the door's first modes, resources and harvest, the confinement cutover and the route off the runtime wrapper remain. Revisit when the converted store's rehearsal is done. Done when one loop's Claude lanes run boxed in production with stop and recovery shown.
+**Problem (Claude workers still run on the host)** · `prob:box:claude-boxed-workers` **PARKED.** Claude workers have no box yet. On the host any program with the same uid can read their sign-in and transcripts. Box harvest excludes their state. Backend selection, plan and home layout, entry dispatch, credential custody, saved-run readers and per-backend metadata have landed behind a closed gate; the program pin, the owner's sign-in trial, rounds in one home, the door's first modes, resources and harvest, the confinement cutover and the route off the runtime wrapper remain. Revisit when the converted store's rehearsal is done. Done when one loop's Claude lanes run boxed in production with stop and recovery shown.
 
 **Problem (Which Claude program will the box run?)** · `prob:box:claude-template-pins-the-program` **PARKED.** Revisit when the converted store's rehearsal is done. The box has no measured Claude program: the template directory is recorded, but no digest-pinned program has been started, refreshed and resumed inside a box without the toolbox. Done when the pinned program runs in the box from the launcher-owned read-only `.local/bin`, its runtime dependencies are checked against the image and the SELinux bind label choice is measured or its disabled shape recorded as accepted.
 
@@ -894,7 +894,7 @@ We reopen ordinary work only when real rounds stay within their limits, keep pac
 
 **Open Question (How does a boxed worker know a steering letter is verified?)** · `open:box:in-round-steering-delivery-evidence` **PARKED.** The rules say only journal-verified mail from the worker's loop steers it, but nothing tells a worker in a running round how to recognise that, and whether it can ask the service for a verification of its own address is untraced; filename and mode alone prove no sender. Revisit when the converted store's rehearsal is done. Done when a concept settles the evidence and the worker rules state it.
 
-**Problem (A boxed worker's report is refused `io-failure: Permission denied`)** · `prob:mail:a-workers-letter-is-ingested-whatever-mode-its-writer-gave-it` **PARKED.** A worker's letter written with an owner-only mode, as the box's private umask makes it, is refused at ingestion; one round's report was found only by hand, and loops now tell workers to set mode 640. Revisit when the converted store's rehearsal is done. Done when the box's mail path delivers a letter whatever mode its writer gave it, or the send fails visibly to the worker.
+**Problem (A boxed worker's report is refused `io-failure: Permission denied`)** · `prob:mail:a-workers-letter-is-ingested-whatever-mode-its-writer-gave-it` **PARKED.** A worker's letter written with an owner-only mode, as the box's private umask makes it, is refused at ingestion. Mode 0640 permits ingestion. Revisit when the converted store's rehearsal is done. Done when the box's mail path delivers a letter whatever mode its writer gave it, or the send fails visibly to the worker.
 
 **On return** · doors installed for paired acceptance
 
@@ -910,7 +910,7 @@ We reopen ordinary work only when real rounds stay within their limits, keep pac
 
 **Keep the selected proxy running**
 
-**Problem (Which installed proxy does a box actually run?)** · `prob:box:the-vendor-proxy-a-boxed-run-uses-is-the-one-the-deploys-install` **PARKED.** Revisit when doors are installed for the paired acceptance. On 2026-11-28 all eight vendor units named an October proxy file beside the lane program, version 0.2.0 against the release's 0.13.3. `install --pilot LOOP --move-proxy` moves an idle installation since 0.14.0, but selection still prefers that sibling, and a moved installation then refuses `proxy-program` after each host install until its record is refreshed by hand. Done when every installation follows the release's proxy across an install without a manual refresh, selection no longer prefers the sibling, and a launch refuses a differing proxy version naming the move.
+**Problem (Which installed proxy does a box actually run?)** · `prob:box:the-vendor-proxy-a-boxed-run-uses-is-the-one-the-deploys-install` **PARKED.** Revisit when doors are installed for the paired acceptance. An older installation can still select a stale proxy beside the lane program. `install --pilot LOOP --move-proxy` moves an idle installation since 0.14.0, but selection still prefers that sibling, and a moved installation then refuses `proxy-program` after each host install until its record is refreshed by hand. Done when every installation follows the release's proxy across an install without a manual refresh, selection no longer prefers the sibling, and a launch refuses a differing proxy version naming the move.
 
 **Problem (I cannot identify the running proxy build)** · `prob:box:proxy-runtime-build-provenance-visible` **PARKED.** Revisit when doors are installed for the paired acceptance. The lane program has no read-only route to the release's build records, so an operator cannot tell whether the installed vendor proxy is the release's build. Done when a command compares the installed proxy executable with its recorded build provenance and names a difference.
 
@@ -926,7 +926,7 @@ We reopen ordinary work only when real rounds stay within their limits, keep pac
 
 **Rehearse launch through harvest**
 
-**Problem (Box sign-in convergence strips vendor execute bits and prints raw names)** · `prob:box:signin-convergence-keeps-vendor-execute-bits-and-prints-names-safely` **PARKED.** Revisit when doors are installed for the paired acceptance. The 0.9.0 review found that convergence sets every sign-in file to owner read and write, removing the execute bit from five vendor plugin scripts in four loops; refusals print entry names raw, so terminal escapes in a plugin name reach the operator; and a non-UTF-8 name needing repair panics the private child without a path. Done when convergence keeps measured execute bits, names are escaped, a non-UTF-8 name refuses by path, and the full-install and repair writers bound their own reports.
+**Problem (Box sign-in convergence strips vendor execute bits and prints raw names)** · `prob:box:signin-convergence-keeps-vendor-execute-bits-and-prints-names-safely` **PARKED.** Revisit when doors are installed for the paired acceptance. The 0.9.0 review found that convergence sets every sign-in file to owner read and write, removing the execute bit from vendor plugin scripts; refusals print entry names raw, so terminal escapes in a plugin name reach the operator; and a non-UTF-8 name needing repair panics the private child without a path. Done when convergence keeps measured execute bits, names are escaped, a non-UTF-8 name refuses by path, and the full-install and repair writers bound their own reports.
 
 **Problem (A clean dry run, then `crun: sethostname: Invalid argument`)** · `prob:lanes:dry-run-bounds-every-name-derived-from-the-run-name` **PARKED.** A 39-character run name passed `--dry-run` and failed the real launch at bound-source, because the container hostname `lane-LOOP-RUN` exceeds 64 bytes; run names are checked only up to 64 bytes themselves. Revisit when doors are installed for the paired acceptance. Done when the dry run checks every name derived from the run name and refuses with the limit and the longest admissible length.
 
@@ -946,7 +946,7 @@ We reopen ordinary work only when real rounds stay within their limits, keep pac
 
 **Reopen ordinary boxes**
 
-**Problem (When can I run ordinary work in a box again?)** · `prob:door:boxed-production-resumes-after-history-independent-acceptance` **PARKED.** Boxed workers left service in early December because ordinary door calls read the whole growing request history under the lock; host workers carry the work meanwhile. Revisit when the converted store's rehearsal is done. For each decided request record class, route and separate queue, judgement and execution walls. Done when real callers pass the growth checks of (`req:requeststore:serial-speed-evidence`), paired rounds meet the adopted host comparison of (`dec:door:the-door-is-measured-against-the-unmediated-host-worker`), and operations confirms the installation and tells every loop.
+**Problem (When can I run ordinary work in a box again?)** · `prob:door:boxed-production-resumes-after-history-independent-acceptance` **PARKED.** Boxes are not ready for ordinary work because door calls can read the entire growing request history under lock. Revisit when the converted store's rehearsal is done. For each decided request record class, route and separate queue, judgement and execution walls. Done when real callers pass the growth checks of (`req:requeststore:serial-speed-evidence`), paired rounds meet the adopted host comparison of (`dec:door:the-door-is-measured-against-the-unmediated-host-worker`), and operations confirms the installation and tells every loop.
 
 **On return** · boxed Claude trial accepted
 
@@ -958,7 +958,7 @@ We reopen ordinary work only when real rounds stay within their limits, keep pac
 
 **Diagnose interrupted box launches**
 
-**Problem (Two launches started together: `uid-race ... dry-run again`)** · `prob:lanes:concurrent-launch-worker-uid-race` **PARKED.** Two boxed launches of one loop within seconds refuse one with `prepare-home: ... uid-race: worker UID N is no longer the first available identity; dry-run again`; nothing is left behind, and loops stagger launches by up to 80 s. Revisit when boxed production resumes. Done when a launch claims its worker identity atomically, so two launches side by side both start, shown by a fixture.
+**Problem (Two launches started together: `uid-race ... dry-run again`)** · `prob:lanes:concurrent-launch-worker-uid-race` **PARKED.** Two boxed launches of one loop within seconds refuse one with `prepare-home: ... uid-race: worker UID N is no longer the first available identity; dry-run again`; nothing is left behind. Staggering launches reduces contention. Revisit when boxed production resumes. Done when a launch claims its worker identity atomically, so two launches side by side both start, shown by a fixture.
 
 **Problem (A host sleep fails a boxed round)** · `prob:lanes:host-sleep-fails-boxed-codex-run` **PARKED.** Host drivers survive a sleep, but a boxed Codex round ended `FAILED` after a 507 s gap (`write_stdin failed: Unknown process id`, `thread ... not found`), and after another wake a boxed vendor stream showed no event at all. Revisit when boxed production resumes. Done when a boxed round cut after a measured suspend gap resumes its thread, and after a wake its stream resumes or is ended and named within a bound.
 
@@ -992,11 +992,11 @@ We reopen ordinary work only when real rounds stay within their limits, keep pac
 
 **Problem (An idle boxed round reads as success)** · `prob:box:first-dispatch-prompt-asks-the-worker-to-carry-out-its-brief` **PARKED.** Two first dispatches ended at exit 0 after 188 s and 132 s with no change and no report, and both were reported as plain success. Revisit when boxed production resumes. Try the common report field ‘work observed: none’. Done when a round that ends with no change and no report section is reported apart from success.
 
-**On return** · boxed production resumes after Claude and operations’ trial record
+**On return** · boxed production resumes after Claude and a supervised trial
 
 **Assess another worker program**
 
-**Open Question (Antigravity runs only on the host)** · `open:box:antigravity-runtime-custody-and-door-routes` **PARKED.** Revisit when boxed production resumes. `superloop-lane driver start --backend agy` runs only on the host; its guide says the boxed runtime remains unavailable. One boxed review trial took 187 s and 72 per cent of a weekly model allowance. Ask operations for the trial records. Decide the pinned program and image, file-backed sign-in kept outside the box, an endpoint allowlist through the vendor proxy, whose enforcing unit serves one backend's host list, and the inner sandbox switched off inside the checked box. Done when one supervised boxed Antigravity round starts, refreshes, resumes and stops through the box's existing owners with only registered outward routes, and an unsupported activation refuses before launch.
+**Open Question (Antigravity runs only on the host)** · `open:box:antigravity-runtime-custody-and-door-routes` **PARKED.** Revisit when boxed production resumes. `superloop-lane driver start --backend agy` runs only on the host; its guide says the boxed runtime remains unavailable. One trial consumed most of a weekly model allowance. Decide the pinned program and image, file-backed sign-in kept outside the box, an endpoint allowlist through the vendor proxy, whose enforcing unit serves one backend's host list, and the inner sandbox switched off inside the checked box. Done when one supervised boxed Antigravity round starts, refreshes, resumes and stops through the box's existing owners with only registered outward routes, and an unsupported activation refuses before launch.
 
 **On return** · new box option requested
 
@@ -1012,17 +1012,17 @@ We reopen ordinary work only when real rounds stay within their limits, keep pac
 
 **Claim (Lane harness frictions of the gateway era are re-measured under the current drivers)** · `claim:lanes:gateway-era-harness-frictions-remeasured` **DECLINED.** The empty read-only entries at a worktree root and the refused writes under `.vscode/` are the Claude sandbox's protected-name placeholders, not a driver's doing. Reopen when a tools driver itself leaves files in a worktree or blocks a Git operation.
 
-**Goal (A study worker reads the forge itself, read-only)** · `goal:homes:read-only-forge-wrapper` **DECLINED.** It would need a second token per loop, a wrapper and a sandbox exception. Today the loop places the issue or pull request as a file, and the worker's result can be checked against exactly that file. Reopen when a loop shows a study that placed files could not serve; the shape then is a read-only token per loop behind one named wrapper, never open network access.
+**Goal (A study worker reads the forge itself, read-only)** · `goal:homes:read-only-forge-wrapper` **DECLINED.** It would need a second token per loop, a wrapper and a sandbox exception. A loop can place the issue or pull request as a file, and the worker's result can be checked against exactly that file. Reopen when a loop shows a study that placed files could not serve; the shape then is a read-only token per loop behind one named wrapper, never open network access.
 
 **Open Question (Whether the dependency list needs a word for tools that only tests look up)** · `open:build:census-lookup-kind-for-test-path-tools` **DECLINED.** `gpg` in a test is listed like a program the test brings along. The list is still complete. Reopen when a missing system tool makes a test fail and the list did not name it.
 
-**Open Question (Whether the tools explain a refusal while Rust is being updated)** · `open:build:system-toolchain-update-refusal-cause` **DECLINED.** For about 33 seconds of an update every Cargo command says that its program does not fit the toolchain. Running it again helps. The message is the toolchain's. Reopen when one of our own commands leaves something half done because of it.
+**Open Question (Whether the tools explain a refusal while Rust is being updated)** · `open:build:system-toolchain-update-refusal-cause` **DECLINED.** For about 33 seconds of an update every Cargo command says that its program does not fit the toolchain. Running it again helps. The message is the toolchain's. Reopen when a tools command leaves something half done because of it.
 
 **Open Question (Which policy change needs an owner boundary?)** · `open:commandcontracts:policy-encoder-owner-scoped-change` **DECLINED.** No concrete change could be identified. Reopen when policy code meets an owner-scoped encoding boundary.
 
 **Open Question (Whether we prefer newer Rust libraries as a rule)** · `open:docs:modern-rust-library-preference` **DECLINED.** Every new dependency is weighed on its own and entered in the reviewed ledger. A general preference would decide none of them. Reopen when two changes argue about the same choice.
 
-**Open Question (Whether the published history is rewritten because it names loops and a machine)** · `open:docs:published-history-is-rewritten-for-private-names` **DECLINED.** Releases since 0.4.0 carry names of other loops, one compute machine and one account number. None is a key, an address or a password. A rewrite would break every signed tag and would not reach the copies that people already have. Reopen when a published file is found to hold a secret or a person's data.
+**Open Question (Whether the published history is rewritten because it names loops and a machine)** · `open:docs:published-history-is-rewritten-for-private-names` **DECLINED.** Earlier releases include loop and machine names and account numbers. These identifiers do not grant access. A rewrite would break every signed tag and would not reach the copies that people already have. Reopen when a published file is found to hold a secret or a person's data.
 
 **Open Problem (Bundles whose argv differs per run would need an argv-template approval tier)** · `open:gateway:gateway-argv-template-approval-tier` **DECLINED.** Recurring gateway bundles are promoted once with `approve --promote`, vetted against the deny list, and then run without a verdict; templates with bounded slots would add a tier to the trust boundary that no loop has shown it needs. Reopen when a loop shows that promotion fails for bundles whose argument vector differs per run.
 
@@ -1062,7 +1062,7 @@ We reopen ordinary work only when real rounds stay within their limits, keep pac
 
 **Problem (A count of lint findings is too low because the build stopped early)** · `prob:docs:lint-site-measurement-names-its-lower-bound` **DECLINED.** Cargo does not lint a crate whose dependency failed, so one pass gives a lower bound; `--keep-going` gives more. Only a compiler move needs such a count, and its next pass shows the rest. Reopen when a plan went wrong because of such a number.
 
-**Problem (The 0.14.0 release text names its new forms)** · `prob:docs:reply-release-text-names-its-forms` **DECLINED.** The 0.14.0 section lacks a line for the `reply-designation-row` refusal and a rollback statement; that release is installed everywhere and nobody returns to 0.13. Reopen when a rollback across it is planned.
+**Problem (The 0.14.0 release text names its new forms)** · `prob:docs:reply-release-text-names-its-forms` **DECLINED.** The 0.14.0 section lacks a line for the `reply-designation-row` refusal and a rollback statement; the omission matters only for rollback to 0.13. Reopen when a rollback across it is planned.
 
 **Problem (Door credential test chapters)** · `prob:door:credential-test-chapters` **DECLINED.** A retry test with a due source, a receiver leaving other names alone, an argument vector free of token text, probe leftovers after a killed exercise and a harness's stale ssh configuration met no failure since 0.8.0. Reopen when one hides a defect.
 
@@ -1092,23 +1092,23 @@ We reopen ordinary work only when real rounds stay within their limits, keep pac
 
 **Problem (The permission probe's test helpers keep small doubts)** · `prob:gates:topology-suite-load-sensitive` **DECLINED.** A failed second sampling is remembered for the whole run and a trial already running keeps its old limit. Both make a test red on a very busy machine and neither hides a wrong permission verdict. Reopen when a ceiling classification fails after the 20-second probe repair or a cached sample failure masks the next trial.
 
-**Problem (A closed gateway lane leaves its target behind)** · `prob:gateway:closed-lane-target-directory-outlives-registration` **DECLINED.** Operations has no deployed gateway user. Reopen when a loop runs lanes through the gateway again.
+**Problem (A closed gateway lane leaves its target behind)** · `prob:gateway:closed-lane-target-directory-outlives-registration` **DECLINED.** No current lane use case requires this gateway change. Reopen when a loop runs lanes through the gateway again.
 
-**Problem (Gateway approvals can stall)** · `prob:gateway:gateway-approve-watchdog` **DECLINED.** Operations has no deployed gateway user. Reopen when a loop runs lanes through the gateway again.
+**Problem (Gateway approvals can stall)** · `prob:gateway:gateway-approve-watchdog` **DECLINED.** No current lane use case requires this gateway change. Reopen when a loop runs lanes through the gateway again.
 
-**Problem (Gateway acknowledgement is slow)** · `prob:gateway:gateway-day-frictions` **DECLINED.** Operations has no deployed gateway user. Reopen when a loop runs lanes through the gateway again.
+**Problem (Gateway acknowledgement is slow)** · `prob:gateway:gateway-day-frictions` **DECLINED.** No current lane use case requires this gateway change. Reopen when a loop runs lanes through the gateway again.
 
-**Problem (A second loop needs a gateway)** · `prob:gateway:gateway-serve-per-loop` **DECLINED.** Operations has no deployed gateway user. Reopen when a loop runs lanes through the gateway again.
+**Problem (A second loop needs a gateway)** · `prob:gateway:gateway-serve-per-loop` **DECLINED.** No current lane use case requires this gateway change. Reopen when a loop runs lanes through the gateway again.
 
-**Problem (Liveness options, atomic request reads and stop records landed, the gwfix2 review residue is carried by no item)** · `prob:gateway:lane-gateway-liveness-frictions` **DECLINED.** Operations has no deployed gateway user. Reopen when a loop runs lanes through the gateway again.
+**Problem (Liveness options, atomic request reads and stop records landed, the gwfix2 review residue is carried by no item)** · `prob:gateway:lane-gateway-liveness-frictions` **DECLINED.** No current lane use case requires this gateway change. Reopen when a loop runs lanes through the gateway again.
 
-**Problem (A renamed loop needs its host settings changed)** · `prob:homes:a-loop-rename-runs-its-host-half-from-the-registry-row` **DECLINED.** Operations expects no further renames. Reopen when another loop rename is planned.
+**Problem (A renamed loop needs its host settings changed)** · `prob:homes:a-loop-rename-runs-its-host-half-from-the-registry-row` **DECLINED.** Name continuity matters only across a rename. Reopen when another loop rename is planned.
 
-**Problem (Cache migration lacks an isolated live trial)** · `prob:homes:cache-migration-live-act-and-fixture-isolation` **DECLINED.** All loops use the new cache layout. Reopen when a home still needs migration.
+**Problem (Cache migration lacks an isolated live trial)** · `prob:homes:cache-migration-live-act-and-fixture-isolation` **DECLINED.** Only installations predating the cache move are affected. Reopen when a home still needs migration.
 
-**Problem (Cache migration trusts the final directory alone)** · `prob:homes:cache-migration-pins-declared-runs-root` **DECLINED.** All loops use the new cache layout. Reopen when a home still needs migration.
+**Problem (Cache migration trusts the final directory alone)** · `prob:homes:cache-migration-pins-declared-runs-root` **DECLINED.** Only installations predating the cache move are affected. Reopen when a home still needs migration.
 
-**Problem (Cache migration hides the failing stage)** · `prob:homes:cache-migration-refusals-name-their-stage` **DECLINED.** All loops use the new cache layout. Reopen when a home still needs migration.
+**Problem (Cache migration hides the failing stage)** · `prob:homes:cache-migration-refusals-name-their-stage` **DECLINED.** Only installations predating the cache move are affected. Reopen when a home still needs migration.
 
 **Problem (A loop's Claude lane home carries no keys directory where its face describes one, so its session-alias stanza names the worker key under lanes/keys)** · `prob:homes:claude-home-keys-directory-matches-the-face` **DECLINED.** A Claude home's ssh stanza names the worker key that the loop's routes row records, so no `keys/` directory is needed in the home; a face that describes one is the loop's document to correct. Reopen when a rendered stanza names a key that the routes row does not.
 
@@ -1116,25 +1116,25 @@ We reopen ordinary work only when real rounds stay within their limits, keep pac
 
 **Problem (The Claude home move leaves links into the previous home dangling)** · `prob:homes:claude-home-move-inbound-links` **DECLINED.** The move rewrote spellings only inside the moved home, so one loop's Codex key link into its old Claude home dangled; the loop repointed it, and every Claude home now sits in its loop's configuration tier. Reopen when a whole Claude home is to move again: its preview then names inbound links under the loop's configuration directory.
 
-**Problem (A moved Codex home keeps absolute rollout paths, so a pre-move thread cannot resume)** · `prob:homes:codex-rollout-paths-survive-home-move` **DECLINED.** After the October home move `codex exec resume` of an older thread refused `no rollout found` (-32600) because `state_5.sqlite` kept the old paths; a one-time rewrite fixed 665 of 668 threads. No further Codex home move is planned. Reopen when a Codex home is to move again: the move then rewrites `rollout_path` or the check reports one outside the home.
+**Problem (A moved Codex home keeps absolute rollout paths, so a pre-move thread cannot resume)** · `prob:homes:codex-rollout-paths-survive-home-move` **DECLINED.** After the October home move `codex exec resume` of an older thread refused `no rollout found` (-32600) because `state_5.sqlite` kept the old paths; a one-time rewrite repaired nearly all threads. Reopen when a Codex home is to move again: the move then rewrites `rollout_path` or the check reports one outside the home.
 
-**Problem (Nothing checks which service tier Codex uses)** · `prob:homes:codex-service-tier-default-checked` **DECLINED.** No tool of ours writes that setting, and every home that was read has the vendor's default. Reopen when a home is found with another tier, or a bill shows one.
+**Problem (Nothing checks which service tier Codex uses)** · `prob:homes:codex-service-tier-default-checked` **DECLINED.** The tools do not write this setting and the vendor default needs no repair. Reopen when a home is found with another tier, or a bill shows one.
 
-**Problem (A door entry can race cache migration)** · `prob:homes:door-entry-ensures-roots-before-migration-act` **DECLINED.** All loops use the new cache layout. Reopen when a home still needs migration.
+**Problem (A door entry can race cache migration)** · `prob:homes:door-entry-ensures-roots-before-migration-act` **DECLINED.** Only installations predating the cache move are affected. Reopen when a home still needs migration.
 
 **Problem (The entry's stop report goes through a path)** · `prob:homes:entry-stop-report-channel-pin-rule` **DECLINED.** When I press Ctrl-Z, the inner half of the entry writes the signal into a small file that the outer half reads by name. The directory is created exclusively for me with mode 0700, so nobody else can exchange it. Reopen when the report directory can lie where another account may write.
 
 **Problem (The report of `verify` can be misread)** · `prob:homes:fresh-loop-entry-frictions` **DECLINED.** It shows my own directories with owner 0, which is the view from inside the user namespace, and `nothing` both for a directory in order and for one that may be absent. The result is right. Reopen when somebody acts wrongly on such a line.
 
-**Problem (The migration receiver resolves the runs root itself instead of taking it as a capability under row N)** · `prob:homes:migration-receiver-follows-namespace-anchor-row` **DECLINED.** All loops use the new cache layout. Reopen when a home still needs migration.
+**Problem (The migration receiver resolves the runs root itself instead of taking it as a capability under row N)** · `prob:homes:migration-receiver-follows-namespace-anchor-row` **DECLINED.** Only installations predating the cache move are affected. Reopen when a home still needs migration.
 
-**Problem (Old comments stay at the top of my generated `ssh_config`)** · `prob:homes:pre-tool-header-lines-kept-under-generated-header` **DECLINED.** The preparation keeps comments that a person wrote, on purpose. Two early homes describe servers that no longer exist; I delete those lines myself. Reopen when the tool itself writes a comment that it later cannot recognise.
+**Problem (Old comments stay at the top of my generated `ssh_config`)** · `prob:homes:pre-tool-header-lines-kept-under-generated-header` **DECLINED.** Preparation intentionally preserves user comments, including obsolete server descriptions. Reopen when the tool itself writes a comment that it later cannot recognise.
 
 **Problem (The registry knows only loops, not service accounts)** · `prob:homes:registry-reads-a-service-class-of-account` **DECLINED.** An account that only runs a service has no home, worker or toolchain, so a row for it would be refused or misread. Nobody needs such a row yet. Reopen when a service account is to be managed by these tools.
 
-**Problem (Migration refuses any runs-root ACL that launch accepts)** · `prob:homes:runs-root-acl-acceptance-agrees` **DECLINED.** All loops use the new cache layout. Reopen when a home still needs migration.
+**Problem (Migration refuses any runs-root ACL that launch accepts)** · `prob:homes:runs-root-acl-acceptance-agrees` **DECLINED.** Only installations predating the cache move are affected. Reopen when a home still needs migration.
 
-**Problem (A wrong-owner root has a repair route)** · `prob:homes:wrong-owner-cache-or-runs-root-has-a-route` **DECLINED.** Cache migration refuses a runs root or old cache root with the wrong owner, and nothing repairs it, but no home is known in that state and building the route before the need would guess its shape. Reopen when a home is found with a wrong-owner cache or runs root; its refusal should then name the authority that can correct it.
+**Problem (A wrong-owner root has a repair route)** · `prob:homes:wrong-owner-cache-or-runs-root-has-a-route` **DECLINED.** Cache migration refuses a runs root or old cache root with the wrong owner, and offers no repair. Choosing a repair without a failing case would guess at the required authority. Reopen when a home is found with a wrong-owner cache or runs root; its refusal should then name the authority that can correct it.
 
 **Problem (The neutral heartbeat decision reads its observation file whole and marks turns by position)** · `prob:hooks:heartbeat-guard-neutral-observations` **DECLINED.** `superloop heartbeat decide FILE` reads its whole observation file and marks turns by record index, but only tests call it; the Antigravity hook uses the guard's library directly. Reopen when a production caller adopts the command, or remove the command when it is next touched.
 
@@ -1144,7 +1144,7 @@ We reopen ordinary work only when real rounds stay within their limits, keep pac
 
 **Problem (The gateway state root stays outside worker-writable home)** · `prob:lanes:gateway-root-stays-outside-worker-home` **DECLINED.** The records read there only label the monitor's sidecar, which stops nothing, so a forged record changes no outcome. Reopen when gateway records decide a step's verdict or settlement.
 
-**Problem (Old runs refused at the mail cutover have no owner route)** · `prob:lanes:historical-retirement-route` **DECLINED.** The affected homes were removed and no hand-archived case remains. Reopen when a retained run meets both `interrupted-settlement` and an irreconcilable `plan-read` refusal.
+**Problem (Old runs refused at the mail cutover have no owner route)** · `prob:lanes:historical-retirement-route` **DECLINED.** The historical failure needs a retained example before a repair can be verified. Reopen when a retained run meets both `interrupted-settlement` and an irreconcilable `plan-read` refusal.
 
 **Problem (Host entry review residuals)** · `prob:lanes:host-entry-review-lows` **DECLINED.** The refusal wording for a symbolic link, the unescaped display form, a doubled citation, inventory order, inherited test hooks and three missing test cases led to no failure. Reopen when one of them misleads a launch.
 
@@ -1156,31 +1156,31 @@ We reopen ordinary work only when real rounds stay within their limits, keep pac
 
 **Problem (The node absence probe sees a process working inside the checkout without naming it)** · `prob:lanes:node-absence-probe-reads-a-process-working-directory` **DECLINED.** The run lock still holds retirement while the run's own processes live, and no orphaned process has been found inside a retired checkout. Reopen when node retirement removes a checkout under a live process.
 
-**Problem (The plan-read refusal for an older saved plan advises a repair that cannot work)** · `prob:lanes:repin-refusal-over-a-pre-move-plan-names-retirement` **DECLINED.** 0.17.0 names settlement, harvest and retirement for the repaired plan shape. The other October run is gone. Reopen when `plan-read` advises reconciling a plan that cannot be reconciled.
+**Problem (The plan-read refusal for an older saved plan advises a repair that cannot work)** · `prob:lanes:repin-refusal-over-a-pre-move-plan-names-retirement` **DECLINED.** 0.17.0 names settlement, harvest and retirement for the repaired plan shape. No second failing shape is reproducible. Reopen when `plan-read` advises reconciling a plan that cannot be reconciled.
 
 **Problem (The re-pin opens the reservation three times by path with no device and inode identity)** · `prob:lanes:repin-reservation-descriptor-identity` **DECLINED.** The runs root is private to the owner and checked on each open, so no other writer can swap the reservation between reads. Reopen when another identity can write beneath the runs root.
 
 **Problem (a round whose turn ends without its reply of record is not resumed once by the driver)** · `prob:lanes:reply-of-record-one-resume-guard` **DECLINED.** The worker charter tells a worker to end its turn only with the reply of record, and the one measured case was an outside time bound, not a worker stopping early. Reopen when a round ends inside its budget without its reply.
 
-**Problem (No test of the built binary shows the restart deadlock gone end to end)** · `prob:lanes:restart-deadlock-end-to-end-production-binary-test` **DECLINED.** A re-pin followed by recovery of an exited box ran in production on 30 October without a refusal. Reopen when that sequence refuses again.
+**Problem (No test of the built binary shows the restart deadlock gone end to end)** · `prob:lanes:restart-deadlock-end-to-end-production-binary-test` **DECLINED.** An exited box recovered after a re-pin without refusal. Reopen when that sequence refuses again.
 
 **Problem (The retirement scan's launcher exclusion is tested before the path match and without a uid check)** · `prob:lanes:retire-launcher-exclusion-after-path-match-and-uid` **DECLINED.** The apply's own scan, its digest and the retirement lease already prevent a held run from being retired. Reopen when a retirement preview is shown to hide a live process from its apply.
 
-**Problem (An old run cannot settle or retire)** · `prob:lanes:retire-unrecoverable-settlement-with-retired-programs` **DECLINED.** The affected homes were removed and no hand-archived case remains. Reopen when a retained run meets both `interrupted-settlement` and an irreconcilable `plan-read` refusal.
+**Problem (An old run cannot settle or retire)** · `prob:lanes:retire-unrecoverable-settlement-with-retired-programs` **DECLINED.** The historical failure needs a reproducible example. Reopen when a retained run meets both `interrupted-settlement` and an irreconcilable `plan-read` refusal.
 
-**Problem (A refused gateway run still looks busy)** · `prob:lanes:roster-run-sequenceless-refusal-credit` **DECLINED.** Operations has no deployed gateway user. Reopen when a loop runs lanes through the gateway again.
+**Problem (A refused gateway run still looks busy)** · `prob:lanes:roster-run-sequenceless-refusal-credit` **DECLINED.** No current lane use case requires this gateway change. Reopen when a loop runs lanes through the gateway again.
 
 **Problem (The run-directory allocation leaves two low review findings)** · `prob:lanes:run-directory-allocation-follow-ups` **DECLINED.** One fixture panics with `remove fresh run fixture` when its removal fails, and one test comment names the mapped error where the test checks the allocator error. A failed removal should be loud, and the comment misleads nobody who reads the test. Reopen when that panic appears in a real run.
 
 **Problem (A started run whose driver died without a report and whose container exited has no route while no interrupted settlement exists)** · `prob:lanes:started-run-dead-driver-exited-container-route` **DECLINED.** The shape was predicted in review and has not been met; every run cut so far was in interrupted settlement, which has a route. Reopen when a run in this shape is found.
 
-**Problem (The suspend-resume drivers keep the suspendok and watchsleep review residuals)** · `prob:lanes:suspend-resume-driver-review-residuals` **DECLINED.** Host drivers have survived sleeps of up to 30,299 s with correct walls, and none of the residuals has met a step. Reopen when a step fails or leaves its child because `/proc/uptime` or the clock could not be read.
+**Problem (The suspend-resume drivers keep the suspendok and watchsleep review residuals)** · `prob:lanes:suspend-resume-driver-review-residuals` **DECLINED.** Host drivers have survived long sleeps with correct elapsed times. No residual failure was reproduced. Reopen when a step fails or leaves its child because `/proc/uptime` or the clock could not be read.
 
 **Problem (The census reads rewrite journals through their owners' readers)** · `prob:lanes:the-census-reads-rewrite-journals-through-their-owners-readers` **DECLINED.** No journal has been miscounted and the colliding name is hypothetical. Reopen when the census counts a pending rewrite for a run that does not exist.
 
 **Problem (The reply-row conversion bounds its journals and its progress cost)** · `prob:lanes:the-reply-row-conversion-bounds-its-journals-and-its-progress-cost` **DECLINED.** Each loop converted its rows once before the strict reader was installed, so neither the journal count nor the progress cost grows in use. Reopen when conversions become routine.
 
-**Problem (A commit message can name our own working rooms)** · `prob:linter:commit-messages-are-checked-for-working-names` **DECLINED.** Every message is written by the loop that lands the commit, and none since the middle of December holds a lane, run or review name. A check in `superloop-pack` would come after the commit is signed. Reopen when a published commit message holds one again.
+**Problem (A commit message can name private work identifiers)** · `prob:linter:commit-messages-are-checked-for-working-names` **DECLINED.** A check in `superloop-pack` would come after signing. Review process identifiers before committing. Reopen when a published commit message contains a process identifier.
 
 **Problem (The same cut prints its date as `Z` on one machine and `+00:00` on another)** · `prob:pack:cut-report-renders-its-date-from-the-parsed-instant` **DECLINED.** Both name the same instant; the difference comes from the installed git. Releases of the tools do not use `cut`. Reopen when a program compares two of these reports.
 
@@ -1188,9 +1188,9 @@ We reopen ordinary work only when real rounds stay within their limits, keep pac
 
 **Problem (The empty store's initializer reads randomness from a path)** · `prob:requeststore:initializer-entropy-source-is-checked` **DECLINED.** The serial initializer opens `/dev/urandom` by path; no failure was seen, and the getrandom system call would need no path at all if the code is touched. Reopen when the initializer runs where `/dev` is not the host's own.
 
-**Problem (staff-provision cannot admit a key on a pod account without SELinux tooling)** · `prob:servers:staff-provision-pod-profile` **DECLINED.** On a compute pod account `staff-provision … check ACCOUNT` and `admit-key … --dry-run` refuse with `sudo: semanage: command not found`, because the owner guard reads the SELinux login mapping and expects the home under the system’s home root; admitting a worker key there is a hand step. Operations reports no remaining pods. Reopen when a pod without SELinux needs a provisioned account.
+**Problem (staff-provision cannot admit a key on a pod account without SELinux tooling)** · `prob:servers:staff-provision-pod-profile` **DECLINED.** On a compute pod account `staff-provision … check ACCOUNT` and `admit-key … --dry-run` refuse with `sudo: semanage: command not found`, because the owner guard reads the SELinux login mapping and expects the home under the system’s home root; admitting a worker key there is a hand step. Reopen when a pod without SELinux needs a provisioned account.
 
-**Problem (Host-wide Claude cutover ledger)** · `prob:superlooplane:claude-cutover-ledger` **DECLINED.** The first-move claim already records which loop took the exception, and no loop has yet imported its sign-ins; an ordered host-wide history of imports, returns and reopenings has no reader. Reopen when a second loop imports or operations asks for the history.
+**Problem (Host-wide Claude cutover ledger)** · `prob:superlooplane:claude-cutover-ledger` **DECLINED.** The first-move claim already records which loop took the exception. An ordered host-wide history of imports, returns and reopenings has no identified reader. Reopen when a second loop imports or operations asks for the history.
 
 **Problem (Import and return walk members separately)** · `prob:superlooplane:share-claude-host-member-walk` **DECLINED.** Replacing every journal phase at once widens the custody surface under test (``credential.rs:1724``). Reopen when the same defect appears in two moves.
 
