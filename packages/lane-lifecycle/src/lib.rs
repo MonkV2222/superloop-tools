@@ -4920,7 +4920,7 @@ fn run_child(
     let mut context = ContextTracker::reconcile(backend, &events_path, run_dir)
         .map_err(|error| format!("context record: {error}"))?;
     let diagnostics_path = run_dir.join("stderr.txt");
-    let mut diagnostics = OpenOptions::new()
+    let diagnostics = OpenOptions::new()
         .create(true)
         .append(true)
         .open(&diagnostics_path)
@@ -4979,6 +4979,7 @@ fn run_child(
         .spawn()
         .map_err(|error| format!("spawn {program}: {error}"))?;
     let mut group = ChildGroupGuard {
+        diagnostics: &diagnostics,
         lock,
         pid: child.id(),
         enabled: backend.isolate_process_group(),
@@ -5064,7 +5065,7 @@ fn run_child(
             lock.monitor.replace(Some(monitor_file.clone()));
         }
         if child_status.is_some() && group.reap {
-            group.finish_and_report(&mut diagnostics);
+            group.finish_and_report();
         }
         if backend.hard_budget() && readings.wall >= readings.budget {
             if child_status.is_none() {
@@ -5114,7 +5115,7 @@ fn run_child(
                 std::thread::sleep(std::time::Duration::from_millis(grace));
             }
             let raced = stop_child(&mut child, backend.isolate_process_group());
-            group.finish_and_report(&mut diagnostics);
+            group.finish_and_report();
             let context_end = finish_context(
                 backend,
                 run_dir,
@@ -5213,6 +5214,7 @@ fn finish_context(
 
 /// Keep cleanup armed across early returns, including failures during polling.
 struct ChildGroupGuard<'a> {
+    diagnostics: &'a File,
     lock: &'a StepLock,
     pid: u32,
     enabled: bool,
@@ -5239,14 +5241,14 @@ fn incomplete_group(group: i32, lock: Option<&StepLock>) -> String {
 
 #[cfg(test)]
 thread_local! {
-    static FAIL_AFTER_REAP: Cell<bool> = const { Cell::new(false) };
+    static EXPIRE_REAP: Cell<bool> = const { Cell::new(false) };
 }
 
 impl ChildGroupGuard<'_> {
     // Cleanup is evidence, not a reason to retry a step whose effects are durable.
-    fn finish_and_report(&mut self, diagnostics: &mut File) {
+    fn finish_and_report(&mut self) {
         if let Err(error) = self.finish() {
-            let _reported = writeln!(diagnostics, "{error}");
+            let _reported = writeln!(&*self.diagnostics, "{error}");
         }
     }
 
@@ -5269,15 +5271,14 @@ impl ChildGroupGuard<'_> {
         }
         self.enabled = false;
         if self.reap {
-            reap_step_group(
-                group,
-                Instant::now() + Duration::from_secs(3),
-                Some(self.lock),
-            )?;
+            let deadline = Instant::now() + Duration::from_secs(3);
             #[cfg(test)]
-            if FAIL_AFTER_REAP.replace(false) {
-                return Err(incomplete_group(group, Some(self.lock)));
-            }
+            let deadline = if EXPIRE_REAP.replace(false) {
+                Instant::now()
+            } else {
+                deadline
+            };
+            reap_step_group(group, deadline, Some(self.lock))?;
         }
         Ok(())
     }
@@ -5291,21 +5292,21 @@ fn reap_step_group(group: i32, deadline: Instant, lock: Option<&StepLock>) -> Re
     use nix::unistd::Pid;
 
     loop {
+        if Instant::now() >= deadline {
+            return Err(incomplete_group(group, lock));
+        }
         match waitpid(Pid::from_raw(-group), Some(WaitPidFlag::WNOHANG)) {
             Ok(WaitStatus::StillAlive) => std::thread::sleep(Duration::from_millis(10)),
             Ok(_) | Err(Errno::EINTR) => {}
             Err(Errno::ECHILD) => return Ok(()),
             Err(error) => return Err(format!("wait for step group: {error}")),
         }
-        if Instant::now() >= deadline {
-            return Err(incomplete_group(group, lock));
-        }
     }
 }
 
 impl Drop for ChildGroupGuard<'_> {
     fn drop(&mut self) {
-        let _ignored = self.finish();
+        self.finish_and_report();
     }
 }
 
@@ -9213,7 +9214,7 @@ mod tests {
                 prompt: Prompt::Argument(OsString::from("prompt")),
                 step_letter: None,
             };
-            super::FAIL_AFTER_REAP.set(fault);
+            super::EXPIRE_REAP.set(fault);
             let result = super::execute(
                 &GroupBackend {
                     isolated,
@@ -9226,7 +9227,7 @@ mod tests {
             assert_eq!(result.status(), 0);
             let report = String::from_utf8_lossy(result.report());
             assert_eq!(
-                report.contains(" cleanup=incomplete visible_pids=0"),
+                report.contains(" cleanup=incomplete visible_pids="),
                 fault,
                 "{report}"
             );
@@ -9241,6 +9242,14 @@ mod tests {
                 .trim()
                 .parse()
                 .expect("group number");
+            if fault {
+                super::reap_step_group(
+                    group,
+                    std::time::Instant::now() + std::time::Duration::from_secs(3),
+                    None,
+                )
+                .expect("finish delayed reap");
+            }
             assert_eq!(group == nix::unistd::getpgrp().as_raw(), !isolated);
             for _ in 0..50 {
                 if requested.join("child-group").exists() {

@@ -9,21 +9,20 @@ fn gone(error: &std::io::Error) -> bool {
     error.kind() == std::io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
 }
 
-pub(super) fn carriers(paths: &[String]) -> Result<usize> {
+fn table() -> std::path::PathBuf {
     #[cfg(debug_assertions)]
     if let Some(root) = std::env::var_os("SUPERLOOP_CLAUDE_MOVE_TEST_PROC") {
-        return scan(Path::new(&root), paths);
+        return root.into();
     }
-    scan(Path::new("/proc"), paths)
+    "/proc".into()
 }
 
-pub(super) fn scan(root: &Path, paths: &[String]) -> Result<usize> {
+pub(super) fn carriers(paths: &[String]) -> Result<usize> {
+    scan(&table(), paths)
+}
+
+fn visit(root: &Path, skip: &[u32], mut inspect: impl FnMut(u32, &[u8])) -> Result<usize> {
     let entries = fs::read_dir(root).map_err(|_| "claude-home-driver-unreadable")?;
-    let words = paths
-        .iter()
-        .map(|path| format!("CLAUDE_CONFIG_DIR={path}").into_bytes())
-        .collect::<Vec<_>>();
-    let mut pids = Vec::new();
     let mut unreadable = false;
     let mut environ_unreadable = 0;
     for entry in entries {
@@ -46,23 +45,78 @@ pub(super) fn scan(root: &Path, paths: &[String]) -> Result<usize> {
         if metadata.uid() != super::owner_uid() {
             continue;
         }
-        let mut matched = false;
+        if skip.contains(&pid) {
+            continue;
+        }
         for name in ["cmdline", "environ"] {
             match fs::read(entry.path().join(name)) {
                 Ok(bytes) => {
-                    matched |= bytes
-                        .split(|byte| *byte == 0)
-                        .any(|word| words.iter().any(|candidate| candidate == word));
+                    for word in bytes.split(|byte| *byte == 0) {
+                        inspect(pid, word);
+                    }
                 }
                 Err(error) if gone(&error) => {}
                 Err(_) if name == "environ" => environ_unreadable += 1,
                 Err(_) => unreadable = true,
             }
         }
-        if matched {
+    }
+    if unreadable {
+        return Err("claude-home-driver-unreadable".into());
+    }
+    Ok(environ_unreadable)
+}
+
+fn caller_chain() -> Vec<u32> {
+    let mut pid = std::process::id();
+    let mut excluded = Vec::new();
+    while pid != 0 && !excluded.contains(&pid) {
+        excluded.push(pid);
+        let Ok(status) = fs::read_to_string(format!("/proc/{pid}/status")) else {
+            break;
+        };
+        let Some(parent) = status
+            .lines()
+            .find_map(|line| line.strip_prefix("PPid:")?.trim().parse().ok())
+        else {
+            break;
+        };
+        pid = parent;
+    }
+    excluded
+}
+
+// Only the read-only overview excludes the shell that requested the survey.
+// A move still requires complete evidence including the caller chain.
+pub(super) fn overview() -> (std::collections::BTreeSet<Vec<u8>>, &'static str) {
+    let mut homes = std::collections::BTreeSet::new();
+    let evidence = visit(&table(), &caller_chain(), |_, word| {
+        if let Some(home) = word.strip_prefix(b"CLAUDE_CONFIG_DIR=") {
+            homes.insert(home.strip_suffix(b"/").unwrap_or(home).to_vec());
+        }
+    });
+    let state = match evidence {
+        Ok(0) => "complete",
+        Ok(_) => "incomplete",
+        Err(_) => "unknown",
+    };
+    (homes, state)
+}
+
+pub(super) fn scan(root: &Path, paths: &[String]) -> Result<usize> {
+    let words = paths
+        .iter()
+        .map(|path| format!("CLAUDE_CONFIG_DIR={path}").into_bytes())
+        .collect::<Vec<_>>();
+    let mut pids = Vec::new();
+    let result = visit(root, &[], |pid, word| {
+        if words.iter().any(|candidate| {
+            candidate == word || word.strip_suffix(b"/") == Some(candidate.as_slice())
+        }) && pids.last() != Some(&pid)
+        {
             pids.push(pid);
         }
-    }
+    });
     if !pids.is_empty() {
         pids.sort_unstable();
         return Err(format!(
@@ -70,10 +124,7 @@ pub(super) fn scan(root: &Path, paths: &[String]) -> Result<usize> {
             serde_json::json!(pids)
         ));
     }
-    if unreadable {
-        return Err("claude-home-driver-unreadable".into());
-    }
-    Ok(environ_unreadable)
+    result
 }
 
 #[cfg(test)]

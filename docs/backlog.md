@@ -74,7 +74,11 @@ We can stop a worker, upgrade and clear old records once we’ve shown that no s
 
 **Reconnect after a reboot**
 
+**Problem (I need to know whether this store needs a move)** · `prob:homes:loop-previews-and-reverses-runtime-migration` **OPEN.** With an existing store the loop may first see exit 125 after reboot. The host account cannot inspect a private tier. Done when the loop can detect its own store without creating one, preview a move, bind it by digest, verify the result and roll back after every interruption. Entry must point to If reboot came first on an old store across boots.
+
 **Problem (After a reboot, podman inside my loop tells me to delete its state)** · `prob:homes:podman-in-an-entry-survives-a-reboot` **OPEN.** After a reboot a loop can retain the old runtime root despite a change to `XDG_RUNTIME_DIR`. New stores use boot-local storage. Existing databases can retain disk paths and refuse with `current system boot ID differs from cached boot ID`. A stale boot ID blocked a fixture even with the new environment. Linking only the two runtime children restored `podman ps -a` with a fresh runtime root. The entry guide preserves both database names. Done when a migrated store survives a reboot, `podman ps -a` succeeds and the operator can verify both runtime paths without deleting any state.
+
+**Problem (Repairing every sign-in home takes a separate review cycle)** · `prob:homes:reconcile-homes-by-reviewed-list` **OPEN.** The survey lists all homes but each reconciliation needs its own preview and application. Done when a single preview gives one digest per home and an apply accepts that list, refusing changed inputs and identifying each completed home on retry.
 
 **Recover a broken home repair**
 

@@ -618,31 +618,43 @@ const RULE_LISTS: [&str; 3] = [
 ];
 
 fn rule_changes(before: Option<&[u8]>, after: Option<&[u8]>) -> Result<Value> {
-    let Some(after) = after else {
-        return Ok(json!({"added":0,"removed":0}));
-    };
     let parse =
         |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).map_err(|error| error.to_string());
     let current = before.map(parse).transpose()?.unwrap_or(Value::Null);
-    let next = parse(after)?;
+    let next = after.map(parse).transpose()?;
+    let mut lists = json!({});
     let mut added = 0;
+    let mut removed = 0;
     for pointer in RULE_LISTS {
         let old = current
             .pointer(pointer)
             .and_then(Value::as_array)
             .map_or(&[][..], Vec::as_slice);
-        let new = next
+        let Some(rules) = &next else {
+            lists[pointer] = json!({"added":0,"removed":0,"entries":[]});
+            continue;
+        };
+        let new = rules
             .pointer(pointer)
             .and_then(Value::as_array)
             .ok_or("claude-home-settings: missing rule list")?;
-        if !new.starts_with(old) {
+        let missing = old
+            .iter()
+            .zip(new)
+            .filter(|(left, right)| left != right)
+            .count()
+            + old.len().saturating_sub(new.len());
+        removed += missing;
+        if missing != 0 {
             return Err(format!(
                 "claude-home-settings: would replace existing rules in {pointer}"
             ));
         }
-        added += new.len() - old.len();
+        let extra = &new[old.len()..];
+        lists[pointer] = json!({"added":extra.len(),"removed":missing, "entries":extra});
+        added += extra.len();
     }
-    Ok(json!({"added":added,"removed":0}))
+    Ok(json!({"added":added,"removed":removed,"lists":lists}))
 }
 
 pub fn require_exclusions(home: &Path, name: &str) -> Result<()> {

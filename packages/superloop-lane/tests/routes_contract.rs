@@ -1189,23 +1189,30 @@ fn check_claude_overview(root: &tempfile::TempDir) {
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         String::from_utf8(output.stdout).expect("rows")
     };
+    let table = root.path().join("processes");
+    let caller=table.join(std::process::id().to_string());
+    fs::create_dir(&caller).expect("ancestor");
+    fs::write(caller.join("environ"),format!("CLAUDE_CONFIG_DIR={}/claude/\0", alpha.display())).expect("ancestor environment");
     let rows = survey();
     assert!(
         rows.lines()
-            .any(|line| line == "alpha activity=idle signing=check boxed-codex=yes host-claude=review exclusions-ready"),
+            .any(|line| line == "alpha activity=idle signing=check box=no boxed-codex=yes host-claude=review exclusions-ready"),
         "{rows}"
     );
     assert!(
         rows.lines()
-            .any(|line| line.starts_with("beta activity=idle signing=check boxed-codex=unknown host-claude=review claude-home-absent: ")),
+            .any(|line| line.starts_with("beta activity=idle signing=check box=no boxed-codex=no host-claude=review claude-home-absent: ")),
         "{rows}"
     );
     assert!(!root.path().join(".config/loops/beta").exists());
+    assert!(rows.starts_with("process-evidence=complete\n"));
+    fs::remove_dir_all(caller).expect("ancestor gone");
+    fs::write(alpha.join("install-generation.json"), b"{}").expect("pilot record");
     let process = root.path().join("processes/42");
     fs::create_dir(&process).expect("process");
     fs::write(
         process.join("environ"),
-        format!("CLAUDE_CONFIG_DIR={}/claude\0", alpha.display()),
+        format!("CLAUDE_CONFIG_DIR={}/claude/\0", alpha.display()),
     )
     .expect("process environment");
     let private = alpha.join("private");
@@ -1214,9 +1221,10 @@ fn check_claude_overview(root: &tempfile::TempDir) {
     let rows = survey();
     assert!(
         rows.lines()
-            .any(|line| line == "alpha activity=busy signing=custody boxed-codex=yes host-claude=review exclusions-ready"),
+            .any(|line| line == "alpha activity=busy signing=custody box=yes boxed-codex=yes host-claude=review exclusions-ready"),
         "{rows}"
     );
+    fs::remove_file(alpha.join("install-generation.json")).expect("remove pilot record");
     fs::remove_file(process.join("environ")).expect("finished");
     fs::remove_dir(process).expect("finished process");
 }
@@ -1247,7 +1255,12 @@ fn check_owner_rules(root: &std::path::Path, path: &std::path::Path) {
     ]);
     fs::write(path, before.to_string()).expect("owner rules");
     let preview = claude_apply(root, &["--reconcile"]);
-    assert_eq!(preview["plan"]["rules"], json!({"added":1,"removed":0}));
+    assert_eq!(preview["plan"]["rules"]["added"], 1);
+    assert_eq!(preview["plan"]["rules"]["removed"], 0);
+    assert_eq!(
+        preview["plan"]["rules"]["lists"]["/permissions/deny"]["added"],
+        1
+    );
     let after: Value = serde_json::from_slice(&fs::read(path).expect("merged")).expect("json");
     assert!(
         after["permissions"]["deny"]
@@ -1261,7 +1274,12 @@ fn check_owner_rules(root: &std::path::Path, path: &std::path::Path) {
     );
     assert_eq!(after["sandbox"], before["sandbox"]);
     let again = claude_apply(root, &["--reconcile"]);
-    assert_eq!(again["plan"]["rules"], json!({"added":0,"removed":0}));
+    assert_eq!(again["plan"]["rules"]["added"], 0);
+    assert_eq!(again["plan"]["rules"]["removed"], 0);
+    assert_eq!(
+        again["plan"]["rules"]["lists"]["/permissions/deny"]["added"],
+        0
+    );
 }
 
 /// # Panics

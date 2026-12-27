@@ -211,79 +211,102 @@ The sticky shared-memory parent admits the switched UID in both rootless entry f
 **Signing before custody.** Before installation each signing loop marked `signing=check` opens its own `superloop enter LOOP -- /bin/sh` and sets `SIGNER` to its approved uppercase signing subkey fingerprint. The entered `USER` supplies the registered name. Run the following in that shell.
 
 ```sh
+(
+deny() { echo "signing refused: $1" >&2; exit 1; }
 d=$HOME/.config/gpg-loops/$USER
-[ -n "$SIGNER" ] && [ -d "$d" ] || exit 1
-[ "$(LC_ALL=C stat -c '%u:%a:%F' -- "$d")" = "$(id -u):700:directory" ] || exit 1
-keys=$(gpg --homedir "$d" --batch --with-colons --list-secret-keys "$SIGNER") || exit 1
+[ -n "${SIGNER:-}" ] || deny 'set SIGNER'
+[ -d "$d" ] || deny "$d is missing or is not a directory"
+mode=$(LC_ALL=C stat -c '%u:%a:%F' -- "$d") || deny "cannot read metadata for $d"
+[ "$mode" = "$(id -u):700:directory" ] || deny 'directory owner, mode or type'
+keys=$(gpg --homedir "$d" --batch --with-colons --list-secret-keys "$SIGNER") || deny 'gpg failed or this ring lacks the key: see the message above'
 printf '%s\n' "$keys" | awk -F: -v signer="$SIGNER" '
+    $1=="sec" { signing=0 }
     $1=="ssb" { signing=($2 !~ /^[erdi]$/ && $12 ~ /s/ && $15!="#") }
     $1=="fpr" && signing && $10==signer { found=1 }
-    END { if(found) print "signer present"
-          exit !found }'
-result=$?
-unset keys
-[ "$result" = 0 ] || exit 1
+    END { exit !found }' || deny 'approved signing subkey absent or unusable'
+echo 'signer present'
+)
 ```
 
-Expect `signer present`. Share only the outcome. On silence or error stop signing. Have the authorized key holder prepare the registered mode-0700 directory and establish the intended key using (`[ORCHESTRATION-alg:signing:establish-a-loop-signing-key]`) before retrying. Keep the default keyring until a signature through the registered one verifies. After installation ordinary entry always selects this path and the signing bridge refuses an absent directory as `gpg-keyring-absent`.
+Share only the result. A primary signer cannot pass this subkey check. Ask the key holder to verify a signature separately. Stop on silence or refusal. Prepare the registered ring under (`[ORCHESTRATION-alg:signing:establish-a-loop-signing-key]`). Keep the default ring until signing through the registered one verifies. After installation the signing bridge refuses an absent ring as `gpg-keyring-absent`.
 
-**Existing Podman stores.** This concerns the loop account on the entry host. SSH accounts on compute nodes and the session owner's boxed store have their own runtimes. Entry starts the loop command under the loop UID. The boxed helper retains the owner’s store. A fresh entry leaves ordinary runtime directories in place. A store can keep both paths in its database. On the same boot the pinned store can still accept new containers. After reboot a stale boot ID can make Podman refuse it. A boxed launch can proceed before this move once the pilot and door checks in the lane guide pass.
-
-After installation, each loop runs these commands for itself at a quiet boundary before reboot. If reboot came first, keep services held for the recovery branch. Hold all users of its store, including services and old shells. Check custom storage settings separately. In a fresh `superloop enter LOOP -- /bin/sh` run the guard below. It must print `runtime ready`. On failure check entry version, loop UID and mode and start over in a fresh entry. An old shell can link a directory to itself.
+**Existing Podman stores.** Each loop checks its own local store in a fresh `superloop enter LOOP -- /bin/sh`. Skip compute accounts and the host account’s store. Hold clients, services and old shells through verification. Retry a failed guard only in a fresh entry after correcting the named fault. An old shell could link a directory to itself.
 
 ```sh
-expected=/dev/shm/superloop-$(id -u)
-[ "$XDG_RUNTIME_DIR" = "$expected" ] || exit 1
-[ "$(realpath -e -- "$expected")" = "$expected" ] || exit 1
-[ "$(LC_ALL=C stat -c '%u:%a:%F' -- "$expected")" = "$(id -u):700:directory" ] || exit 1
-home=$(realpath -e -- "$HOME") || exit 1
-case "$expected/" in "$home/"*) exit 1 ;; esac
+(
+deny() { echo "runtime refused: $1" >&2; exit 1; }
+uid=$(id -u) || deny 'cannot read the loop UID'
+expected=/dev/shm/superloop-$uid
+[ "$XDG_RUNTIME_DIR" = "$expected" ] || deny "XDG_RUNTIME_DIR differs from $expected: start again in a fresh entry"
+[ "$(realpath -e -- "$expected")" = "$expected" ] || deny 'runtime missing or redirected'
+[ "$(LC_ALL=C stat -c '%u:%a:%F' -- "$expected")" = "$uid:700:directory" ] || deny 'runtime owner, mode or type'
+home=$(realpath -e -- "$HOME") || deny 'cannot resolve HOME'
+case "$expected/" in "$home/"*) deny 'runtime inside home' ;; esac
 echo 'runtime ready'
+)
 ```
 
-For the default storage layout, run `ls -A -- "$XDG_DATA_HOME"`. Success with no `containers` entry means **no store to move**. Finish here. On a read error or custom storage configuration, verify the actual graph root with the owner before proceeding. An existing `containers` entry calls for inspection. Check for the storage directory before querying Podman because a first query can create a store. Keep the graph root and databases intact. If entry refuses a runtime link, use an authorized maintenance session to inspect `readlink -- "$HOME/.run/PART"` for the named child. Stop for owner review unless the target exactly matches the absolute path in the refusal.
+For default storage, check `ls -A -- "$XDG_DATA_HOME"` before asking Podman, which can create a store. Success without `containers` ends this check. On errors or custom settings confirm the graph root with the owner. Preserve it and the databases. For a refused link or partial move, hold entry. Inspect saved names and link targets under maintenance access.
 
-**Same boot.** Run `podman info --format '{{.Store.RunRoot}}'` and `podman --log-level=debug info`. Read the `Using tmp dir` line. If both paths use `$XDG_RUNTIME_DIR/containers` and `$XDG_RUNTIME_DIR/libpod/tmp`, finish here. For `$HOME/.run/containers` and `$HOME/.run/libpod/tmp` with both links already present, check the identities below and finish. Stop for owner review on mixed paths or unexpected errors.
+**Same boot.** Compare `podman info --format '{{.Store.RunRoot}}'` and the `Using tmp dir` line from `podman --log-level=debug info`. For `$XDG_RUNTIME_DIR/containers` and `$XDG_RUNTIME_DIR/libpod/tmp` finish here. For `$HOME/.run/containers` and `$HOME/.run/libpod/tmp` with links verify identities below. Stop on mixed paths or unexpected errors.
 
-For those two old paths with real directories, drain containers and stop services. Save `podman ps -a --no-trunc` and `podman images --no-trunc` outside the runtime tree. Expect `podman ps -q` to print nothing and `podman system migrate` to exit 0 and stop the pause process. Set `phase=warm` in this shell. Carry the quiet runtime files including the current boot marker. Empty targets on the same boot can cause `acquiring lock` errors on existing containers even when listing them returns zero.
+For both old paths with real directories save `podman ps -a --no-trunc` and `podman images --no-trunc` outside the runtime tree. Drain containers until `podman ps -q` prints nothing. Require `podman system migrate` to stop the pause process and exit 0. Set `phase=warm`. Carry the runtime files to avoid lock errors.
 
-**If reboot came first.** Before starting any service, try `podman ps -a`. A normal inventory goes through the same-boot checks above. If the error says `current system boot ID differs from cached boot ID` and names both old paths above, compare `cat "$HOME/.run/libpod/tmp/alive"` and `cat /proc/sys/kernel/random/boot_id`. Expect different IDs. Confirm a real reboot, exclusive access and no restarted clients. The previous pause process died at reboot. Skip migration, set `phase=cold` and use the last saved inventory for comparison. Stop on matching IDs, another error, uncertain inventory or concurrent use. Preserve both directories even if the diagnostic suggests deleting them.
+**If reboot came first.** Before services start try `podman ps -a`. A normal inventory follows the same-boot checks. On `current system boot ID differs from cached boot ID` naming both old paths, verify a real reboot, exclusive access and a saved inventory. Set `phase=cold` and skip migration. Preserve both directories even if told to delete them. Stop on other errors or doubt.
 
-**Move only the pinned runtime directories.** Hold exclusive access until verification. Run `LC_ALL=C stat -c '%u:%a:%F' "$HOME/.run" "$HOME/.run/containers" "$HOME/.run/libpod"`. Require three real directories owned by `id -u` and mode 0700 on `.run`. Keep that parent in place. Check both children and both boot destinations for runtime files only. Podman may have created a temporary directory on inspection. Stop for owner review of other data, links, mounts, active processes or occupied backup names. Run this block once in the guarded shell. A no-clobber move can return success without moving anything.
+**Move only the pinned runtime directories.** In the guarded shell check `LC_ALL=C stat -c '%u:%a:%F' "$HOME/.run" "$HOME/.run/containers" "$HOME/.run/libpod"`. Require three real directories owned by `id -u` and mode 0700 on `.run`. Inspect both ends. Stop for unexpected files, mounts, links or active clients. Run once. Keep the progress lines. Each saved path ends in `.before-runtime`.
 
 ```sh
-set -e
-case "$phase" in warm|cold) ;; *) exit 1 ;; esac
+(
+deny() { echo "move refused: $1. Keep services stopped and trees intact for owner review." >&2; exit 1; }
+case "${phase:-}" in warm|cold) ;; *) deny 'set phase to warm or cold' ;; esac
+root=$HOME/.run
+uid=$(id -u) || deny 'cannot read the loop UID'
+[ "$XDG_RUNTIME_DIR" = "/dev/shm/superloop-$uid" ] || deny 'XDG_RUNTIME_DIR is wrong: repeat the runtime guard in a fresh entry'
+[ ! -L "$root" ] && [ -d "$root" ] || deny 'unsafe parent'
+free() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
+pair() { src=$root/$part; dst=$XDG_RUNTIME_DIR/$part; }
 for part in containers libpod; do
-    src=$HOME/.run/$part
-    dst=$XDG_RUNTIME_DIR/$part
-    test ! -L "$src" && test -d "$src" || exit 1
-    test ! -L "$src.before-runtime" && test ! -e "$src.before-runtime" || exit 1
-    test ! -L "$dst" && test ! -L "$dst.before-runtime" && test ! -e "$dst.before-runtime" || exit 1
-    if test -e "$dst"; then
-        test -d "$dst" || exit 1
-        mv -T -n -- "$dst" "$dst.before-runtime"
-        test ! -e "$dst" || exit 1
+    pair
+    [ ! -L "$src" ] && [ -d "$src" ] || deny "$src is missing, is a link or is not a directory"
+    free "$src.before-runtime" || deny "$part source backup occupied"
+    free "$dst.before-runtime" || deny "$part target backup occupied"
+    free "$dst" || { [ ! -L "$dst" ] && [ -d "$dst" ]; } || deny "$dst is missing, is a link or is not a directory"
+done
+marker=$root/libpod/tmp/alive
+[ ! -L "$root/libpod/tmp" ] && [ ! -L "$marker" ] && [ -f "$marker" ] || deny "$marker or its parent is a link, or the marker is missing or not a regular file"
+alive=$(cat "$root/libpod/tmp/alive") || deny 'cannot read alive'
+boot=$(cat /proc/sys/kernel/random/boot_id) || deny 'cannot read boot ID'
+[ -n "$alive" ] && [ -n "$boot" ] || deny 'empty marker'
+if [ "$alive" = "$boot" ]; then
+    [ "$phase" = warm ] || deny 'same boot requires warm'
+else
+    [ "$phase" = cold ] || deny 'different boot requires cold'
+fi
+save() {
+    mv -T -n -- "$1" "$1.before-runtime" && free "$1" &&
+        [ -d "$1.before-runtime" ] && [ ! -L "$1.before-runtime" ] || deny "saving $1"
+    echo "saved $1.before-runtime"
+}
+for part in containers libpod; do
+    pair
+    if [ -e "$dst" ]; then save "$dst"; fi
+    if [ "$phase" = warm ]; then
+        cp -aT -- "$src" "$dst" || deny "copying $part"
+        echo "copied $part"
     fi
-    if test "$phase" = warm; then
-        cp -aT -- "$src" "$dst"
-    fi
 done
+for part in containers libpod; do pair; save "$src"; done
 for part in containers libpod; do
-    mv -T -n -- "$HOME/.run/$part" "$HOME/.run/$part.before-runtime"
-done
-for part in containers libpod; do
-    src=$HOME/.run/$part
-    test ! -e "$src" && test ! -L "$src" && test -d "$src.before-runtime" || exit 1
-done
-for part in containers libpod; do
-    ln -sT -- "$XDG_RUNTIME_DIR/$part" "$HOME/.run/$part"
+    pair
+    ln -sT -- "$dst" "$src" || deny "linking $part"
+    echo "linked $src to $dst"
 done
 echo 'links ready'
-exit
+)
 ```
 
-On `links ready`, re-enter and repeat the guard before starting Podman. Entry creates missing targets on each boot. Run `stat -Lc '%d:%i' "$HOME/.run/$part" "$XDG_RUNTIME_DIR/$part"` for `part=containers` and `part=libpod`. Expect two equal identities for each pair. Expect `podman ps -a --no-trunc` and `podman images --no-trunc` to match the saved IDs. A nonzero exit, refresh error such as `acquiring lock` or missing ID keeps the store on hold. Save diagnostics for owner review even on exit zero. Keep the saved trees. For rollback under exclusive access, preserve the current boot trees, move only verified links to unused names and restore their corresponding saved directories. On partial failure retain all evidence and ask the store owner to reconcile both names before another entry. Check boot identity again before using restored runtime state.
+After `links ready` exit, re-enter and repeat the guard. Entry recreates targets each boot. Run `stat -Lc '%d:%i' "$HOME/.run/$part" "$XDG_RUNTIME_DIR/$part"` with `part=containers` then `part=libpod`. Require identical pairs and the saved container and image IDs. Hold on any error, including `acquiring lock` on exit zero. For rollback under exclusive access preserve the boot trees, move only verified links to unused names and restore their corresponding saved directories. Check boot identity before reuse. Reconcile a partial move before another entry.
 
 A tiered loop home holds its clone, memory and keys under `private/`, so ordinary entry resolves its `HOME` there; the ensure step keeps that tier present. `verify` uses the same resolution only for a complete home, and skips entry when the ensure step would create, correct or refuse a row.
 

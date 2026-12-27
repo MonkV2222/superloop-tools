@@ -1122,7 +1122,8 @@ fn claude_overview() -> Result<(u8, String)> {
     let owner = crate::caller_home().map_err(|error| error.to_string())?;
     let path = loop_home::registry_path(std::env::var_os("ENTER_LOOP_REGISTRY").as_deref(), &owner);
     let registry = loop_home::load_registry(&path).map_err(|error| error.message().to_owned())?;
-    let mut rows = Vec::new();
+    let (active, evidence) = claude_scan::overview();
+    let mut rows = vec![format!("process-evidence={evidence}")];
     let mut status = 0;
     for row in registry.rows(&owner) {
         let host = if loop_home::workers_settings::read_host_execution_settings(
@@ -1150,11 +1151,18 @@ fn claude_overview() -> Result<(u8, String)> {
             }
         };
         let paths = claude_rewrite::spellings(&owner, &name, "destination");
-        let activity = match claude_scan::carriers(&paths) {
-            Ok(0) => "idle",
-            Ok(_) => "incomplete",
-            Err(reason) if reason.starts_with("claude-home-driver-live:") => "busy",
-            Err(_) => "unknown",
+        let activity = if paths.iter().any(|path| active.contains(path.as_bytes())) {
+            "busy"
+        } else if evidence == "complete" {
+            "idle"
+        } else {
+            "unconfirmed"
+        };
+        let config = owner.join(".config/loops").join(&name);
+        let pilot = match fs::symlink_metadata(config.join("install-generation.json")) {
+            Ok(meta) if meta.is_file() => "yes",
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => "no",
+            _ => "unknown",
         };
         let signing = match fs::symlink_metadata(loop_home::custody_tier(&owner, &name)) {
             Ok(meta) if meta.is_dir() => "custody",
@@ -1164,10 +1172,16 @@ fn claude_overview() -> Result<(u8, String)> {
         let boxed = match crate::read_worker_settings(&owner, &name) {
             Ok(settings) if settings.backend_argv.contains_key("codex") => "yes",
             Ok(_) => "no",
+            Err(_)
+                if fs::symlink_metadata(config.join("workers.toml"))
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                "no"
+            }
             Err(_) => "unknown",
         };
         rows.push(format!(
-            "{name} activity={activity} signing={signing} boxed-codex={boxed} host-claude={host} {result}"
+            "{name} activity={activity} signing={signing} box={pilot} boxed-codex={boxed} host-claude={host} {result}"
         ));
     }
     Ok((status, rows.join("\n")))
