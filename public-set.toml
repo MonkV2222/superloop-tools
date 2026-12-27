@@ -55,6 +55,9 @@ pattern = "CHANGELOG.md"
 pattern = "CONTRIBUTING.md"
 
 [[include.rows]]
+pattern = "SECURITY.md"
+
+[[include.rows]]
 pattern = "Cargo.toml"
 
 [[include.rows]]
