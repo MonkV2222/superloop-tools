@@ -24,10 +24,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Fresh Git checkouts use LF for text even with `core.autocrlf=true`. Byte-exact fixtures opt out explicitly.
+- Sessions with a refused audience leave no `slow_run` diagnostic. Internal errors still have their own record.
+
 - After an interrupted private Claude pool switch, the next authority selection that can take the switch exclusions settles the recorded switch before reading a sign-in. Compatibility: operators need not run `pool-reconcile` first. Wait out a live lease on `pool-reconcile-busy`. A `pool-reconcile` refusal still requires an operator to inspect the journal and resolve the named fault.
 
 - Harvest publishes agreement with the removal plan. After a refused comparison, checkpoint changed files and repeat the gate only if no agreement exists. With an earlier agreement, preserve the home and records and follow the lane guide before any new checkpoint.
-
 
 - The private directory stdin test now resolves ``/bin/sh`` so it can check descriptor inheritance on systems without dash. Closes ``prob:gates:fixtures-find-the-posix-shell-instead-of-assuming-dash``.
 
@@ -71,7 +73,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Read the plan and backlog beside the installed changelog to see what comes next and find reported problems by the words on screen. Search the installed backlog decisions by an old label to see what happened to it.
 
-- Since 0.31.0, 72 work items entered the backlog and 291 left it. The ten chapters now group 310 remaining items by what can be settled together.
+- Since 0.31.0, 73 work items entered the backlog and 292 left it. The ten chapters now group 310 remaining items by what can be settled together.
 
 ## [0.33.0] - 2026-12-25
 

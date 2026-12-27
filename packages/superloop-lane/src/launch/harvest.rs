@@ -1417,7 +1417,7 @@ fn verify_checkpoint_bares(
     Ok(())
 }
 
-/// Compare preserved objects, record agreement, re-measure outputs, then collect through descriptors.
+/// Compare objects and measure outputs, then publish agreement with the removal plan before deletion.
 ///
 /// # Errors
 ///
@@ -1577,8 +1577,13 @@ pub fn private_run(owner_home: &Path, request: &HarvestRequest) -> Result<Value,
     );
     checked_size(&worst)?;
     if request.dry_run {
+        let agreement = if prior_agreement.is_some() {
+            "would-keep"
+        } else {
+            "would-record"
+        };
         return Ok(
-            json!({"schema":1,"command":"harvest","loop":request.loop_name,"run":request.run,"dry_run":true,"checkpoint_index":index,"preserved_object":preserved_object,"gate_object":request.gate_object,"would_remove":removals,"writable_collected_first":writable_collected_first,"agreement":"would-record","changed":false}),
+            json!({"schema":1,"command":"harvest","loop":request.loop_name,"run":request.run,"dry_run":true,"checkpoint_index":index,"preserved_object":preserved_object,"gate_object":request.gate_object,"would_remove":removals,"writable_collected_first":writable_collected_first,"agreement":agreement,"changed":false}),
         );
     }
     publish_collection(&root_fd, &request.run, &pending, &token)?;
