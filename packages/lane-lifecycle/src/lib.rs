@@ -4915,7 +4915,7 @@ fn run_child(
     let mut context = ContextTracker::reconcile(backend, &events_path, run_dir)
         .map_err(|error| format!("context record: {error}"))?;
     let diagnostics_path = run_dir.join("stderr.txt");
-    let diagnostics = OpenOptions::new()
+    let mut diagnostics = OpenOptions::new()
         .create(true)
         .append(true)
         .open(&diagnostics_path)
@@ -4968,7 +4968,9 @@ fn run_child(
     let mut child = command
         .stdin(Stdio::from(input))
         .stdout(Stdio::from(events))
-        .stderr(Stdio::from(diagnostics))
+        .stderr(Stdio::from(
+            diagnostics.try_clone().map_err(|error| error.to_string())?,
+        ))
         .spawn()
         .map_err(|error| format!("spawn {program}: {error}"))?;
     let mut group = ChildGroupGuard {
@@ -5056,7 +5058,7 @@ fn run_child(
             lock.monitor.replace(Some(monitor_file.clone()));
         }
         if child_status.is_some() && group.reap {
-            group.finish()?;
+            group.finish_and_report(&mut diagnostics);
         }
         if backend.hard_budget() && readings.wall >= readings.budget {
             if child_status.is_none() {
@@ -5106,7 +5108,7 @@ fn run_child(
                 std::thread::sleep(std::time::Duration::from_millis(grace));
             }
             let raced = stop_child(&mut child, backend.isolate_process_group());
-            group.finish()?;
+            group.finish_and_report(&mut diagnostics);
             let context_end = finish_context(
                 backend,
                 run_dir,
@@ -5226,6 +5228,13 @@ fn incomplete_group(group: i32) -> String {
 }
 
 impl ChildGroupGuard {
+    // Cleanup is evidence, not a reason to retry a step whose effects are durable.
+    fn finish_and_report(&mut self, diagnostics: &mut File) {
+        if let Err(error) = self.finish() {
+            let _reported = writeln!(diagnostics, "{error}");
+        }
+    }
+
     fn finish(&mut self) -> Result<(), String> {
         use nix::errno::Errno;
         use nix::sys::signal::killpg;
@@ -5294,7 +5303,11 @@ fn stop_child(
             break status;
         }
         if std::time::Instant::now() >= deadline {
-            return Err(incomplete_group(child.id().cast_signed()));
+            return Err(if isolate_process_group {
+                incomplete_group(child.id().cast_signed())
+            } else {
+                format!("cleanup-incomplete: child={}", child.id())
+            });
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     };
