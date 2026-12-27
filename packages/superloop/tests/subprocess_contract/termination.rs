@@ -282,6 +282,16 @@ fn driver_budget_kills_entered_client_through_both_relays() {
     assert_unsafe_runtime_refused(&directory);
     let old = directory.path().join(".run");
     fs::create_dir(&old).expect("recorded runtime");
+    let wrong = old.join("containers");
+    for destination in [wrong.as_path(), directory.path()] {
+        std::os::unix::fs::symlink(destination, &wrong).expect("wrong link");
+        let result = fixture_command(&directory, false, "exit 0")
+            .output()
+            .expect("entry");
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("runtime-directory-refused"));
+        fs::remove_file(&wrong).expect("remove fixture link");
+    }
     for name in ["containers", "libpod"] {
         let target = directory.path().join("runtime").join(name);
         std::os::unix::fs::symlink(&target, old.join(name)).expect("recorded child");
