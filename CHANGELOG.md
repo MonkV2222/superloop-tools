@@ -10,6 +10,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- After an interrupted private Claude pool switch, the next authority selection that can take the switch exclusions settles the recorded switch before reading a sign-in. Compatibility: operators need not run `pool-reconcile` first. Wait out a live lease on `pool-reconcile-busy`. A `pool-reconcile` refusal still requires an operator to inspect the journal and resolve the named fault.
+
 - The private Claude entry also excludes the registered signing and forge directories from shell and file-tool reads.
 
 - Loop entries put XDG_RUNTIME_DIR on boot-cleared storage. Existing Podman databases can keep their previous runRoot. At a quiet boundary check `podman info --format '{{.Store.RunRoot}}'` and the debug log’s temporary directory. If they use `$HOME/.run`, stop the loop’s containers, run `podman system migrate` to stop the pause process, then follow the existing-store procedure in the loop-home guide. Keep `$HOME/.run` as a directory. Only its two Podman children move. If `runtime-directory-refused` appears, the operator should check the named path, UID and mode before retrying. Keep all storage.
