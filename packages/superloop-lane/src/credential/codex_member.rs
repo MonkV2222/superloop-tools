@@ -2989,21 +2989,23 @@ pub(super) fn run_codex_login_client(command: &mut Command, stage: &Path) -> Res
         Err(error) => return Err(failure("codex-login-stage", error.to_string())),
     }
     let _runtime = open_dir(&stage.join(".run"), owner, owner, 0o700)?;
-    let status = command
-        .arg("-c")
-        .arg("cli_auth_credentials_store=file")
-        .arg("login")
-        .current_dir(stage)
-        .env("HOME", stage)
-        .env("CODEX_HOME", stage)
-        .env("TMPDIR", stage)
-        .env("XDG_CONFIG_HOME", stage.join(".config"))
-        .env("XDG_CACHE_HOME", stage.join(".cache"))
-        .env("XDG_DATA_HOME", stage.join(".local/share"))
-        .env("XDG_STATE_HOME", stage.join(".local/state"))
-        .env("XDG_RUNTIME_DIR", stage.join(".run"))
-        .env_remove("DBUS_SESSION_BUS_ADDRESS")
-        .status()
+    let status = crate::fixture_exec::spawn(
+        command
+            .arg("-c")
+            .arg("cli_auth_credentials_store=file")
+            .arg("login")
+            .current_dir(stage)
+            .env("HOME", stage)
+            .env("CODEX_HOME", stage)
+            .env("TMPDIR", stage)
+            .env("XDG_CONFIG_HOME", stage.join(".config"))
+            .env("XDG_CACHE_HOME", stage.join(".cache"))
+            .env("XDG_DATA_HOME", stage.join(".local/share"))
+            .env("XDG_STATE_HOME", stage.join(".local/state"))
+            .env("XDG_RUNTIME_DIR", stage.join(".run"))
+            .env_remove("DBUS_SESSION_BUS_ADDRESS"),
+    )
+    .and_then(|mut child| child.wait())
     .map_err(|error| failure("codex-login-program", error.to_string()))?;
     if status.success() {
         Ok(())
