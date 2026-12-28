@@ -8,6 +8,7 @@ This records changes to the projected shared distribution. The tools repository'
 
 - `superloop-publication-selection` refuses every path and rule pattern that begins with an ASCII letter and a colon, on Linux too. On Windows, joining `C:x` to an output directory leaves that directory. If you track a name such as `a:b` at the top of your tree, rename it and update its rules; excluding it is not enough. `notes:old` and `dir/a:b` still pass.
 - In `superloop-file-publication`, `publish_batch` and `ensure_distinct_outputs` refuse an empty path before anything is written. Until now `publish_batch` failed on it only at the last step, when earlier files could already be replaced, and `ensure_distinct_outputs` accepted it. The error is `WorkingDirectory`.
+- The `superloop-file-publication` README explains when the system can refuse replacement and how much room the temporary name needs.
 
 ### Fixed
 

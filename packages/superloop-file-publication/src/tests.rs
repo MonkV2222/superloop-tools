@@ -169,34 +169,38 @@ mod publication {
     }
 
     /// ´test:unit:single-file-publication-covers-absent-current-stale-and-mode-only´
-    #[cfg(unix)]
     #[test]
     fn single_file_publication_covers_absent_current_stale_and_mode_only() {
-        use std::os::unix::fs::PermissionsExt as _;
-
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("single");
         let publish = |bytes| crate::publish_file(&path, bytes, PublicationMode::Public).unwrap();
 
         assert!(publish(b"one").bytes_changed);
         assert_eq!(std::fs::read(&path).unwrap(), b"one");
+        #[cfg(unix)]
         assert_eq!(mode_of(&path), 0o644);
         let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
 
         assert!(publish(b"one").unchanged());
         assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), mtime);
 
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o4755)).unwrap();
-        let repaired = publish(b"one");
-        assert!(!repaired.bytes_changed);
-        assert!(repaired.mode_changed);
-        assert_eq!(mode_of(&path), 0o644);
-        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), mtime);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o4755)).unwrap();
+            let repaired = publish(b"one");
+            assert!(!repaired.bytes_changed);
+            assert!(repaired.mode_changed);
+            assert_eq!(mode_of(&path), 0o644);
+            assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), mtime);
+        }
 
         let changed = publish(b"two");
         assert!(changed.bytes_changed);
         assert!(!changed.mode_changed);
         assert_eq!(std::fs::read(&path).unwrap(), b"two");
+        #[cfg(unix)]
         assert_eq!(mode_of(&path), 0o644);
     }
 
@@ -541,7 +545,6 @@ mod publication {
     }
 
     /// ´test:unit:stale-bytes-are-republished-rather-than-mode-repaired´
-    #[cfg(unix)]
     #[test]
     fn stale_bytes_are_republished_rather_than_mode_repaired() {
         let dir = tempfile::tempdir().unwrap();
@@ -555,6 +558,7 @@ mod publication {
             !results[0].change.mode_changed,
             "a republished member carries its mode from staging, not from a repair"
         );
+        #[cfg(unix)]
         assert_eq!(mode_of(&out), 0o644);
     }
 
@@ -589,7 +593,6 @@ mod publication {
     }
 
     /// ´test:unit:an-absent-destination-is-stale-in-every-publication-class´
-    #[cfg(unix)]
     #[test]
     fn an_absent_destination_is_stale_in_every_publication_class() {
         use crate::PublicationMode;
