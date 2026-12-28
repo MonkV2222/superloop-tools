@@ -6,12 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-**Before installing.** Stop dispatch at an idle boundary and finish or reconcile any interrupted harvest with the installed pair first. Use the account’s user namespace to back up each reservation with its matching preserved directory, including every numbered copy. Keep numeric owners and modes. In the account’s normal shell, enter the runs root. Set RUN to the run name and BACKUP to a new absolute archive path in an owner-private directory outside the runs root. Run ``(umask 077 && podman unshare tar --numeric-owner --create --preserve-permissions --file="$BACKUP" -- ".reservation-$RUN.json" "$RUN/preserved/")``. Check the exit status and verify the listing with ``podman unshare tar --numeric-owner --list --verbose --file="$BACKUP"``. Restore with the same account and UID and GID maps. Upgrade lane and entry together. This stored form requires a minor release.
+**From 0.34.1.** Keep `superloop-lint` at 0.34.0. Stage the verified signed release. Pause dispatch at idle. Finish any interrupted harvest with the old programs and back up saved runs as in step 1 before installing the matching lane and entry together.
 
-**To return to an earlier version.** Look for ``checkpoints`` rows with ``layout`` or ``history`` in the runs root’s ``.reservation-RUN.json`` files. The new reader accepts the original five-field inventory and ``evidence-v1``. Earlier programs refuse the whole affected run, including its older checkpoints. Finish it with the new programs or put later checkpoints and their reservation aside and restore the matching pre-upgrade backup. Keep later evidence for recovery.
+For each door at idle, review the artifact digests and run `install-door LOOP --dry-run`. If bytes or protected inputs differ, follow the lane guide’s door rollout before resuming.
 
-- Checkpoint saves the original bytes and refs. The first changing checkout, import mark or harvest checks saved history. Keep the worker home until verification succeeds. A change to Git or to a private index requires fresh verification. Checkout and harvest previews report advisory history. The mailbox waits for the entire changing checkout, including export and destination import.
+If you have no saved runs and use individual sign-ins, resume here. Malformed settings now give a line and reason. Ordinary host Codex starts and resumes keep their sign-in path and report.
+
+1. **Before replacing the programs**, finish or reconcile interrupted harvest with the installed pair. With no preserved directory, omit the directory argument and archive just the reservation. Use the account’s user namespace to back up each reservation with its matching preserved directory, including every numbered copy. Keep numeric owners and modes. In the account’s normal shell, enter the runs root. Set RUN to the run name and BACKUP to a new absolute archive path in an owner-private directory outside the runs root. Run ``(umask 077 && podman unshare tar --numeric-owner --create --preserve-permissions --file="$BACKUP" -- ".reservation-$RUN.json" "$RUN/preserved/")``. Check the exit status and verify the listing with ``podman unshare tar --numeric-owner --list --verbose --file="$BACKUP"``. Restore with the same account and UID and GID maps. The first successful changing `checkpoint`, `checkout`, `mark-imported` or `harvest` under 0.35.0 can make every checkpoint of that run unreadable to older programs. A backup of the reservation and checkpoints cannot restore a harvested home.
+2. **Before sharing Codex access**, allow for a trial. Supervised live starts and resumes with shared access still need testing. Enrolment permanently deletes the old personal sign-in. Finish all boxed Codex runs before enrolling. Shared access is host only in 0.35.0. Boxes, door judgement and `superloop command judge` refuse throughout enrolment. Replace every lane and entry, including running doors. Follow the lane guide’s keeper trial. Hold dispatch for the keeper, exclude private Claude, prove credential exclusion and run the synthetic trials. Add the member keys for the keeper alone. Check all four refusals before the person signs in. Require a supervised host start and resume before releasing host dispatch.
+3. **Before returning to an earlier version**, disable each timer with `systemctl --user disable --now superloop-codex-publish@NAME.timer`. Let active publication finish, then cancel any pending retry with `systemctl --user stop superloop-codex-publish@NAME.service` and wait for any notice to finish. Hold and drain each enrolled loop. Remove its grant. While its access still works, have the person sign in locally and test that sign-in as in the lane guide. If that fails, restore the grant and keep the hold. Only after success remove `codex_member`, `codex_routes` and the receipt at `~/.config/loops/LOOP/lanes/codex/auth.member.json` and verify a managed host start. Remove the keeper table after the last loop returns. Look for ``checkpoints`` rows with ``layout`` or ``history`` in the runs root’s ``.reservation-RUN.json`` files. The new reader accepts the original five-field inventory and ``evidence-v1``. Earlier programs refuse the whole affected run, including its older checkpoints. Finish the affected run with 0.35.0. Restore a pre-upgrade backup only if the original worker home is still intact and its state still matches that reservation. Keep all later evidence separately. Replace the programs last.
+
+### Added
+
+- A keeper can share Codex access with host loops. The person signs in once with `pool-login`. Operations runs `pool-publish`, checks each delivery and installs the daily timer and its failure notice. The notice service calls `pool-publish-notice`.
+
+### Changed
+
+- Checkpoint saves the original bytes and refs. The first successful changing checkout, import mark or harvest checks saved history. Keep the worker home until verification succeeds. A change to Git, the lane version or a private index requires fresh verification. Checkout and harvest previews report advisory history. The mailbox waits for the entire changing checkout, including export and destination import.
 - External review checkout writes symbolic links as regular files containing their recorded targets and lists them under ``links``. Text files retain the recorded bytes. Saved settings are available as ``config.evidence``.
+- An assigned host loop checks its own access-only file before each managed Codex start and resume. Follow the keeper trial above to opt in.
 
 ## [0.34.1] - 2026-12-28
 
@@ -1803,7 +1816,8 @@ If you are upgrading from 0.31.0, follow the 0.34.0 procedure below with tools 0
 - `superloop-claude-hook` and `permission-triage-hook` for handling harness events and command permissions.
 - GPL-3.0-or-later code and CC0-1.0 documents, with no backwards compatibility before 1.0.
 
-[Unreleased]: https://github.com/coraxloop/superloop-tools/compare/v0.34.1...HEAD
+[Unreleased]: https://github.com/coraxloop/superloop-tools/compare/v0.35.0...HEAD
+[0.35.0]: https://github.com/coraxloop/superloop-tools/compare/v0.34.1...v0.35.0
 [0.34.1]: https://github.com/coraxloop/superloop-tools/compare/v0.34.0...v0.34.1
 [0.34.0]: https://github.com/coraxloop/superloop-tools/compare/v0.31.0...v0.34.0
 [0.31.0]: https://github.com/coraxloop/superloop-tools/compare/v0.30.1...v0.31.0
