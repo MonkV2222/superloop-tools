@@ -4,6 +4,8 @@ This records changes to the projected shared distribution. The tools repository'
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-28
+
 ### Changed
 
 - `superloop-publication-selection` refuses every path and rule pattern that begins with an ASCII letter and a colon, on Linux too. On Windows, joining `C:x` to an output directory leaves that directory. If you track a name such as `a:b` at the top of your tree, rename it and update its rules; excluding it is not enough. `notes:old` and `dir/a:b` still pass.
@@ -60,7 +62,8 @@ This records changes to the projected shared distribution. The tools repository'
 
 - Prepare the first generated Git source distribution of `superloop-execwrap` and `superloop-test-support`: source-faithful crate trees, a projected Cargo workspace, public contracts, both licences and source provenance. On Linux, the shared release battery verifies the projected workspace on the selected nightly and current stable toolchains and two independent Git consumers on stable; Rust 1.90 and other Unix platforms remain unverified. Compatibility: no earlier shared release or compatibility promise exists; consumption begins with a pinned Git revision after publication, not a package registry.
 
-[Unreleased]: https://github.com/coraxloop/superloop-tools-shared/compare/v0.34.1...HEAD
+[Unreleased]: https://github.com/coraxloop/superloop-tools-shared/compare/v0.35.0...HEAD
+[0.35.0]: https://github.com/coraxloop/superloop-tools-shared/compare/v0.34.1...v0.35.0
 [0.34.1]: https://github.com/coraxloop/superloop-tools-shared/compare/v0.24.0...v0.34.1
 [0.24.0]: https://github.com/coraxloop/superloop-tools-shared/compare/v0.22.0...v0.24.0
 [0.22.0]: https://github.com/coraxloop/superloop-tools-shared/compare/v0.21.0...v0.22.0

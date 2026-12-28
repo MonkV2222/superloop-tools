@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-28
+
 **From 0.34.1.** Keep `superloop-lint` at 0.34.0. Stage the verified signed release. Pause dispatch at idle. Finish any interrupted harvest with the old programs and back up saved runs as in step 1 before installing the matching lane and entry together.
 
 For each door at idle, review the artifact digests and run `install-door LOOP --dry-run`. If bytes or protected inputs differ, follow the lane guide’s door rollout before resuming.
@@ -25,13 +27,19 @@ If you have no saved runs and use individual sign-ins, resume here. Malformed se
 - The shared libraries `superloop-file-publication` and `superloop-publication-selection` changed. The shared changelog says what that means for their users. Installed commands behave as before.
 
 - Checkpoint saves the original bytes and refs. The first successful changing checkout, import mark or harvest checks saved history. Keep the worker home until verification succeeds. A change to Git, the lane version or a private index requires fresh verification. Checkout and harvest previews report advisory history. The mailbox waits for the entire changing checkout, including export and destination import.
+
 - External review checkout writes symbolic links as regular files containing their recorded targets and lists them under ``links``. Text files retain the recorded bytes. Saved settings are available as ``config.evidence``.
+
 - An assigned host loop checks its own access-only file before each managed Codex start and resume. Follow the keeper trial above to opt in.
 
 ### Fixed
 
 - On image-based systems using composefs, launch checks could refuse a system program with `file-xattr` even when its extended attributes were unchanged. The file system could reserve more room for their names than it used. The check now reads only the bytes returned. Install the updated tools and retry the refused launch.
 - The shared release test now compares every tracked file after cloning with `core.autocrlf=true`. The checkout repair shipped in 0.34.1. Installed commands need no adjustment for this test.
+
+### Backlog
+
+- Since 0.34.1, two questions arrived and none left. The backlog holds 314 items. See ``open:lanes:first-attribute-measurement`` and ``open:lanes:first-history-time-limit``.
 
 ## [0.34.1] - 2026-12-28
 

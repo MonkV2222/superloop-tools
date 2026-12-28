@@ -52,6 +52,8 @@ Choose a chapter by the outcome and a group by what one change settles. Follow t
 
 We can stop a worker, upgrade and clear old records once we’ve shown that no sign-in leaks and no recoverable work disappears.
 
+**Open Question (Does the first history check need longer?)** · `open:lanes:first-history-time-limit` **OPEN.** Reading 0.35.0 on 2026-12-28, we saw that the first checkout, import mark or harvest can spend its 300 seconds proving saved history. A harvest can repeat the entire check if it times out before saving the removal plan. Done when measurements on large single repositories and runs with many repositories support a decision on the first-use limit and the guide gives a tested recovery procedure for each case.
+
 **Open Question (What if a file changes while we first read its attributes?)** · `open:lanes:first-attribute-measurement` **OPEN.** Reading 0.34.0 on 2026-12-28, we saw that a launch can miss a change if a program’s extended attributes change during the first measurement and return to their recorded values before the recheck. Refusing every difference in `ctime` across the first read would also stop a launch when a package update adds or removes a hard link to the same file. Done when tests exercise both changes during the first read, the launch guide explains which launches proceed and why, and the checks agree with it.
 
 **Protect credentials across all workers**
