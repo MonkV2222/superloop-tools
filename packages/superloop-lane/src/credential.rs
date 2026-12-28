@@ -4,12 +4,12 @@ use crate::settings::BoxBackend;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs::{self, File};
-use std::io::{Read as _, Write as _};
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::os::fd::{AsFd as _, AsRawFd as _, OwnedFd};
 #[cfg(test)]
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nix::errno::Errno;
@@ -17,6 +17,7 @@ use nix::fcntl::{
     AtFlags, Flock, FlockArg, OFlag, OpenHow, RenameFlags, ResolveFlag, openat2, renameat,
     renameat2,
 };
+use nix::sys::signal::{SigSet, SigmaskHow, Signal, pthread_sigmask};
 use nix::sys::stat::{Mode, SFlag, fchmod, fstat, fstatat, mkdirat};
 use nix::unistd::{Gid, Uid, UnlinkatFlags, fchown, unlinkat};
 use serde::{Deserialize, Serialize};
@@ -25,7 +26,16 @@ use sha2::{Digest as _, Sha256};
 
 use crate::error::LaneError;
 
+mod codex_member;
 mod pool_placement;
+
+pub(crate) use codex_member::{HostAccessAdmission, admit_host_access, codex_assignment};
+
+pub use codex_member::{
+    codex_pool_login, codex_pool_publish, codex_pool_publish_notice, prepare_private_codex_member,
+    private_codex_login_check, private_codex_login_install, private_codex_login_stage,
+    private_codex_member_renew, private_codex_publish_frame, read_codex_publish_frame,
+};
 
 pub(crate) fn pending_pool_place_member(
     source: &Path,
@@ -775,6 +785,15 @@ fn read_owner_document(path: &Path, filename: &str) -> Result<(Value, FileStamp)
     read_owner_file(&dir, filename)
 }
 
+fn owner_file_stat_is_safe(stat: &libc::stat) -> bool {
+    SFlag::from_bits_truncate(stat.st_mode) & SFlag::S_IFMT == SFlag::S_IFREG
+        && stat.st_uid == owner_identity().0
+        && stat.st_mode & 0o7777 == 0o600
+        && stat.st_nlink == 1
+        && stat.st_size >= 0
+        && stat.st_size.cast_unsigned() <= MAX_AUTH_BYTES
+}
+
 fn read_owner_file(dir: &OwnedFd, filename: &str) -> Result<(Value, FileStamp), LaneError> {
     let file = openat2(
         dir,
@@ -790,13 +809,7 @@ fn read_owner_file(dir: &OwnedFd, filename: &str) -> Result<(Value, FileStamp), 
         )
     })?;
     let stat = fstat(&file).map_err(|_| failure("credential-sign-in", "sign-in stat failed"))?;
-    if SFlag::from_bits_truncate(stat.st_mode) & SFlag::S_IFMT != SFlag::S_IFREG
-        || stat.st_uid != owner_identity().0
-        || stat.st_mode & 0o7777 != 0o600
-        || stat.st_nlink != 1
-        || stat.st_size < 0
-        || stat.st_size.cast_unsigned() > MAX_AUTH_BYTES
-    {
+    if !owner_file_stat_is_safe(&stat) {
         return Err(failure(
             "credential-sign-in",
             "sign-in owner, mode, type, link count or size is unsafe",
@@ -823,6 +836,31 @@ fn atomic_file(
     gid: u32,
     dir_mode: u32,
     expected: Option<FileStamp>,
+) -> Result<bool, LaneError> {
+    let mut renamed = false;
+    atomic_file_observed(
+        directory,
+        name,
+        bytes,
+        uid,
+        gid,
+        dir_mode,
+        expected,
+        &mut renamed,
+    )
+}
+
+// Login needs the rename boundary to distinguish an unchanged old file from an uncertain install.
+#[allow(clippy::too_many_arguments)]
+fn atomic_file_observed(
+    directory: &Path,
+    name: &str,
+    bytes: &[u8],
+    uid: u32,
+    gid: u32,
+    dir_mode: u32,
+    expected: Option<FileStamp>,
+    renamed: &mut bool,
 ) -> Result<bool, LaneError> {
     let fd = open_dir(directory, owner_identity().0, uid, dir_mode)?;
     let nonce = SystemTime::now()
@@ -862,6 +900,7 @@ fn atomic_file(
         }
         renameat(&fd, temporary.as_str(), &fd, name)
             .map_err(|_| failure("credential-publish", "credential rename failed"))?;
+        *renamed = true;
         File::from(
             fd.as_fd()
                 .try_clone_to_owned()
@@ -1268,24 +1307,67 @@ fn refresh_request_bound(
     endpoint: &str,
     bound: Option<(Instant, &dyn Fn() -> bool)>,
 ) -> Result<Source, LaneError> {
+    let output = refresh_request_output(source, endpoint, bound, 20)?;
+    let Some((status, body)) = refresh_output_parts(&output) else {
+        return Err(failure(
+            "credential-refresh",
+            "token endpoint response is invalid",
+        ));
+    };
+    if !output.status.success() || !(200..300).contains(&status) {
+        return Err(failure(
+            "credential-refresh",
+            "token endpoint refused or exceeded size limit",
+        ));
+    }
+    let response: Value = serde_json::from_slice(body)
+        .map_err(|_| failure("credential-refresh", "token endpoint response is invalid"))?;
+    let mut next = source.document.clone();
+    for field in ["id_token", "access_token", "refresh_token"] {
+        if let Some(value) = response[field].as_str() {
+            next["tokens"][field] = json!(value);
+        }
+    }
+    next["last_refresh"] = json!(utc_timestamp_bound(bound)?);
+    Source::parse(next)
+}
+
+fn refresh_output_parts(output: &Output) -> Option<(u16, &[u8])> {
+    let split = output.stdout.len().checked_sub(4)?;
+    let trailer = output.stdout.get(split..)?;
+    if trailer.first() != Some(&b'\n') || !trailer[1..].iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let status = std::str::from_utf8(&trailer[1..]).ok()?.parse().ok()?;
+    (split <= 65_536).then_some((status, &output.stdout[..split]))
+}
+
+fn refresh_request_output(
+    source: &Source,
+    endpoint: &str,
+    bound: Option<(Instant, &dyn Fn() -> bool)>,
+    maximum_seconds: u64,
+) -> Result<Output, LaneError> {
     let body = json!({
         "client_id": CLIENT_ID,
         "grant_type": "refresh_token",
         "refresh_token": source.document["tokens"]["refresh_token"]
     });
     let program = Path::new("/usr/bin/curl");
-    let max_time = bound.map_or(20, |(deadline, _)| {
+    let max_time = bound.map_or(maximum_seconds, |(deadline, _)| {
         deadline
             .saturating_duration_since(Instant::now())
             .as_secs()
             .saturating_add(1)
-            .clamp(1, 20)
+            .clamp(1, maximum_seconds)
     });
     let max_time = max_time.to_string();
     let argv = [
         "--silent",
         "--show-error",
         "--fail-with-body",
+        "--write-out",
+        "\\n%{http_code}",
         "--max-time",
         &max_time,
         "--max-filesize",
@@ -1312,7 +1394,7 @@ fn refresh_request_bound(
             body.to_string().as_bytes(),
             deadline,
             stopped,
-            65_536,
+            65_540,
         )
         .map_err(|kind| {
             failure(
@@ -1343,22 +1425,7 @@ fn refresh_request_bound(
             .wait_with_output()
             .map_err(|_| failure("credential-refresh", "token request could not complete"))?
     };
-    if !output.status.success() || output.stdout.len() > 65_536 {
-        return Err(failure(
-            "credential-refresh",
-            "token endpoint refused or exceeded size limit",
-        ));
-    }
-    let response: Value = serde_json::from_slice(&output.stdout)
-        .map_err(|_| failure("credential-refresh", "token endpoint response is invalid"))?;
-    let mut next = source.document.clone();
-    for field in ["id_token", "access_token", "refresh_token"] {
-        if let Some(value) = response[field].as_str() {
-            next["tokens"][field] = json!(value);
-        }
-    }
-    next["last_refresh"] = json!(utc_timestamp_bound(bound)?);
-    Source::parse(next)
+    Ok(output)
 }
 
 fn publish_owner(
@@ -2539,6 +2606,27 @@ pub fn prepare_private_claude_source() -> Result<PathBuf, LaneError> {
     prepare_private_claude_source_at(&home)
 }
 
+fn publish_claude_settings(destination: &Path, codex_keeper: bool) -> Result<(), LaneError> {
+    let owner = owner_identity().0;
+    let settings = crate::driver::claude::private_settings(destination, codex_keeper)
+        .map_err(|error| failure("credential-publish", error))?;
+    for (directory, name) in [
+        (destination.to_path_buf(), "session-settings.json"),
+        (destination.join(".claude"), "settings.json"),
+    ] {
+        atomic_file(
+            &directory,
+            name,
+            settings.as_bytes(),
+            owner,
+            owner,
+            0o700,
+            None,
+        )?;
+    }
+    Ok(())
+}
+
 fn entered_claude_home(home: &Path) -> Result<(crate::home::PrivateHomeGuard, OwnedFd), LaneError> {
     let owner = owner_identity().0;
     let held = crate::home::pin_parent_beneath(home, home, owner)?;
@@ -2811,18 +2899,17 @@ fn publish_private_claude_source_at(
     lane_lifecycle::atomic_write(&destination.join(".claude/CLAUDE.md"), &charter)
         .map_err(|error| failure("credential-charter", error.to_string()))?;
     publish_private_routes(home, &destination)?;
-    let settings = crate::driver::claude::private_settings(&destination)
-        .map_err(|error| failure("credential-publish", error))?;
-    lane_lifecycle::atomic_write(
-        &destination.join("session-settings.json"),
-        settings.as_bytes(),
-    )
-    .map_err(|error| failure("credential-publish", error.to_string()))?;
-    lane_lifecycle::atomic_write(
-        &destination.join(".claude/settings.json"),
-        settings.as_bytes(),
-    )
-    .map_err(|error| failure("credential-publish", error.to_string()))?;
+    let codex_members = tier.join("codex/members");
+    let codex_keeper = match fs::symlink_metadata(&codex_members) {
+        Ok(_) => {
+            let _codex = open_dir(&tier.join("codex"), owner, owner, 0o700)?;
+            let _members = open_dir(&codex_members, owner, owner, 0o700)?;
+            true
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(failure("credential-path", error.to_string())),
+    };
+    publish_claude_settings(&destination, codex_keeper)?;
     let source = tier.join("claude");
     admitted_claude_mode(&source)?;
     let report = with_claude_authority_mode(
@@ -4048,6 +4135,10 @@ fn door_lifetime(
     Ok(())
 }
 
+fn receiver_timeout_millis(remaining: Duration) -> u128 {
+    remaining.as_millis().max(1)
+}
+
 /// Publish one access-only projection through the registered loop entry.
 /// The caller holds the loop refresh guard and must drop it before vendor spawn.
 ///
@@ -4091,7 +4182,7 @@ pub(crate) fn publish_door_under_lock(
         ])
         .arg(loop_uid.to_string())
         .arg(private_home)
-        .arg(remaining.as_millis().to_string())
+        .arg(receiver_timeout_millis(remaining).to_string())
         .env_clear()
         .env("HOME", owner_home)
         .env("PATH", "/usr/bin:/bin")
@@ -4222,6 +4313,9 @@ fn publication_receipt(stamp: FileStamp) -> Result<Value, LaneError> {
 ///
 /// Refuses absent, unreadable or malformed sign-in data.
 pub fn preflight(owner_home: &Path, loop_name: &str, backend: BoxBackend) -> Result<(), LaneError> {
+    if backend == BoxBackend::Codex {
+        hold_codex_box_route(owner_home, loop_name)?;
+    }
     backend.require_runtime()?;
     if backend == BoxBackend::Claude {
         let _program_pin = claude_program_pin(owner_home, loop_name)?;
@@ -4250,6 +4344,23 @@ pub fn preflight(owner_home: &Path, loop_name: &str, backend: BoxBackend) -> Res
         return Ok(());
     }
     preflight_at(owner_home, loop_name, AUTH_ENDPOINT, now_seconds()?)
+}
+
+/// Hold an enrolled Codex box without inspecting or renewing ordinary sign-ins.
+///
+/// # Errors
+/// Refuses an enrolled route or unreadable settings with an installed member receipt.
+pub(crate) fn hold_codex_box_route(owner_home: &Path, loop_name: &str) -> Result<(), LaneError> {
+    let loop_config = owner_home.join(".config/loops").join(loop_name);
+    if codex_assignment(&loop_config)?.is_some() {
+        return Err(failure(
+            "codex-route-held",
+            format!(
+                "shared Codex access for {loop_name} is enabled on the host only; box admission is not yet proven. This attempt was not started. Earlier work in this step may stand. Tell operations through its inbox. Do not log in here. Do not try again before operations has answered. Keep the thread and resume it then."
+            ),
+        ));
+    }
+    Ok(())
 }
 
 fn preflight_at(
@@ -4672,6 +4783,39 @@ mod tests {
     use std::net::TcpListener;
     use std::os::unix::fs::{MetadataExt as _, symlink};
     use std::sync::{Arc, Mutex};
+
+    /// An enrolled box stops before runtime or a copied renewable sign-in is consulted.
+    /// # Panics
+    /// Panics if its synthetic settings are not admitted or the box gate opens.
+    /// ´test:unit:enrolled-codex-box-route-stays-held´
+    #[test]
+    fn enrolled_codex_box_route_stays_held() {
+        let root = tempfile::tempdir().expect("owner home");
+        let config = root.path().join(".config/loops/alpha");
+        fs::create_dir_all(&config).expect("configuration directory");
+        for path in [
+            root.path().join(".config"),
+            root.path().join(".config/loops"),
+            config.clone(),
+        ] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+                .expect("private directory");
+        }
+        let settings = config.join("workers.toml");
+        fs::write(&settings, "codex_member = \"amber\"\n").expect("enrolled settings");
+        fs::set_permissions(&settings, fs::Permissions::from_mode(0o600))
+            .expect("private settings");
+        let error =
+            preflight(root.path(), "alpha", BoxBackend::Codex).expect_err("box must remain held");
+        assert_eq!(error.kind, "codex-route-held");
+        fs::remove_file(&settings).expect("ordinary route without settings");
+        let ordinary = preflight(root.path(), "alpha", BoxBackend::Codex)
+            .expect_err("ordinary fixture has no credential");
+        fs::write(&settings, "not = [valid").expect("unrelated damaged settings");
+        let damaged = preflight(root.path(), "alpha", BoxBackend::Codex)
+            .expect_err("ordinary fixture still has no credential");
+        assert_eq!(damaged.line(), ordinary.line());
+    }
 
     fn fixture_root() -> tempfile::TempDir {
         let root = tempfile::Builder::new()
@@ -8097,7 +8241,7 @@ esac
         );
     }
 
-    fn encoded(bytes: &[u8]) -> String {
+    pub(super) fn encoded(bytes: &[u8]) -> String {
         const DIGITS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
         let mut result = String::new();
         for part in bytes.chunks(3) {
@@ -8120,20 +8264,30 @@ esac
         result
     }
 
-    fn token(exp: u64) -> String {
+    pub(super) fn token(exp: u64) -> String {
         format!(
             "header.{}.signature",
             encoded(json!({"exp":exp}).to_string().as_bytes())
         )
     }
 
-    fn source(exp: u64, label: &str) -> Value {
+    pub(super) fn source(exp: u64, label: &str) -> Value {
+        let issue = now_seconds().expect("fixture clock") - 3600
+            + if matches!(label, "first" | "old" | "initial") {
+                0
+            } else {
+                60
+            };
+        let access = format!(
+            "header.{}.signature",
+            encoded(json!({"exp": exp, "iat": issue}).to_string().as_bytes())
+        );
         json!({
             "auth_mode": "chatgpt",
             "OPENAI_API_KEY": null,
             "tokens": {
                 "id_token": token(exp),
-                "access_token": token(exp),
+                "access_token": access,
                 "refresh_token": format!("fixture-refresh-{label}"),
                 "account_id": "fixture-account"
             },
@@ -10130,13 +10284,24 @@ esac
         assert_eq!(box_source.worker_file(), selected.bytes);
     }
 
+    /// # Panics
+    /// Panics if a positive submillisecond remainder disables the inner receiver timer.
+    /// ´test:unit:door-receiver-timeout-keeps-positive-millisecond´
+    #[test]
+    fn door_receiver_timeout_keeps_positive_millisecond() {
+        assert_eq!(receiver_timeout_millis(Duration::from_nanos(1)), 1);
+        assert_eq!(receiver_timeout_millis(Duration::from_millis(1)), 1);
+        assert_eq!(receiver_timeout_millis(Duration::from_millis(2)), 2);
+    }
+
     /// ´test:unit:door-refresh-cancellation-reaps-owned-child´
     #[test]
     fn door_refresh_cancellation_reaps_owned_child() {
         use std::sync::atomic::{AtomicBool, Ordering};
         let home = fixture_root();
         let now = now_seconds().expect("fixture clock");
-        fixture_sign_in(home.path(), &source(now + 300, "due"));
+        let original = source(now + 300, "due");
+        fixture_sign_in(home.path(), &original);
         let listener = TcpListener::bind("127.0.0.1:0").expect("fixture endpoint");
         let endpoint = format!("http://{}/token", listener.local_addr().expect("address"));
         let (accepted_tx, accepted_rx) = std::sync::mpsc::channel();
@@ -10176,7 +10341,7 @@ esac
             read_source(home.path(), "alpha")
                 .expect("old source")
                 .document,
-            source(now + 300, "due")
+            original
         );
     }
 

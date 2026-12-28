@@ -5,10 +5,10 @@ pub const ENTRY_INTERFACE_PROBE: &str =
     concat!("superloop-driver-entry ", env!("CARGO_PKG_VERSION"), " 5");
 
 use std::io;
-use std::process::{Child, Command};
+use std::process::{Child, Command, Output};
 
 #[cfg(test)]
-use std::process::{Output, Stdio};
+use std::process::Stdio;
 
 #[cfg(test)]
 pub fn test_image_command(selector: &str) -> Command {
@@ -99,15 +99,21 @@ pub fn spawn(command: &mut Command) -> io::Result<Child> {
 #[cfg(test)]
 const SPAWN_RETRY_HANG: std::time::Duration = std::time::Duration::from_secs(120);
 
-#[cfg(test)]
 /// Capture a fixture command after the bounded executable retry.
 ///
 /// # Errors
 ///
 /// Returns a spawn, wait, or bounded busy refusal.
 pub fn output(command: &mut Command) -> io::Result<Output> {
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    spawn(command)?.wait_with_output()
+    #[cfg(not(test))]
+    {
+        command.output()
+    }
+    #[cfg(test)]
+    {
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        spawn(command)?.wait_with_output()
+    }
 }
 
 /// Finish and close a fixture executable before any caller starts it.

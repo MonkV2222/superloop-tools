@@ -1,5 +1,6 @@
 use std::io::{self, Write as _};
 use std::os::fd::{AsFd, BorrowedFd};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Instant;
 
@@ -9,7 +10,7 @@ use superloop_lane::{
     load_plan, prepare, repair, requests,
 };
 
-const USAGE_TEMPLATE: &str = "usage: superloop-lane {wait LOOP [--timeout 7080s] [--bridge]|waits LOOP [--summary]|later LOOP LANE WORKER STEP 30m|seen LOOP LANE [WORKER] STEP [--confirm-uncertain]|seen LOOP KEY --confirm-uncertain|close LOOP LANE [WORKER] STEP|close LOOP KEY|placement {prepare|inventory|census} ARGS|bound-roots --runs-root DIR PATH [PATH...]|render-routes --registry FILE --loop LOOP --owner-home PATH --output DIR|gateway {register|deregister|status|check-request|migrate-proposals|serve} ARGS|launch --host LOOP RUN HOST-ARGS...|prepare-signin-home --backend codex LOOP [--charter PATH] [--nodes NAMES] [--reconcile {--dry-run|--expect-digest HEX}]|prepare-signin-home --backend claude LOOP [--reconcile|--move-from DIR|--pool-inventory FILE|--pool-rollback-bound FILE] {--dry-run|--expect-digest HEX} [--reopen]|check-signin-home --backend claude --all|check-signin-home --backend codex LOOP [--charter PATH] [--nodes NAMES]|driver {start|resume} --backend {claude|codex|agy} ARGS|driver status RUN|pool-state [--backend codex] LOOP|driver follow RUN [--save-offset]|prepare LOOP [--dry-run]|plan LOOP RUN|make-home LOOP RUN --letter FILE|launch LOOP RUN {--letter FILE|--round STEP} [--budget SECONDS] (per round, default 3600 seconds, not inherited from dispatch) [--fresh-thread|--resume-thread] [--backend {codex|claude}] [--model MODEL] [--effort EFFORT] [--door-scope {work|review}] [--dry-run] [--expect-digest HEX] [--compute-workspace JSON] [--observe] [--proxy-bin FILE]|set-door-scope LOOP RUN --to {work|review} {--dry-run|--expect-digest HEX}|launch LOOP RUN --repin-door {--dry-run|--expect-digest HEX}|read-launch-report LOOP RUN [--round STEP]|rewrite-launch-reports LOOP [--dry-run]|settle LOOP RUN --round STEP {--dry-run|--expect-digest HEX}|checkpoint LOOP RUN [--dry-run]|checkout LOOP RUN --repo REPO --into DIR [--dry-run]|harvest LOOP RUN --gate-object HEX [--dry-run]|mark-imported LOOP RUN --object HEX|bind-mail|bind-reply LOOP RUN --step STEP --delivery UTC_INSTANT|follow LOOP RUN [--round STEP] [--round-only]|rotate LOOP RUN [--dry-run] [--expect-digest HEX] [--force REASON] [--next FILE]|census LOOP [--mail-migration]|census rewrite LOOP RUN {--dry-run|--expect-digest HEX}|census rewrite-replies LOOP {--dry-run|--expect-digest HEX}|pause LOOP|resume LOOP|exercise LOOP [--backend {codex|claude}] [--dry-run]|exercise LOOP --run RUN --case {context-use|harvest|run-identity|home-layout|mounts|rotation|resources|reaping|network|door-shape|door-attribution|door-extensions|door-audit|door-allow|door-enforce|door-agent}|network-evidence LOOP RUN < HOST-OBSERVATION.json|retire LOOP RUN [--confirm-uncertain] [--dry-run|--expect-digest HEX]|retire LOOP RUN --node [--dry-run|--expect-digest HEX]|retire LOOP --generations [--dry-run]|retire rewrite-node LOOP {--dry-run|--expect-digest HEX} [--full-plan]|record-hosts LOOP RUN {--list|--host HOST [--host HOST...]} [--dry-run]|build LOOP --base-image REF --codex-bin FILE --codex-host-bin FILE --codex-version VERSION --codex-sha256 HEX --codex-host-sha256 HEX --codex-source URL [--podman-bin FILE] [--template-dir DIR] [--dry-run]|install [--pilot [--refresh-proxy]] LOOP [--dry-run] [--podman-bin FILE] [--data-dir DIR] [--proxy-bin FILE] [--unit-dir DIR]|install --pilot LOOP --move-proxy {--dry-run|--expect-digest HEX} [--proxy-bin FILE]|register-door-node LOOP --alias ALIAS --node NODE --address ADDRESS --port PORT --user USER --host-key KEY {--dry-run|--expect-digest HEX}|install-door LOOP [--dry-run] [--podman-bin FILE]|workspace-digests LOOP|repair LOOP [--dry-run]|requests {<REQUESTS_USAGE>}|--help|--version}\nexercise LOOP --run RUN --case door-attribution requires a started run before settle\nhost model: fresh Codex requires -m MODEL or -m series:NAME from its local catalogue; resumes accept the recorded model or original spelling, omission, or -m change:MODEL for an explicit replacement\nrepin-door: only boxed runs with a registered door can be re-pinned; otherwise repin-door: this run has no door\nsettle: --expect-digest takes the dry run JSON field preview_sha256 (the recorded preview digest)";
+const USAGE_TEMPLATE: &str = "usage: superloop-lane {pool-login --backend codex --member NAME [--replace-account|--start-over]|pool-publish-notice --backend codex --member NAME|pool-publish --backend codex --member NAME [--renew-now]|wait LOOP [--timeout 7080s] [--bridge]|waits LOOP [--summary]|later LOOP LANE WORKER STEP 30m|seen LOOP LANE [WORKER] STEP [--confirm-uncertain]|seen LOOP KEY --confirm-uncertain|close LOOP LANE [WORKER] STEP|close LOOP KEY|placement {prepare|inventory|census} ARGS|bound-roots --runs-root DIR PATH [PATH...]|render-routes --registry FILE --loop LOOP --owner-home PATH --output DIR|gateway {register|deregister|status|check-request|migrate-proposals|serve} ARGS|launch --host LOOP RUN HOST-ARGS...|prepare-signin-home --backend codex LOOP [--charter PATH] [--nodes NAMES] [--reconcile {--dry-run|--expect-digest HEX}]|prepare-signin-home --backend claude LOOP [--reconcile|--move-from DIR|--pool-inventory FILE|--pool-rollback-bound FILE] {--dry-run|--expect-digest HEX} [--reopen]|check-signin-home --backend claude --all|check-signin-home --backend codex LOOP [--charter PATH] [--nodes NAMES]|driver {start|resume} --backend {claude|codex|agy} ARGS|driver status RUN|pool-state [--backend codex] LOOP|driver follow RUN [--save-offset]|prepare LOOP [--dry-run]|plan LOOP RUN|make-home LOOP RUN --letter FILE|launch LOOP RUN {--letter FILE|--round STEP} [--budget SECONDS] (per round, default 3600 seconds, not inherited from dispatch) [--fresh-thread|--resume-thread] [--backend {codex|claude}] [--model MODEL] [--effort EFFORT] [--door-scope {work|review}] [--dry-run] [--expect-digest HEX] [--compute-workspace JSON] [--observe] [--proxy-bin FILE]|set-door-scope LOOP RUN --to {work|review} {--dry-run|--expect-digest HEX}|launch LOOP RUN --repin-door {--dry-run|--expect-digest HEX}|read-launch-report LOOP RUN [--round STEP]|rewrite-launch-reports LOOP [--dry-run]|settle LOOP RUN --round STEP {--dry-run|--expect-digest HEX}|checkpoint LOOP RUN [--dry-run]|checkout LOOP RUN --repo REPO --into DIR [--dry-run]|harvest LOOP RUN --gate-object HEX [--dry-run]|mark-imported LOOP RUN --object HEX|bind-mail|bind-reply LOOP RUN --step STEP --delivery UTC_INSTANT|follow LOOP RUN [--round STEP] [--round-only]|rotate LOOP RUN [--dry-run] [--expect-digest HEX] [--force REASON] [--next FILE]|census LOOP [--mail-migration]|census rewrite LOOP RUN {--dry-run|--expect-digest HEX}|census rewrite-replies LOOP {--dry-run|--expect-digest HEX}|pause LOOP|resume LOOP|exercise LOOP [--backend {codex|claude}] [--dry-run]|exercise LOOP --run RUN --case {context-use|harvest|run-identity|home-layout|mounts|rotation|resources|reaping|network|door-shape|door-attribution|door-extensions|door-audit|door-allow|door-enforce|door-agent}|network-evidence LOOP RUN < HOST-OBSERVATION.json|retire LOOP RUN [--confirm-uncertain] [--dry-run|--expect-digest HEX]|retire LOOP RUN --node [--dry-run|--expect-digest HEX]|retire LOOP --generations [--dry-run]|retire rewrite-node LOOP {--dry-run|--expect-digest HEX} [--full-plan]|record-hosts LOOP RUN {--list|--host HOST [--host HOST...]} [--dry-run]|build LOOP --base-image REF --codex-bin FILE --codex-host-bin FILE --codex-version VERSION --codex-sha256 HEX --codex-host-sha256 HEX --codex-source URL [--podman-bin FILE] [--template-dir DIR] [--dry-run]|install [--pilot [--refresh-proxy]] LOOP [--dry-run] [--podman-bin FILE] [--data-dir DIR] [--proxy-bin FILE] [--unit-dir DIR]|install --pilot LOOP --move-proxy {--dry-run|--expect-digest HEX} [--proxy-bin FILE]|register-door-node LOOP --alias ALIAS --node NODE --address ADDRESS --port PORT --user USER --host-key KEY {--dry-run|--expect-digest HEX}|install-door LOOP [--dry-run] [--podman-bin FILE]|workspace-digests LOOP|repair LOOP [--dry-run]|requests {<REQUESTS_USAGE>}|--help|--version}\nexercise LOOP --run RUN --case door-attribution requires a started run before settle\nhost model: fresh Codex requires -m MODEL or -m series:NAME from its local catalogue; resumes accept the recorded model or original spelling, omission, or -m change:MODEL for an explicit replacement\nrepin-door: only boxed runs with a registered door can be re-pinned; otherwise repin-door: this run has no door\nsettle: --expect-digest takes the dry run JSON field preview_sha256 (the recorded preview digest)";
 
 static USAGE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     USAGE_TEMPLATE.replace("<REQUESTS_USAGE>", requests::commands::REQUESTS_USAGE)
@@ -258,7 +259,87 @@ fn run(args: &[String]) -> Result<i32, LaneError> {
             .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
         return Ok(0);
     }
+    if let [command, backend_flag, backend, member_flag, member] = args
+        && command == "pool-publish-notice"
+        && backend_flag == "--backend"
+        && backend == "codex"
+        && member_flag == "--member"
+    {
+        return superloop_lane::credential::codex_pool_publish_notice(&caller_home()?, member)
+            .map(i32::from);
+    }
+    if matches!(
+        args.first().map(String::as_str),
+        Some("pool-publish" | "pool-login")
+    ) {
+        codex_forbid_core_files()?;
+    }
     let (args, _private_home) = bind_private_launch_args(args, &io::stdin(), 0)?;
+    if let [command, backend_flag, backend, member_flag, member] = args
+        && command == "pool-publish"
+        && backend_flag == "--backend"
+        && backend == "codex"
+        && member_flag == "--member"
+    {
+        return superloop_lane::credential::codex_pool_publish(
+            &caller_home()?,
+            member,
+            false,
+            io::stdout().lock(),
+        )
+        .map(i32::from);
+    }
+    if let [
+        command,
+        backend_flag,
+        backend,
+        member_flag,
+        member,
+        renew_now,
+    ] = args
+        && command == "pool-publish"
+        && backend_flag == "--backend"
+        && backend == "codex"
+        && member_flag == "--member"
+        && renew_now == "--renew-now"
+    {
+        return superloop_lane::credential::codex_pool_publish(
+            &caller_home()?,
+            member,
+            true,
+            io::stdout().lock(),
+        )
+        .map(i32::from);
+    }
+    if let [command, backend_flag, backend, member_flag, member] = args
+        && command == "pool-login"
+        && backend_flag == "--backend"
+        && backend == "codex"
+        && member_flag == "--member"
+    {
+        superloop_lane::credential::codex_pool_login(&caller_home()?, member, false, false)?;
+        return Ok(0);
+    }
+    if let [command, backend_flag, backend, member_flag, member, replace] = args
+        && command == "pool-login"
+        && backend_flag == "--backend"
+        && backend == "codex"
+        && member_flag == "--member"
+        && replace == "--replace-account"
+    {
+        superloop_lane::credential::codex_pool_login(&caller_home()?, member, true, false)?;
+        return Ok(0);
+    }
+    if let [command, backend_flag, backend, member_flag, member, restart] = args
+        && command == "pool-login"
+        && backend_flag == "--backend"
+        && backend == "codex"
+        && member_flag == "--member"
+        && restart == "--start-over"
+    {
+        superloop_lane::credential::codex_pool_login(&caller_home()?, member, false, true)?;
+        return Ok(0);
+    }
     if args.first().is_some_and(|word| word == "_container-client") {
         let [_, option, run_dir] = args else {
             return Err(LaneError::input(
@@ -1188,6 +1269,144 @@ fn claude_provider_error_report(
     (status, report)
 }
 
+fn entered_codex_keeper(home: &Path, keeper: &str) -> bool {
+    home.file_name() == Some(std::ffi::OsStr::new("private"))
+        && home.parent().and_then(Path::file_name) == Some(std::ffi::OsStr::new(keeper))
+}
+
+fn codex_pool_login_private(raw: &[std::ffi::OsString]) -> std::process::ExitCode {
+    let [_, phase, keeper, member, client] = raw else {
+        return std::process::ExitCode::from(2);
+    };
+    let (Some(phase), Some(keeper), Some(member)) =
+        (phase.to_str(), keeper.to_str(), member.to_str())
+    else {
+        return std::process::ExitCode::from(2);
+    };
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    if !home
+        .as_deref()
+        .is_some_and(|home| entered_codex_keeper(home, keeper))
+    {
+        let _ignored = writeln!(
+            io::stderr().lock(),
+            "codex-login-keeper: {keeper} is not this entered loop"
+        );
+        return std::process::ExitCode::from(2);
+    }
+    let result = match phase {
+        "check" => superloop_lane::credential::private_codex_login_check(member),
+        "stage" => {
+            superloop_lane::credential::private_codex_login_stage(member, Path::new(client), false)
+        }
+        "stage-over" => {
+            superloop_lane::credential::private_codex_login_stage(member, Path::new(client), true)
+        }
+        "install" => superloop_lane::credential::private_codex_login_install(member, false),
+        "install-replace" => superloop_lane::credential::private_codex_login_install(member, true),
+        _ => return std::process::ExitCode::from(2),
+    };
+    match result {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            let _ignored = writeln!(io::stderr().lock(), "{error}");
+            std::process::ExitCode::from(error.status)
+        }
+    }
+}
+
+fn codex_renewal_exit_code(report: &serde_json::Value) -> u8 {
+    match report["state"].as_str() {
+        Some("unchanged" | "renewed") => 0,
+        Some("login-required") => 2,
+        Some("no-network" | "not-sent") => 4,
+        // Unknown states receive the same cautious exit as renewal uncertainty.
+        _ => 3,
+    }
+}
+
+fn codex_forbid_core_files() -> Result<(), LaneError> {
+    nix::sys::resource::setrlimit(nix::sys::resource::Resource::RLIMIT_CORE, 0, 0)
+        .map_err(|_| LaneError::operation("codex-core", "core files cannot be disabled"))
+}
+
+fn codex_pool_renew_private(raw: &[std::ffi::OsString]) -> std::process::ExitCode {
+    let [_, keeper, member, mode] = raw else {
+        return std::process::ExitCode::from(2);
+    };
+    let (Some(keeper), Some(member), Some(mode)) =
+        (keeper.to_str(), member.to_str(), mode.to_str())
+    else {
+        return std::process::ExitCode::from(2);
+    };
+    let renew_now = match mode {
+        "due" => false,
+        "renew-now" => true,
+        _ => return std::process::ExitCode::from(2),
+    };
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    if !home
+        .as_deref()
+        .is_some_and(|home| entered_codex_keeper(home, keeper))
+    {
+        let _ignored = writeln!(
+            io::stderr().lock(),
+            "codex-renewal-keeper: {keeper} is not this entered loop"
+        );
+        return std::process::ExitCode::from(2);
+    }
+    match superloop_lane::credential::private_codex_member_renew(member, renew_now) {
+        Ok(report) => {
+            if writeln!(io::stdout().lock(), "{report}").is_err() {
+                return std::process::ExitCode::from(3);
+            }
+            std::process::ExitCode::from(codex_renewal_exit_code(&report))
+        }
+        Err(error) => {
+            let _ignored = writeln!(io::stderr().lock(), "{error}");
+            std::process::ExitCode::from(error.status)
+        }
+    }
+}
+
+fn codex_pool_publish_private(raw: &[std::ffi::OsString]) -> std::process::ExitCode {
+    let [_, keeper, member, mode] = raw else {
+        return std::process::ExitCode::from(2);
+    };
+    let (Some(keeper), Some(member), Some(mode)) =
+        (keeper.to_str(), member.to_str(), mode.to_str())
+    else {
+        return std::process::ExitCode::from(2);
+    };
+    let renew_now = match mode {
+        "due" => false,
+        "renew-now" => true,
+        _ => return std::process::ExitCode::from(2),
+    };
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    if !home
+        .as_deref()
+        .is_some_and(|home| entered_codex_keeper(home, keeper))
+    {
+        return std::process::ExitCode::from(2);
+    }
+    let Ok(fd) = nix::unistd::dup(io::stdin().as_fd()) else {
+        return std::process::ExitCode::from(3);
+    };
+    let mut socket = UnixStream::from(fd);
+    if socket
+        .set_write_timeout(Some(std::time::Duration::from_secs(60)))
+        .is_err()
+    {
+        return std::process::ExitCode::from(3);
+    }
+    superloop_lane::credential::private_codex_publish_frame(member, renew_now, &mut socket)
+        .map_or_else(
+            |_| std::process::ExitCode::from(3),
+            std::process::ExitCode::from,
+        )
+}
+
 fn main() -> std::process::ExitCode {
     superloop_machine_output::version_or_exit(
         "superloop-lane",
@@ -1195,6 +1414,32 @@ fn main() -> std::process::ExitCode {
         option_env!("SUPERLOOP_TOOLS_COMMIT"),
     );
     let raw = std::env::args_os().skip(1).collect::<Vec<_>>();
+    if raw.first().is_some_and(|word| {
+        word == "_codex-pool-login-private"
+            || word == "_codex-pool-renew-private"
+            || word == "_codex-pool-publish-private"
+    }) && codex_forbid_core_files().is_err()
+    {
+        return std::process::ExitCode::from(3);
+    }
+    if raw
+        .first()
+        .is_some_and(|word| word == "_codex-pool-login-private")
+    {
+        return codex_pool_login_private(&raw);
+    }
+    if raw
+        .first()
+        .is_some_and(|word| word == "_codex-pool-renew-private")
+    {
+        return codex_pool_renew_private(&raw);
+    }
+    if raw
+        .first()
+        .is_some_and(|word| word == "_codex-pool-publish-private")
+    {
+        return codex_pool_publish_private(&raw);
+    }
     if raw.first().is_some_and(|word| word == "_claude-provider") {
         return claude_provider_entry(&raw);
     }
@@ -1276,6 +1521,44 @@ fn refusal_line(error: &LaneError, wall_seconds: f64) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// The timer can retry a request that never reached the vendor within the hour.
+    /// ´test:unit:codex-renewal-exit-codes´
+    #[test]
+    fn codex_renewal_exit_codes() {
+        for (state, expected) in [
+            ("unchanged", 0),
+            ("renewed", 0),
+            ("login-required", 2),
+            ("renewal-uncertain", 3),
+            ("no-network", 4),
+            ("not-sent", 4),
+            ("unexpected", 3),
+        ] {
+            assert_eq!(
+                super::codex_renewal_exit_code(&serde_json::json!({"state":state})),
+                expected
+            );
+        }
+    }
+
+    /// ´test:unit:codex-login-private-route-requires-the-keeper-home´
+    #[test]
+    fn codex_login_private_route_requires_the_keeper_home() {
+        use std::path::Path;
+        assert!(super::entered_codex_keeper(
+            Path::new("/fixture/loops/keeper/private"),
+            "keeper"
+        ));
+        assert!(!super::entered_codex_keeper(
+            Path::new("/fixture/loops/other/private"),
+            "keeper"
+        ));
+        assert!(!super::entered_codex_keeper(
+            Path::new("/fixture/loops/keeper/home"),
+            "keeper"
+        ));
+    }
+
     /// # Panics
     /// Panics only if the synthetic provider phase loses its refusal status or changed value.
     /// ´test:unit:claude-pool-provider-refusals-report-mutation-phase´

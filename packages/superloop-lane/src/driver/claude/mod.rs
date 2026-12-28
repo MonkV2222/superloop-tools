@@ -40,7 +40,7 @@ pub struct ClaudeBackend {
 pub(crate) const SESSION_SETTINGS: &str = "{\"syncClaudeAiPlugins\":false,\"disableClaudeAiConnectors\":true,\"sandbox\":{\"enabled\":true,\"failIfUnavailable\":true}}\n";
 pub(crate) const PRIVATE_SETTINGS: &str = "{\"syncClaudeAiPlugins\":false,\"disableClaudeAiConnectors\":true,\"sandbox\":{\"enabled\":true,\"failIfUnavailable\":true,\"allowUnsandboxedCommands\":false,\"filesystem\":{\"denyRead\":[\"~/lanes/claude\"]}},\"permissions\":{\"deny\":[\"Read(~/lanes/claude)\",\"Read(~/lanes/claude/**)\",\"Edit(~/lanes/claude)\",\"Edit(~/lanes/claude/**)\",\"Write(~/lanes/claude)\",\"Write(~/lanes/claude/**)\"]}}\n";
 
-pub(crate) fn private_settings(destination: &Path) -> Result<String, String> {
+pub(crate) fn private_settings(destination: &Path, codex_keeper: bool) -> Result<String, String> {
     let mut settings: Value = serde_json::from_str(PRIVATE_SETTINGS)
         .map_err(|error| format!("invalid private settings template: {error}"))?;
     let hidden = settings["sandbox"]["filesystem"]["denyRead"]
@@ -50,11 +50,21 @@ pub(crate) fn private_settings(destination: &Path) -> Result<String, String> {
         .into_iter()
         .chain(["~/.config/custody"]);
     hidden.extend(roots.clone().map(Value::from));
+    if codex_keeper {
+        hidden.push(Value::String("~/lanes/codex".to_owned()));
+    }
     let denies = settings["permissions"]["deny"]
         .as_array_mut()
         .ok_or("private settings deny list absent")?;
     for path in roots {
         denies.push(Value::String(format!("Read({path}/**)")));
+    }
+    if codex_keeper {
+        for tool in ["Read", "Edit", "Write"] {
+            for path in ["~/lanes/codex", "~/lanes/codex/**"] {
+                denies.push(Value::String(format!("{tool}({path})")));
+            }
+        }
     }
     for path in [
         destination.join("session-settings.json"),
@@ -731,6 +741,70 @@ pub fn execute(backend: &ClaudeBackend, config: &Config, prompt: &[u8]) -> LaneR
 
 #[cfg(test)]
 mod tests {
+    /// # Panics
+    /// Panics if the fixed settings template or its keeper rendering is invalid.
+    /// ´test:unit:codex-keeper-exclusion-changes-only-keeper-settings´
+    #[test]
+    fn codex_keeper_exclusion_changes_only_keeper_settings() {
+        use serde_json::Value;
+        use std::path::Path;
+
+        let destination = Path::new("/tmp/fictional-execution");
+        let ordinary = super::private_settings(destination, false).expect("ordinary settings");
+        let mut previous_rendering: Value =
+            serde_json::from_str(super::PRIVATE_SETTINGS).expect("template");
+        let ordinary_roots = crate::routes::SIGN_IN_ROOTS
+            .into_iter()
+            .chain(["~/.config/custody"]);
+        previous_rendering["sandbox"]["filesystem"]["denyRead"]
+            .as_array_mut()
+            .expect("ordinary read exclusions")
+            .extend(ordinary_roots.clone().map(Value::from));
+        for root in ordinary_roots {
+            previous_rendering["permissions"]["deny"]
+                .as_array_mut()
+                .expect("ordinary tool exclusions")
+                .push(Value::String(format!("Read({root}/**)")));
+        }
+        for path in [
+            destination.join("session-settings.json"),
+            destination.join(".claude/settings.json"),
+        ] {
+            for tool in ["Edit", "Write"] {
+                previous_rendering["permissions"]["deny"]
+                    .as_array_mut()
+                    .expect("previous denials")
+                    .push(Value::String(format!("{tool}(/{})", path.display())));
+            }
+        }
+        assert_eq!(
+            ordinary.as_bytes(),
+            serde_json::to_string(&previous_rendering)
+                .expect("previous bytes")
+                .as_bytes()
+        );
+        let unchanged: Value = serde_json::from_str(&ordinary).expect("rendered settings");
+        assert_eq!(unchanged, previous_rendering);
+
+        let keeper = super::private_settings(destination, true).expect("keeper settings");
+        let value: Value = serde_json::from_str(&keeper).expect("rendered keeper settings");
+        assert!(
+            value["sandbox"]["filesystem"]["denyRead"]
+                .as_array()
+                .expect("read list")
+                .contains(&Value::String("~/lanes/codex".to_owned()))
+        );
+        for tool in ["Read", "Edit", "Write"] {
+            for path in ["~/lanes/codex", "~/lanes/codex/**"] {
+                assert!(
+                    value["permissions"]["deny"]
+                        .as_array()
+                        .expect("tool list")
+                        .contains(&Value::String(format!("{tool}({path})")))
+                );
+            }
+        }
+    }
     /// Panics if private settings permit an excluded command or SSH allow rule.
     /// ´test:unit:private-settings-keep-command-exclusions-closed´
     #[test]
@@ -740,7 +814,7 @@ mod tests {
         assert!(value["sandbox"].get("excludedCommands").is_none());
         assert!(value["permissions"]["allow"].is_null());
         let generated =
-            super::private_settings(std::path::Path::new("/fixture")).expect("settings");
+            super::private_settings(std::path::Path::new("/fixture"), false).expect("settings");
         let settings: serde_json::Value = serde_json::from_str(&generated).expect("JSON");
         for path in crate::routes::SIGN_IN_ROOTS
             .into_iter()

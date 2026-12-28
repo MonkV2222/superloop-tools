@@ -1018,7 +1018,13 @@ fn stage_home(settings: &Settings) -> Result<StagedHome> {
     }
 }
 
-fn create(settings: &Settings) -> Result<String> {
+fn codex_probe_advice(home: &str, probe: &str) -> String {
+    format!(
+        "Owner: sign in once in the canonical mode-0700 root with CODEX_HOME={home} superloop-runtime exec -- login; prepare again to bind the lane home, then probe with the roster's explicit model and effort:\nCODEX_HOME={home} superloop-runtime exec -- exec -m MODEL --effort EFFORT -C {probe} --skip-git-repo-check -s read-only 'Reply with the single word OK.' < /dev/null"
+    )
+}
+
+fn create(settings: &Settings, enrolled: bool) -> Result<String> {
     let staged = stage_home(settings)?;
     nix::sys::stat::mkdirat(&staged.directory, "keys", nix::sys::stat::Mode::S_IRWXU)
         .map_err(|e| e.to_string())?;
@@ -1096,10 +1102,13 @@ fn create(settings: &Settings) -> Result<String> {
     let probe =
         std::env::var_os("TMPDIR").map_or_else(|| settings.owner.join(".cache/tmp"), PathBuf::from);
     let quoted_probe = format!("'{}'", probe.to_string_lossy().replace('\'', "'\\''"));
-    let _written = writeln!(
-        std::io::stderr().lock(),
-        "Owner: sign in once in the canonical mode-0700 root with CODEX_HOME={quoted_home} superloop-runtime exec -- login; prepare again to bind the lane home, then probe with the roster's explicit model and effort:\nCODEX_HOME={quoted_home} superloop-runtime exec -- exec -m MODEL --effort EFFORT -C {quoted_probe} --skip-git-repo-check -s read-only 'Reply with the single word OK.' < /dev/null"
-    );
+    if !enrolled {
+        let _written = writeln!(
+            std::io::stderr().lock(),
+            "{}",
+            codex_probe_advice(&quoted_home, &quoted_probe)
+        );
+    }
     Ok(format!(
         "CODEX-HOME {} READY{}{}",
         settings.name,
@@ -1189,6 +1198,7 @@ fn claude_overview() -> Result<(u8, String)> {
 
 /// Dispatch the sign-in preparation and inspection forms from the built lane binary.
 #[must_use]
+#[allow(clippy::too_many_lines)] // Preparation and its reported outcome use one owned path.
 pub fn command(args: &[String], check: bool) -> u8 {
     let result = (|| {
         if check && args == ["--backend", "claude", "--all"] {
@@ -1201,6 +1211,22 @@ pub fn command(args: &[String], check: bool) -> u8 {
         if check {
             return verify(settings);
         }
+        let workers_path = settings
+            .owner
+            .join(".config/loops")
+            .join(&settings.name)
+            .join("workers.toml");
+        let receipt_path = settings
+            .owner
+            .join(".config/loops")
+            .join(&settings.name)
+            .join("lanes/codex/auth.member.json");
+        let enrolled = workers_path.exists()
+            && match loop_home::workers_settings::read_codex_workers_settings(&workers_path) {
+                Ok(settings) => settings.contains_key("codex_member"),
+                Err(_) if !receipt_path.exists() => false,
+                Err(error) => return Err(error.message().to_owned()),
+            };
         validate_charter(&settings.charter)?;
         let override_path = settings.home.join("AGENTS.override.md");
         match fs::symlink_metadata(&override_path) {
@@ -1256,7 +1282,7 @@ pub fn command(args: &[String], check: bool) -> u8 {
                 format!("home already exists: {}", settings.home.display()),
             ));
         }
-        let out = create(&settings)?;
+        let out = create(&settings, enrolled)?;
         if let Some(record) = &settings.record {
             record.write(&settings.owner)?;
         }
@@ -1300,6 +1326,15 @@ pub fn agy_home(owner: &Path, loop_name: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::varied_line;
+
+    /// The ordinary Codex probe retains the 0.34.0 effort flag.
+    /// ´test:unit:ordinary-codex-probe-keeps-effort-flag´
+    #[test]
+    fn ordinary_codex_probe_keeps_effort_flag() {
+        let line = super::codex_probe_advice("'/owner/codex'", "'/owner/tmp'");
+        assert!(line.contains("exec -m MODEL --effort EFFORT -C '/owner/tmp'"));
+        assert!(!line.contains("model_reasoning_effort"));
+    }
 
     /// # Panics
     /// Panics only if a varied line loses its original spelling or matches another key.

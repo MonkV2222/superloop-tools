@@ -1,0 +1,9 @@
+[Unit]
+Description=Send Codex member %i publication failure to operations
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/loops/codex-publish-notice.env
+ExecStart=@BINDIR@/superloop-lane pool-publish-notice --backend codex --member %i
+TimeoutStartSec=90s
+LimitCORE=0

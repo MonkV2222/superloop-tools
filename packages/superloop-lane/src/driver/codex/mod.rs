@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::Read as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -22,6 +22,77 @@ use lane_lifecycle::{
 /// Codex CLI command and event-stream backend.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CodexBackend;
+
+fn admission_evidence(admission: &crate::credential::HostAccessAdmission) -> serde_json::Value {
+    serde_json::json!({
+        "schema": 1,
+        "member": admission.member,
+        "issued_unix": admission.issue,
+        "expires_unix": admission.expires,
+        "issued_utc": lane_lifecycle::iso8601_utc(admission.issue),
+        "expires_utc": lane_lifecycle::iso8601_utc(admission.expires),
+    })
+}
+
+fn managed_codex_config(codex_home: &Path) -> Option<&Path> {
+    let config = codex_home.parent()?;
+    if codex_home.file_name()? != "codex"
+        || config.parent()?.file_name()? != "loops"
+        || config.parent()?.parent()?.file_name()? != ".config"
+    {
+        return None;
+    }
+    Some(config)
+}
+
+fn check_assigned_registry(codex_home: &Path, run_dir: &Path, owner: &Path) -> Result<(), String> {
+    let runs = run_dir
+        .parent()
+        .ok_or("sign-in-unavailable: runs root is absent")?;
+    match super::registered_priority_loop(owner, runs) {
+        Ok(name) if owner.join(".config/loops").join(&name).join("codex") != codex_home => {
+            Err("sign-in-unavailable: CODEX_HOME is not this registered loop's home. This attempt was not started. Tell operations through its inbox; do not log in here. Keep the thread and resume it after operations answers.".into())
+        }
+        Err("registry unreadable") => Err("sign-in-unavailable: registry cannot be read for this assigned loop. This attempt was not started. Tell operations through its inbox; do not log in here. Keep the thread and resume it after operations answers.".into()),
+        Err("multiple matching registry rows") => Err("sign-in-unavailable: more than one registry loop claims this runs root. This attempt was not started. Tell operations through its inbox to repair the registry; do not log in here. Keep the thread and resume it after operations answers.".into()),
+        _ => Ok(()),
+    }
+}
+
+fn shared_home_required(config: &Path) -> Result<bool, String> {
+    let receipt = fs::symlink_metadata(config.join("lanes/codex/auth.member.json")).is_ok();
+    let assignment = crate::credential::codex_assignment(config).map_err(|_| {
+        "sign-in-unavailable: settings beside a shared Codex receipt cannot be read. This attempt was not started; tell operations through its monitored inbox to repair workers.toml, then resume the thread".to_owned()
+    })?;
+    if receipt && assignment.is_none() {
+        return Err("sign-in-unavailable: a shared Codex receipt remains after this loop's assignment ended. This attempt was not started; tell operations through its monitored inbox to finish the return, then resume the thread".into());
+    }
+    Ok(assignment.is_some())
+}
+
+fn provider_auth_error(events: &[u8]) -> bool {
+    events.split(|byte| *byte == b'\n').any(|line| {
+        let Ok(event) = serde_json::from_slice::<serde_json::Value>(line) else {
+            return false;
+        };
+        if event["type"] != "error" && event["type"] != "turn.failed" {
+            return false;
+        }
+        let message = event["error"]["message"]
+            .as_str()
+            .or_else(|| event["message"].as_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        [
+            "401 unauthorized",
+            "authentication failed",
+            "session has expired",
+            "sign in again",
+        ]
+        .iter()
+        .any(|phrase| message.contains(phrase))
+    })
+}
 
 fn record_bound_roots(config: &Config, run_dir: &Path) -> Result<(), String> {
     let mut roots = std::collections::BTreeSet::new();
@@ -128,6 +199,12 @@ impl Backend for CodexBackend {
         "codex-lane"
     }
 
+    fn refusal_token(&self, reason: &str) -> Option<String> {
+        reason
+            .starts_with("sign-in-unavailable:")
+            .then(|| "sign-in-unavailable".to_owned())
+    }
+
     fn program(&self) -> Option<OsString> {
         lane_lifecycle::execution_settings::command("codex")
             .ok()
@@ -203,8 +280,48 @@ impl Backend for CodexBackend {
             );
             return Ok(command);
         }
-        self.config_dir()
+        let codex_home = self
+            .config_dir()
             .ok_or("CODEX_HOME is required for a host Codex start or resume")?;
+        let own_config = managed_codex_config(&codex_home);
+        let registered_config = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .and_then(|owner| {
+                let runs = run_dir.parent()?;
+                super::registered_priority_loop(&owner, runs)
+                    .ok()
+                    .map(|name| owner.join(".config/loops").join(name))
+            });
+        let registered_shared = registered_config
+            .as_deref()
+            .map(shared_home_required)
+            .transpose()?
+            .unwrap_or(false);
+        let own_shared = own_config
+            .map(shared_home_required)
+            .transpose()?
+            .unwrap_or(false);
+        if registered_shared || own_shared {
+            let selected_config = registered_config.as_deref().or(own_config);
+            let owner = selected_config
+                .and_then(|config| config.ancestors().nth(3))
+                .ok_or("sign-in-unavailable: managed owner home is absent")?;
+            check_assigned_registry(&codex_home, run_dir, owner)?;
+            if let Some(admission) =
+                crate::credential::admit_host_access(&codex_home, config.budget())
+                    .map_err(|error| error.line())?
+            {
+                let evidence = admission_evidence(&admission);
+                let bytes = serde_json::to_vec(&evidence)
+                    .map_err(|_| "codex-access-evidence: encoding failed")?;
+                fs::write(run_dir.join("codex-access-admission.json"), bytes)
+                    .map_err(|_| "codex-access-evidence: record cannot be written")?;
+                if let Some(warning) = admission.warning {
+                    writeln!(std::io::stderr().lock(), "codex-lane: {warning}")
+                        .map_err(|_| "codex-access-warning: diagnostic cannot be written")?;
+                }
+            }
+        }
         record_bound_roots(config, run_dir)?;
         let mut command = lane_lifecycle::execution_settings::command("codex")?;
         command
@@ -396,6 +513,19 @@ impl Backend for CodexBackend {
                 lower.contains("model") && lower.contains("at capacity")
             })
         })
+    }
+
+    fn sign_in_rejected(&self, events: &[u8], run_dir: &Path) -> bool {
+        if !run_dir.join("codex-access-admission.json").exists() {
+            return false;
+        }
+        provider_auth_error(events)
+    }
+
+    fn sign_in_rejection_notice(&self) -> Option<&'static str> {
+        Some(
+            "The provider refused this sign-in before a turn result. This attempt ended without a result. Work it did may stand. Tell operations through its inbox. Do not log in here. Do not try again before operations has answered. Keep the thread and resume it then.",
+        )
     }
 
     fn config_dir(&self) -> Option<PathBuf> {
@@ -796,7 +926,200 @@ fn last_turn(file: &File, start: u64) -> Option<Reading> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Backend as _, CodexBackend, runtime_command, runtime_environment};
+    use super::{
+        Backend as _, CodexBackend, admission_evidence, check_assigned_registry,
+        managed_codex_config, provider_auth_error, runtime_command, runtime_environment,
+    };
+    use std::os::unix::fs::PermissionsExt as _;
+
+    /// An unnamed or unmanaged home cannot acquire a shared assignment.
+    /// ´test:unit:codex-managed-home-identifies-only-its-loop´
+    #[test]
+    fn codex_managed_home_identifies_only_its_loop() {
+        use std::path::Path;
+        assert_eq!(
+            managed_codex_config(Path::new("/owner/.config/loops/alpha/codex")),
+            Some(Path::new("/owner/.config/loops/alpha"))
+        );
+        assert_eq!(managed_codex_config(Path::new("/codex")), None);
+        assert_eq!(managed_codex_config(Path::new("/owner/other/codex")), None);
+    }
+
+    /// # Panics
+    /// Panics if a registered run resolves to a client home of another loop.
+    /// ´test:unit:codex-host-home-follows-registered-runs-root´
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn codex_host_home_follows_registered_runs_root() {
+        let owner = tempfile::tempdir().expect("owner home");
+        let registry_dir = owner.path().join(".config/loops");
+        std::fs::create_dir_all(&registry_dir).expect("registry parent");
+        let source = format!(
+            "namespace = \"org.superloop-tools.loophome.registry\"\nversion = [1, 0, 0]\n[[loops]]\nname = \"alpha\"\nuid = 50001\nlaunch = \"launch\"\nruns_root = \"{}\"\n[[loops]]\nname = \"beta\"\nuid = 50002\nlaunch = \"launch\"\nruns_root = \"{}\"\n",
+            owner.path().join("runs-alpha").display(),
+            owner.path().join("runs-beta").display(),
+        );
+        std::fs::write(registry_dir.join("registry.toml"), source).expect("registry");
+        let expected = registry_dir.join("alpha/codex");
+        assert_ne!(expected, registry_dir.join("beta/codex"));
+        assert!(
+            !expected
+                .parent()
+                .expect("loop configuration")
+                .join("lanes")
+                .exists()
+        );
+        assert!(
+            !super::shared_home_required(expected.parent().expect("configuration"))
+                .expect("ordinary home")
+        );
+        std::fs::create_dir_all(expected.parent().expect("configuration path"))
+            .expect("configuration directory");
+        for path in [
+            owner.path().join(".config"),
+            registry_dir.clone(),
+            expected.parent().expect("configuration path").to_path_buf(),
+        ] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+                .expect("private configuration directory");
+        }
+        assert!(
+            crate::credential::codex_assignment(expected.parent().expect("loop configuration"))
+                .expect("unenrolled host route")
+                .is_none()
+        );
+        assert!(
+            crate::credential::admit_host_access(&expected, 3_600)
+                .expect("ordinary host admission")
+                .is_none()
+        );
+        std::fs::write(
+            expected
+                .parent()
+                .expect("configuration path")
+                .join("workers.toml"),
+            "not = [valid",
+        )
+        .expect("unrelated damaged settings");
+        assert!(
+            !super::shared_home_required(expected.parent().expect("configuration"))
+                .expect("unrelated damaged settings")
+        );
+        std::fs::write(
+            expected
+                .parent()
+                .expect("configuration path")
+                .join("workers.toml"),
+            "codex_member = \"amber\"\n",
+        )
+        .expect("assignment");
+        std::fs::set_permissions(
+            expected
+                .parent()
+                .expect("configuration path")
+                .join("workers.toml"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .expect("private settings");
+        assert!(
+            super::shared_home_required(expected.parent().expect("configuration"))
+                .expect("assigned home")
+        );
+        assert!(
+            super::super::registered_priority_loop(
+                owner.path(),
+                &owner.path().join("unregistered")
+            )
+            .is_err()
+        );
+        assert!(
+            check_assigned_registry(
+                &expected,
+                &owner.path().join("runs-alpha/current"),
+                owner.path()
+            )
+            .is_ok()
+        );
+        assert!(
+            check_assigned_registry(
+                &registry_dir.join("beta/codex"),
+                &owner.path().join("runs-alpha/current"),
+                owner.path()
+            )
+            .is_err()
+        );
+        assert!(
+            check_assigned_registry(
+                &expected,
+                &owner.path().join("unregistered/current"),
+                owner.path()
+            )
+            .is_ok()
+        );
+        std::fs::remove_file(registry_dir.join("registry.toml")).expect("remove registry");
+        assert!(
+            check_assigned_registry(
+                &expected,
+                &owner.path().join("runs-alpha/current"),
+                owner.path()
+            )
+            .expect_err("unreadable registry")
+            .contains("registry cannot be read")
+        );
+    }
+
+    /// ´test:unit:codex-provider-auth-refusal-has-its-own-cause´
+    #[test]
+    fn codex_provider_auth_refusal_has_its_own_cause() {
+        assert_eq!(
+            CodexBackend.refusal_token("sign-in-unavailable: local access absent"),
+            Some("sign-in-unavailable".into())
+        );
+        let remedy = CodexBackend
+            .sign_in_rejection_notice()
+            .expect("enrolled provider remedy");
+        assert!(remedy.contains("This attempt ended without a result. Work it did may stand."));
+        assert!(remedy.contains("Tell operations through its inbox"));
+        assert!(!remedy.contains("not started"));
+        assert!(provider_auth_error(
+            br#"{"type":"turn.failed","error":{"message":"Your session has expired; sign in again."}}"#
+        ));
+        assert!(!provider_auth_error(
+            br#"{"type":"turn.failed","error":{"message":"model at capacity"}}"#
+        ));
+        assert!(!provider_auth_error(
+            br#"{"type":"item.completed","message":"sign in again"}"#
+        ));
+        let run = tempfile::tempdir().expect("run directory");
+        assert!(!CodexBackend.sign_in_rejected(
+            br#"{"type":"turn.failed","error":{"message":"sign in again"}}"#,
+            run.path(),
+        ));
+        std::fs::write(run.path().join("codex-access-admission.json"), b"{}")
+            .expect("current step admission evidence");
+        assert!(CodexBackend.sign_in_rejected(
+            br#"{"type":"turn.failed","error":{"message":"sign in again"}}"#,
+            run.path(),
+        ));
+    }
+
+    /// The step evidence has dates and a member, with no credential field.
+    /// # Panics
+    /// Panics if the value-free record changes shape.
+    /// ´test:unit:codex-admission-evidence-holds-only-member-and-dates´
+    #[test]
+    fn codex_admission_evidence_holds_only_member_and_dates() {
+        let record = admission_evidence(&crate::credential::HostAccessAdmission {
+            member: "amber".into(),
+            issue: 1_800_000_000,
+            expires: 1_800_432_000,
+            warning: None,
+        });
+        assert_eq!(record["member"], "amber");
+        assert_eq!(record["issued_unix"], 1_800_000_000);
+        assert_eq!(record["expires_unix"], 1_800_432_000);
+        assert_eq!(record.as_object().expect("object").len(), 6);
+    }
 
     /// ´test:unit:boxed-command-keeps-every-planned-argument-and-refuses-broken-records´
     #[test]

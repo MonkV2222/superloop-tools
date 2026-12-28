@@ -222,6 +222,10 @@ fn run(args: &[OsString]) -> Result<Value, Error> {
     execute(action, &input, request, &authority, &policy, &directory)
 }
 
+fn codex_judge_held(action: &str, hold: Option<&str>) -> bool {
+    action == "judge" && hold == Some("1")
+}
+
 fn execute(
     action: &str,
     input: &Value,
@@ -538,4 +542,18 @@ fn complete(
         store.complete(Completion::new(transition, receipt, outcome).map_err(|_| Error::record())?),
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod admission_tests {
+    /// Only a Codex judge call is held; ordinary commands retain their prior path.
+    /// ´claim:superloop:codex-command-hold-applies-only-to-judge´
+    /// ´test:unit:shared-codex-holds-only-command-judge´
+    #[test]
+    fn shared_codex_holds_only_command_judge() {
+        assert!(super::codex_judge_held("judge", Some("1")));
+        assert!(!super::codex_judge_held("judge", None));
+        assert!(!super::codex_judge_held("answer", Some("1")));
+        assert!(!super::codex_judge_held("status", Some("1")));
+    }
 }

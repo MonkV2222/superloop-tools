@@ -472,6 +472,7 @@ impl CodexRunner {
         self.judge_controlled(input, remaining, now, || false)
     }
 
+    #[allow(clippy::too_many_lines)] // Admission and measured client execution share one result.
     fn judge_controlled(
         &self,
         input: &[u8],
@@ -480,6 +481,24 @@ impl CodexRunner {
         stop: impl Fn() -> bool,
     ) -> RunnerOutcome {
         let started = now();
+        let loop_config = self.owner_home.join(".config/loops").join(&self.loop_name);
+        match crate::credential::codex_assignment(&loop_config) {
+            Ok(Some(_)) => {
+                return RunnerOutcome::referral(
+                    "failure",
+                    "door-agent-codex-route-held: Shared Codex access is enabled on the host only. This attempt was not started. Tell operations through its inbox. Do not log in here. Do not try again before operations has answered. Keep the thread and resume it then.",
+                    started,
+                );
+            }
+            Err(_) => {
+                return RunnerOutcome::referral(
+                    "failure",
+                    "door-agent-settings-unreadable: this loop's workers.toml cannot be read. This attempt was not started; tell operations through its monitored inbox to repair the settings, then resume the thread",
+                    started,
+                );
+            }
+            _ => {}
+        }
         let Some(budget) = execute_command::triage::budget(
             remaining,
             Duration::from_millis(self.cap_ms),
@@ -883,6 +902,7 @@ fn nonblocking(fd: &impl std::os::fd::AsFd) -> std::io::Result<()> {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
 
     thread_local! {
         pub(super) static CLEANUP_CLOCK: std::cell::RefCell<Option<Box<dyn Fn() -> Instant>>> = const { std::cell::RefCell::new(None) };
@@ -1649,6 +1669,59 @@ print(json.dumps({{"type":"item.completed","item":{{"type":"agent_message","text
         );
         assert_eq!(result.reason, "door-agent-no-budget");
         drop(guard);
+    }
+
+    /// An enrolled loop's door agent must stop before it can open its old private sign-in.
+    /// # Panics
+    /// Panics if the synthetic settings or admission referral cannot be read.
+    /// ´test:unit:enrolled-codex-door-route-stays-held´
+    #[test]
+    fn enrolled_codex_door_route_stays_held() {
+        let (root, runner, input) =
+            fixture("#!/usr/bin/python3\nraise SystemExit('client must not start')\n");
+        let settings = root.path().join(".config/loops/alpha/workers.toml");
+        std::fs::write(&settings, "codex_member = \"amber\"\n").expect("enrolled settings");
+        std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600))
+            .expect("settings custody");
+        let result = runner.judge(
+            &input.encode().expect("bounded input"),
+            Duration::from_secs(4),
+        );
+        assert!(result.reason.starts_with("door-agent-codex-route-held:"));
+        assert!(result.reason.contains("Tell operations through its inbox"));
+        let mut reported = result;
+        let intent = json!({"id":"R:1a","loop":"alpha","mode":"audit","would_do":{"decision":"undecided","reason":"miss"}});
+        let _verdict = reported.apply_judgement(&intent);
+        assert!(
+            reported
+                .reason
+                .contains("Tell operations through its inbox")
+        );
+        std::fs::remove_file(&settings).expect("ordinary route without settings");
+        let ordinary = runner.judge(
+            &input.encode().expect("bounded input"),
+            Duration::from_secs(4),
+        );
+        std::fs::write(&settings, "not = [valid").expect("unrelated damaged settings");
+        let damaged = runner.judge(
+            &input.encode().expect("bounded input"),
+            Duration::from_secs(4),
+        );
+        assert_eq!(damaged.reason, ordinary.reason);
+        std::fs::remove_file(&settings).expect("ordinary settings absent");
+        std::fs::remove_dir_all(root.path().join(".config/loops/alpha/lanes"))
+            .expect("ordinary loop has no lanes tree");
+        let no_lanes = runner.judge(
+            &input.encode().expect("bounded input"),
+            Duration::from_secs(4),
+        );
+        assert!(!no_lanes.reason.starts_with("door-agent-codex-route-held"));
+        std::fs::write(&settings, "not = [valid").expect("unrelated damaged settings");
+        let no_lanes_damaged = runner.judge(
+            &input.encode().expect("bounded input"),
+            Duration::from_secs(4),
+        );
+        assert_eq!(no_lanes_damaged.reason, no_lanes.reason);
     }
 
     /// ´test:unit:door-agent-projects-current-owner-generation-before-spawn´
