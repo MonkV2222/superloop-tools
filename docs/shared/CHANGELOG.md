@@ -4,6 +4,14 @@ This records changes to the projected shared distribution. The tools repository'
 
 ## [Unreleased]
 
+### Changed
+
+- In `superloop-file-publication`, `publish_batch` and `ensure_distinct_outputs` refuse an empty path before anything is written. Until now `publish_batch` failed on it only at the last step, when earlier files could already be replaced, and `ensure_distinct_outputs` accepted it. The error is `WorkingDirectory`.
+
+### Fixed
+
+- On Windows, `superloop-file-publication` took `C:out` and the absolute path of the same file for two outputs, and the later one overwrote the earlier one. It should now refuse the pair. We have not tried this on Windows. On Linux `C:out` is an ordinary name.
+
 ## [0.34.1] - 2026-12-28
 
 ### Added

@@ -22,6 +22,8 @@ If you have no saved runs and use individual sign-ins, resume here. Malformed se
 
 ### Changed
 
+- The shared libraries `superloop-file-publication` and `superloop-publication-selection` changed. The shared changelog says what that means for their users. Installed commands behave as before.
+
 - Checkpoint saves the original bytes and refs. The first successful changing checkout, import mark or harvest checks saved history. Keep the worker home until verification succeeds. A change to Git, the lane version or a private index requires fresh verification. Checkout and harvest previews report advisory history. The mailbox waits for the entire changing checkout, including export and destination import.
 - External review checkout writes symbolic links as regular files containing their recorded targets and lists them under ``links``. Text files retain the recorded bytes. Saved settings are available as ``config.evidence``.
 - An assigned host loop checks its own access-only file before each managed Codex start and resume. Follow the keeper trial above to opt in.

@@ -22,21 +22,14 @@ struct DestinationIdentity(std::path::PathBuf);
 
 /// Compute the destination identity of a possibly not-yet-existing path.
 ///
-/// A relative path is resolved against the process working directory,
-/// its documented base. Normalization then removes `.` components and
-/// resolves `..` components without consulting the filesystem, so the
-/// result is defined for a destination that does not exist yet and is
-/// unaffected by what the host has mounted beneath it.
+/// Use the host's absolute spelling so a drive-relative name gets
+/// its drive's base. Reduce dots lexically even for missing outputs.
 ///
 /// # Errors
 ///
-/// Returns the working-directory read failure for a relative path.
+/// Returns any failure to make the destination absolute.
 fn destination_identity(path: &std::path::Path) -> io::Result<DestinationIdentity> {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()?.join(path)
-    };
+    let absolute = std::path::absolute(path)?;
 
     let mut normalized = std::path::PathBuf::new();
     for component in absolute.components() {
@@ -69,8 +62,9 @@ pub enum OutputValidationError {
     /// Two output roles have the same lexical identity.
     #[error(transparent)]
     AliasedOutputs(#[from] AliasedOutputs),
-    /// The process working directory could not be read for a relative path.
-    #[error("resolving the working directory failed")]
+    /// An output path could not be made absolute, for example because
+    /// it is empty or the working directory could not be read.
+    #[error("making an output path absolute failed")]
     WorkingDirectory(#[source] io::Error),
 }
 
@@ -82,11 +76,12 @@ pub enum OutputValidationError {
 /// The comparison is lexical. It catches two roles naming one
 /// destination — including through `.` and `..` spellings — and makes
 /// no claim about host-level aliasing or about the destination staying
-/// put afterwards.
+/// put afterwards. Two spellings of one file can therefore pass, and
+/// the later write can overwrite the earlier one.
 ///
 /// # Errors
 ///
-/// Returns an alias pair or a working-directory error before mutation.
+/// Returns an alias pair or a path resolution error before mutation.
 pub fn ensure_distinct_outputs(
     roles: &[(&str, &std::path::Path)],
 ) -> Result<(), OutputValidationError> {
@@ -296,8 +291,9 @@ pub enum BatchPublicationError {
     #[error(transparent)]
     AliasedOutputs(#[from] AliasedOutputs),
 
-    /// A relative destination could not be resolved against the working directory.
-    #[error("resolving the working directory failed")]
+    /// An output path could not be made absolute, for example because
+    /// it is empty or the working directory could not be read.
+    #[error("making an output path absolute failed")]
     WorkingDirectory(#[source] io::Error),
 
     /// Comparing or staging one output failed; no final destination

@@ -44,6 +44,43 @@ fn relative_and_absolute_spellings_of_one_destination_are_aliased() {
         .expect_err("one destination named two ways");
 }
 
+/// ´test:unit:an-empty-output-path-is-refused´
+#[test]
+fn an_empty_output_path_is_refused() {
+    assert!(matches!(
+        crate::ensure_distinct_outputs(&[("only", std::path::Path::new(""))]),
+        Err(crate::OutputValidationError::WorkingDirectory(_))
+    ));
+}
+
+/// ´test:unit:batch-refuses-aliases-before-creating-parents´
+#[test]
+fn batch_refuses_aliases_before_creating_parents() {
+    use crate::{BatchPublicationError, PublicationAsset, PublicationMode};
+
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().join("missing");
+    let plain = parent.join("out");
+    let other = parent.join("sub/../out");
+    let assets = [
+        PublicationAsset {
+            role: "first",
+            path: &plain,
+            bytes: b"one",
+        },
+        PublicationAsset {
+            role: "second",
+            path: &other,
+            bytes: b"two",
+        },
+    ];
+    assert!(matches!(
+        crate::publish_batch(&assets, PublicationMode::Public),
+        Err(BatchPublicationError::AliasedOutputs(_))
+    ));
+    assert!(!parent.exists());
+}
+
 // ADR-017: role uniqueness is lexical. Host-level aliasing is not
 // detected, because detecting some aliases while a host may replace or
 // remount a path at any moment establishes no boundary. These two
