@@ -12,6 +12,7 @@ This records changes to the projected shared distribution. The tools repository'
 
 ### Fixed
 
+- On Windows, `superloop-file-publication` could not replace a file that another program was reading, or publish to a long path. It now uses `std::fs::rename`, which should work for readers that share deletion, as Rust's `File::open` does, and for long paths. We have not tried this on Windows. On Linux nothing changes. It needs `tempfile` 3.20.0 or later. So does `superloop-test-support`. If your lock file holds an older one, run `cargo update -p tempfile`.
 - On Windows, `superloop-file-publication` took `C:out` and the absolute path of the same file for two outputs, and the later one overwrote the earlier one. It should now refuse the pair. We have not tried this on Windows. On Linux `C:out` is an ordinary name.
 
 ## [0.34.1] - 2026-12-28

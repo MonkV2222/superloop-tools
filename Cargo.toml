@@ -51,7 +51,7 @@ redb = { version = "=5.0.0", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 sha2 = "0.11"
-tempfile = "3"
+tempfile = "3.20"
 textwrap = "0.16"
 thiserror = "2"
 toml = "1"

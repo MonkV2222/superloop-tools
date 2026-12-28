@@ -168,6 +168,51 @@ mod publication {
             .collect()
     }
 
+    /// ´test:unit:a-staged-file-starts-owner-only-and-is-always-new´
+    #[cfg(unix)]
+    #[test]
+    fn a_staged_file_starts_owner_only_and_is_always_new() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("staged");
+
+        crate::create_staged(&path).unwrap();
+        assert_eq!(mode_of(&path), 0o600);
+        let again = crate::create_staged(&path).unwrap_err();
+        assert_eq!(again.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(again.to_string().contains("staged"));
+    }
+
+    /// ´test:unit:a-reader-keeps-the-old-bytes-while-its-file-is-replaced´
+    #[test]
+    fn a_reader_keeps_the_old_bytes_while_its_file_is_replaced() {
+        use std::io::Read as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("open");
+        std::fs::write(&path, b"old").unwrap();
+        let mut reader = std::fs::File::open(&path).unwrap();
+
+        crate::publish_file(&path, b"new", PublicationMode::Public).unwrap();
+
+        let mut seen = Vec::new();
+        reader.read_to_end(&mut seen).unwrap();
+        assert_eq!(seen, b"old");
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert_eq!(staged_leftovers(dir.path()), [] as [std::string::String; 0]);
+    }
+
+    /// ´test:unit:a-failed-replacement-removes-the-staged-file´
+    #[test]
+    fn a_failed_replacement_removes_the_staged_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("occupied");
+        std::fs::create_dir(&path).unwrap();
+
+        crate::publish_file(&path, b"new", PublicationMode::Public).unwrap_err();
+        assert!(path.is_dir());
+        assert_eq!(staged_leftovers(dir.path()), [] as [std::string::String; 0]);
+    }
+
     /// ´test:unit:single-file-publication-covers-absent-current-stale-and-mode-only´
     #[test]
     fn single_file_publication_covers_absent_current_stale_and_mode_only() {

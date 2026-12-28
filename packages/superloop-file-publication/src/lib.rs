@@ -326,6 +326,50 @@ enum PlannedPublication {
     Stage(tempfile::NamedTempFile),
 }
 
+/// Create a new staging file with a restrictive initial mode on Unix.
+///
+/// `tempfile` marks its own file as temporary on Windows, and a plain
+/// rename would leave that mark on the published file. On Unix ask for
+/// 0600 at creation so other users cannot open it before the mode is set.
+fn create_staged(path: &Path) -> io::Result<std::fs::File> {
+    let mut options = std::fs::File::options();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    options.open(path).map_err(|error| {
+        #[expect(
+            clippy::unnecessary_debug_formatting,
+            reason = "Match tempfile including quotes and escapes for unusual paths"
+        )]
+        let message = format!("{error} at path {path:?}");
+        io::Error::new(error.kind(), message)
+    })
+}
+
+/// Write and sync `bytes` beside `path`, with the publication mode set.
+fn stage(path: &Path, bytes: &[u8], mode: PublicationMode) -> io::Result<tempfile::NamedTempFile> {
+    let directory = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut staged = tempfile::Builder::new()
+        .prefix(".publication-staged-")
+        .make_in(directory, create_staged)?;
+    staged.write_all(bytes)?;
+    staged.flush()?;
+    set_publication_mode(staged.as_file(), mode)?;
+    staged.as_file().sync_all()?;
+    Ok(staged)
+}
+
+/// Move a staged file over `path`; drop attempts cleanup on failure.
+fn replace(mut staged: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
+    std::fs::rename(staged.path(), path)?;
+    // The staged name is free again, so dropping must not remove it.
+    staged.disable_cleanup(true);
+    Ok(())
+}
+
 /// Publish `assets` with all-staged-before-first-rename discipline and caller-selected mode.
 ///
 /// Results are returned in input order; callers wanting deterministic
@@ -387,17 +431,8 @@ pub fn publish_batch(
             DestinationState::StaleBytes => {}
         }
 
-        let directory = asset.path.parent().unwrap_or_else(|| Path::new("."));
-        let mut temporary = tempfile::Builder::new()
-            .prefix(".publication-staged-")
-            .tempfile_in(directory)
-            .map_err(|error| stage_error(asset.role, error))?;
-        temporary
-            .write_all(asset.bytes)
-            .and_then(|()| temporary.flush())
-            .and_then(|()| set_publication_mode(temporary.as_file(), mode))
-            .and_then(|()| temporary.as_file().sync_all())
-            .map_err(|error| stage_error(asset.role, error))?;
+        let temporary =
+            stage(asset.path, asset.bytes, mode).map_err(|error| stage_error(asset.role, error))?;
 
         staged.push(PlannedPublication::Stage(temporary));
     }
@@ -422,9 +457,7 @@ pub fn publish_batch(
                 }
             }
             PlannedPublication::Stage(temporary) => {
-                temporary
-                    .persist(asset.path)
-                    .map_err(|error| publish_error(error.error))?;
+                replace(temporary, asset.path).map_err(publish_error)?;
                 PublicationChange {
                     bytes_changed: true,
                     mode_changed: false,
@@ -448,7 +481,7 @@ pub fn publish_batch(
 /// updates permissions in place without replacing file bytes.
 ///
 /// # Errors
-/// Returns the underlying directory, staging, mode or final persistence error.
+/// Returns the underlying directory, staging, mode or final rename error.
 pub fn publish_file(
     path: &Path,
     bytes: &[u8],
@@ -467,14 +500,7 @@ pub fn publish_file(
     }
     let directory = path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(directory)?;
-    let mut staged = tempfile::Builder::new()
-        .prefix(".publication-staged-")
-        .tempfile_in(directory)?;
-    staged.write_all(bytes)?;
-    staged.flush()?;
-    set_publication_mode(staged.as_file(), mode)?;
-    staged.as_file().sync_all()?;
-    staged.persist(path).map_err(|error| error.error)?;
+    replace(stage(path, bytes, mode)?, path)?;
     Ok(PublicationChange {
         bytes_changed: true,
         mode_changed: false,
