@@ -26,6 +26,11 @@ If you have no saved runs and use individual sign-ins, resume here. Malformed se
 - External review checkout writes symbolic links as regular files containing their recorded targets and lists them under ``links``. Text files retain the recorded bytes. Saved settings are available as ``config.evidence``.
 - An assigned host loop checks its own access-only file before each managed Codex start and resume. Follow the keeper trial above to opt in.
 
+### Fixed
+
+- On image-based systems using composefs, launch checks could refuse a system program with `file-xattr` even when its extended attributes were unchanged. The file system could reserve more room for their names than it used. The check now reads only the bytes returned. Install the updated tools and retry the refused launch.
+- The shared release test now compares every tracked file after cloning with `core.autocrlf=true`. The checkout repair shipped in 0.34.1. Installed commands need no adjustment for this test.
+
 ## [0.34.1] - 2026-12-28
 
 If you are upgrading from 0.31.0, follow the 0.34.0 procedure below with tools 0.34.1 and keep `superloop-lint` at 0.34.0.

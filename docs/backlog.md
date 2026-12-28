@@ -52,6 +52,8 @@ Choose a chapter by the outcome and a group by what one change settles. Follow t
 
 We can stop a worker, upgrade and clear old records once we’ve shown that no sign-in leaks and no recoverable work disappears.
 
+**Open Question (What if a file changes while we first read its attributes?)** · `open:lanes:first-attribute-measurement` **OPEN.** Reading 0.34.0 on 2026-12-28, we saw that a launch can miss a change if a program’s extended attributes change during the first measurement and return to their recorded values before the recheck. Refusing every difference in `ctime` across the first read would also stop a launch when a package update adds or removes a hard link to the same file. Done when tests exercise both changes during the first read, the launch guide explains which launches proceed and why, and the checks agree with it.
+
 **Protect credentials across all workers**
 
 **Problem (Workers can read other accounts’ credentials)** · `prob:lanes:codex-sandbox-masks-host-credential-directories` **OPEN.** A worker’s shell or file tool can read a neighbouring loop’s sign-in without effective exclusions. Claude file rules cover signing and forge stores but omit sibling loop homes. A blanket parent denial also hides the active home. A custom client path or a managed launch can avoid home preparation. Done when a single dispatch boundary protects other loops’ sign-ins, SSH material and custody, signing and forge stores for every launch, refuses a missing boundary and passes shell and file-tool probes with synthetic homes.

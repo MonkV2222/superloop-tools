@@ -155,17 +155,26 @@ pub(super) fn xattr_list_size(result: isize, errno: Option<i32>) -> Result<Optio
 #[allow(unsafe_code)]
 fn file_xattrs(file: &File) -> Result<BTreeMap<Vec<u8>, Vec<u8>>> {
     let fd = file.as_raw_fd();
-    // Both calls use the held descriptor. A concurrent metadata change makes the
-    // second call fail closed; admission and remeasurement then refuse the file.
-    let names_len = unsafe { nix::libc::flistxattr(fd, std::ptr::null_mut(), 0) };
-    let Some(names_len) =
-        xattr_list_size(names_len, std::io::Error::last_os_error().raw_os_error())?
-    else {
+    file_xattrs_with_list(file, |names| {
+        // The held descriptor and writable buffer live through the call.
+        unsafe { nix::libc::flistxattr(fd, names.as_mut_ptr().cast(), names.len()) }
+    })
+}
+
+#[allow(unsafe_code)]
+pub(super) fn file_xattrs_with_list(
+    file: &File,
+    list: impl FnOnce(&mut [u8]) -> isize,
+) -> Result<BTreeMap<Vec<u8>, Vec<u8>>> {
+    let fd = file.as_raw_fd();
+    // A size query can overestimate the list. Read once up to Linux's list limit.
+    let mut names = vec![0u8; 65_536];
+    let read = list(&mut names);
+    let errno = std::io::Error::last_os_error().raw_os_error();
+    let Some(count) = xattr_list_size(read, errno)? else {
         return Ok(BTreeMap::new());
     };
-    let mut names = vec![0u8; names_len];
-    let read = unsafe { nix::libc::flistxattr(fd, names.as_mut_ptr().cast(), names.len()) };
-    require(usize::try_from(read).ok() == Some(names_len), "file-xattr")?;
+    let names = names.get(..count).ok_or("file-xattr")?;
     let mut attributes = BTreeMap::new();
     for name in names
         .split(|byte| *byte == 0)
@@ -178,11 +187,16 @@ fn file_xattrs(file: &File) -> Result<BTreeMap<Vec<u8>, Vec<u8>>> {
         let read = unsafe {
             nix::libc::fgetxattr(fd, name.as_ptr(), value.as_mut_ptr().cast(), value.len())
         };
-        require(usize::try_from(read).ok() == Some(length), "file-xattr")?;
+        check_value_length(read, length)?;
         attributes.insert(name.as_bytes().to_vec(), value);
     }
     Ok(attributes)
 }
+
+pub(super) fn check_value_length(read: isize, length: usize) -> Result<()> {
+    require(usize::try_from(read).ok() == Some(length), "file-xattr")
+}
+
 pub(super) struct CaseMeasurement {
     pub id: String,
     pub sha256: String,
