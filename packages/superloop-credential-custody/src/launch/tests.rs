@@ -462,6 +462,7 @@ fn set_test_attribute(path: &std::path::Path, value: &[u8]) {
 #[allow(unsafe_code)]
 #[test]
 fn launch_attribute_list_uses_returned_bytes() {
+    let _case = crate::launch::test_support::case_guard();
     let f = Fixture::new();
     let path = f.dir.path().join("launcher");
     set_test_attribute(&path, b"first");
