@@ -126,6 +126,23 @@ pub(super) fn member_refresh_request(
     let deadline = Instant::now() + Duration::from_secs(50);
     let output = refresh_request_output(source, endpoint, Some((deadline, &stopped)), 45)
         .map_err(|_| MemberRefreshFailure::Uncertain(None))?;
+    #[cfg(test)]
+    if source.document["tokens"]["refresh_token"] == "fixture-refresh-old" {
+        let body_bytes = refresh_output_parts(&output).map(|(_, body)| body.len());
+        let metrics = format!(
+            "curl_exit={:?} body_bytes={body_bytes:?} stdout_bytes={}",
+            output.status.code(),
+            output.stdout.len()
+        );
+        if let Some(home) = std::env::var_os("HOME") {
+            let home = PathBuf::from(home);
+            if fs::symlink_metadata(home.join("test-endpoint"))
+                .is_ok_and(|meta| meta.file_type().is_file())
+            {
+                let _ignored = fs::write(home.join("test-curl-metrics"), metrics);
+            }
+        }
+    }
     if output.status.code() == Some(60) {
         return Err(MemberRefreshFailure::Certificate);
     }
@@ -2987,7 +3004,7 @@ pub(super) fn run_codex_login_client(command: &mut Command, stage: &Path) -> Res
         .env("XDG_RUNTIME_DIR", stage.join(".run"))
         .env_remove("DBUS_SESSION_BUS_ADDRESS")
         .status()
-        .map_err(|error| failure("codex-login-program", error.to_string()))?;
+    .map_err(|error| failure("codex-login-program", error.to_string()))?;
     if status.success() {
         Ok(())
     } else {
@@ -4043,6 +4060,8 @@ mod codex_member_tests {
             |_| Ok(()),
         )
         .expect("private renewal");
+        fs::write(home.join("test-private-report"), held.report.to_string())
+            .expect("value-free private report");
         let access: serde_json::Value =
             serde_json::from_slice(&held.source.worker_file()).expect("access projection");
         let frame =
@@ -4203,19 +4222,52 @@ sys.exit(code if code >= 0 else 128 - code)
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let vendor = std::thread::spawn(move || {
             let (mut socket, _) = listener.accept().expect("renewal request");
-            let mut first_request_byte = [0_u8; 1];
             socket
-                .read_exact(&mut first_request_byte)
-                .expect("request started");
+                .set_read_timeout(Some(Duration::from_secs(35)))
+                .expect("bounded vendor read");
+            let mut request = Vec::new();
+            let mut chunk = [0_u8; 1024];
+            let body_start = loop {
+                let count = socket.read(&mut chunk).expect("request headers");
+                assert!(count > 0, "request ended before headers");
+                request.extend_from_slice(&chunk[..count]);
+                if let Some(index) = request.windows(4).position(|part| part == b"\r\n\r\n") {
+                    break index + 4;
+                }
+                assert!(request.len() < 8192, "request headers exceed bound");
+            };
+            let headers = String::from_utf8_lossy(&request[..body_start]);
+            let length = headers
+                .lines()
+                .find_map(|line| {
+                    line.to_ascii_lowercase()
+                        .strip_prefix("content-length: ")
+                        .and_then(|value| value.trim().parse::<usize>().ok())
+                })
+                .expect("request content length");
+            assert!(length <= 8192, "request body exceeds fixture bound");
+            while request.len() - body_start < length {
+                let count = socket.read(&mut chunk).expect("request body");
+                assert!(count > 0, "request body ended early");
+                request.extend_from_slice(&chunk[..count]);
+            }
+            drop(
+                serde_json::from_slice::<serde_json::Value>(
+                    &request[body_start..body_start + length],
+                )
+                .expect("complete JSON request"),
+            );
             ready_tx.send(()).expect("request opened");
             release_rx.recv().expect("release answer");
-            write!(
-                socket,
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 answer.len(),
                 answer
-            )
-            .expect("vendor answer");
+            );
+            socket.write_all(reply.as_bytes()).expect("vendor answer");
+            socket
+                .shutdown(std::net::Shutdown::Write)
+                .expect("orderly vendor close");
         });
         let mut host = std::process::Command::new(&host_binary)
             .args(["pool-publish", "--backend", "codex", "--member", "amber"])
@@ -4226,18 +4278,23 @@ sys.exit(code if code >= 0 else 128 - code)
             .env("ENTRY_STUB", &entry_stub)
             .env("TMPDIR", home)
             .env("PATH", format!("{}:/usr/bin:/bin", home.display()))
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::from(
+                fs::File::create(home.join("host.stdout")).expect("host stdout"),
+            ))
+            .stderr(std::process::Stdio::from(
+                fs::File::create(home.join("host.stderr")).expect("host stderr"),
+            ))
             .spawn()
             .expect("host command");
         if ready_rx.recv_timeout(Duration::from_secs(35)).is_err() {
             if host.try_wait().expect("host wait status").is_none() {
                 let _ignored = host.kill();
             }
-            let output = host.wait_with_output().expect("host diagnostic");
+            let status = host.wait().expect("host diagnostic");
             panic!(
-                "private request did not reach vendor: status={}",
-                output.status
+                "private request did not reach vendor: status={status}; stdout={}; stderr={}",
+                fs::read_to_string(home.join("host.stdout")).expect("host stdout"),
+                fs::read_to_string(home.join("host.stderr")).expect("host stderr")
             );
         }
         nix::sys::signal::kill(
@@ -4262,7 +4319,17 @@ sys.exit(code if code >= 0 else 128 - code)
         let installed: serde_json::Value =
             serde_json::from_slice(&fs::read(member_file).expect("member after stop"))
                 .expect("whole member after stop");
-        assert_eq!(installed["tokens"]["refresh_token"], "fixture-refresh-new");
+        assert_eq!(
+            installed["tokens"]["refresh_token"],
+            "fixture-refresh-new",
+            "host stdout: {}; host stderr: {}; private report: {}; curl metrics: {}",
+            fs::read_to_string(home.join("host.stdout")).expect("host stdout"),
+            fs::read_to_string(home.join("host.stderr")).expect("host stderr"),
+            fs::read_to_string(home.join("keeper/private/test-private-report"))
+                .unwrap_or_else(|_| "absent".to_owned()),
+            fs::read_to_string(home.join("keeper/private/test-curl-metrics"))
+                .unwrap_or_else(|_| "absent".to_owned())
+        );
     }
 
     /// # Panics
