@@ -1,12 +1,12 @@
 # Agy host driver · `guide:superlooplane:agy-host-driver`
 
-**Before** · Enable unprivileged user namespaces and select one absolute, unlinked `agy` executable. Use physical paths outside hidden account folders except for the loop’s own lane checkouts. Run the Bubblewrap check below.
+**Before** · Enable unprivileged user namespaces. Select an absolute `agy` executable with no symbolic link in its path. Use physical paths for home, checkout and run. Keep the checkout outside the account’s `snap` directory and hidden folders except for the loop’s own lane checkouts. Run the Bubblewrap check below.
 
-**If refused** · For `agy-view-unavailable`, check user namespaces, path links and the resolver below. For `agy-pure-view-unavailable`, retire the run and start an ordinary turn.
+**If refused** · For `agy-view-unavailable`, check user namespaces, path links and the resolver below. For `agy-pure-view-unavailable`, retire the run and start an ordinary turn only with explicit permission. Never retry a pure request with broader permissions automatically.
 
 **Going back** · Pause dispatch and restore the matching 0.35.0 programs. Agy runs without the filesystem view and pure runs return. Inspect any interrupted pure home and saved stream before reuse.
 
-The client may write its registered home, checkout and scratch. The settings, executable, charter, `/usr`, `/etc` and resolver are read-only. The view supplies private temporary storage, devices and process information. Nothing else from the host is present. Tools installed under the account home or `/opt` are absent. The root and synthetic parent directories are read-only.
+Private `/tmp` and `/run` are emptied at the end of each turn. The client may write its registered home, checkout and scratch. The settings, executable, charter, `/usr`, `/etc` and resolver are read-only. The view supplies private temporary storage, devices and process information. Nothing else from the host is present. Tools installed under the account home or `/opt` are absent. The root and synthetic parent directories are read-only.
 
 Use Bubblewrap with ``--ro-bind-data``, ``--bind-fd``, ``--ro-bind-fd``, ``--perms`` and ``--remount-ro``, tested with 0.13.1. As the owner, run this check in Bash and expect exit 0.
 
@@ -15,12 +15,13 @@ Use Bubblewrap with ``--ro-bind-data``, ``--bind-fd``, ``--ro-bind-fd``, ``--per
   set -e
   dir=$(mktemp -d)
   trap 'rm -rf -- "$dir"' EXIT
-  /usr/bin/bwrap --unshare-user --proc /proc --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
+  /usr/bin/bwrap --unshare-user --unshare-pid --dev /dev --proc /proc --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
     --bind-fd 3 /work --ro-bind-fd 4 /reference --perms 0600 --ro-bind-data 5 /access/file \
     --remount-ro / /usr/bin/bash -c 'test -r /reference && test -r /access/file && touch /work/ok || exit 1
-      if touch /newdir || touch /access/other; then exit 1; fi
-      ls -l /proc/self/fd' \
+      if touch /newdir 2>/dev/null || touch /access/other 2>/dev/null; then exit 1; fi
+      for fd in 3 4 5; do test ! -L /proc/self/fd/$fd || exit 1; done' \
     3<"$dir" 4</etc/hosts 5</etc/hosts
+  test -f "$dir/ok"
 )
 ```
 

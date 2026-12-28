@@ -727,6 +727,7 @@ pub(super) mod tests {
             varied: Vec::new(),
             varied_lines: Vec::new(),
             cleanup_roots: Vec::new(),
+            refused_roots: Vec::new(),
             locations: Vec::new(),
         }
     }

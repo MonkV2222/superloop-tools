@@ -43,6 +43,7 @@ struct Settings {
     varied: Vec<String>,
     varied_lines: Vec<VariedLine>,
     cleanup_roots: Vec<PathBuf>,
+    refused_roots: Vec<serde_json::Value>,
     locations: Vec<PathBuf>,
 }
 
@@ -51,7 +52,7 @@ struct VariedLine {
     expected: String,
 }
 
-fn session_roots(source: &str) -> Result<Vec<PathBuf>> {
+fn session_roots(source: &str) -> Result<Vec<Option<PathBuf>>> {
     let value: toml::Value = toml::from_str(source).map_err(|_| "bound-roots-config-invalid")?;
     let Some(table) = value.get("sandbox_workspace_write") else {
         return Ok(Vec::new());
@@ -60,18 +61,12 @@ fn session_roots(source: &str) -> Result<Vec<PathBuf>> {
     let Some(roots) = sandbox.get("writable_roots") else {
         return Ok(Vec::new());
     };
-    roots
+    Ok(roots
         .as_array()
         .ok_or("bound-roots-config-shape")?
         .iter()
-        .map(|item| {
-            let path = PathBuf::from(item.as_str().ok_or("bound-roots-config-shape")?);
-            if !path.is_absolute() {
-                return Err("bound-roots-config-relative".into());
-            }
-            Ok(path)
-        })
-        .collect()
+        .map(|item| item.as_str().map(PathBuf::from))
+        .collect())
 }
 
 pub(crate) fn host_client_mode(home: &Path) -> Result<()> {
@@ -90,7 +85,7 @@ pub(crate) fn catalogue_snapshot(home: &Path) -> Result<String> {
         .ok_or_else(|| "codex-catalogue-absent".into())
 }
 
-pub(crate) fn codex_roots(home: &Path) -> Result<Vec<PathBuf>> {
+pub(crate) fn codex_roots(home: &Path) -> Result<Vec<Option<PathBuf>>> {
     let held = repair::SelectedHome::hold(home)?;
     session_roots(&held.read("config.toml")?.unwrap_or_default())
 }
@@ -465,6 +460,7 @@ fn settings(args: &[String], verify: bool) -> Result<Settings> {
         varied: Vec::new(),
         varied_lines: Vec::new(),
         cleanup_roots: Vec::new(),
+        refused_roots: Vec::new(),
         locations: Vec::new(),
     })
 }
@@ -846,7 +842,7 @@ fn verify(mut settings: Settings) -> Result<(u8, String)> {
     }
     let folder = repair::SelectedHome::hold(&settings.home)?;
     let current = folder.read("config.toml")?.unwrap_or_default();
-    settings.cleanup_roots = cleanup_candidates(&settings, &current)?;
+    check_grants(&mut settings, &current)?;
     if current
         .lines()
         .any(|line| line == "sandbox_mode = \"workspace-write\"")
@@ -880,34 +876,26 @@ fn verify(mut settings: Settings) -> Result<(u8, String)> {
 }
 
 // A cleanup suggestion is never an instruction to remove a checkout.
-fn cleanup_candidates(settings: &Settings, current: &str) -> Result<Vec<PathBuf>> {
-    use crate::driver::codex::{classify, loop_places, resolved_root};
-    use loop_home::worker_view::Grant;
-
-    let places = loop_places(&settings.owner, None, &settings.home);
-    let owner = settings
-        .owner
-        .canonicalize()
-        .map_err(|_| "bound-roots-config-account")?;
-    let home = settings
-        .home
-        .canonicalize()
-        .map_err(|_| "bound-roots-config-client")?;
+fn check_grants(settings: &mut Settings, current: &str) -> Result<()> {
+    let grants = session_roots(current)?;
     let mut candidates = BTreeSet::new();
-    for path in session_roots(current)? {
-        let kind = classify(&settings.owner, &settings.home, &places, &path)?;
-        let target = resolved_root(&path)?;
-        let physical = classify(&owner, &home, &places, &target)?;
-        if kind == Grant::Retained
-            || physical == Grant::Retained
-            || !target
-                .try_exists()
-                .map_err(|_| "bound-roots-config-resolve")?
-        {
-            candidates.insert(path);
+    for (path, result) in
+        crate::driver::codex::assess_grants(&settings.owner, &settings.home, None, grants)?
+    {
+        match result {
+            Ok((_, true)) => {
+                candidates.extend(path);
+            }
+            Ok(_) => {}
+            Err(category) => {
+                settings
+                    .refused_roots
+                    .push(json!({"path": path, "category": category}));
+            }
         }
     }
-    Ok(candidates.into_iter().collect())
+    settings.cleanup_roots = candidates.into_iter().collect();
+    Ok(())
 }
 
 fn verify_ssh(settings: &mut Settings, folder: &repair::SelectedHome) -> Result<()> {
@@ -980,14 +968,20 @@ fn verification_report(settings: &Settings) -> (u8, String) {
     } else {
         ""
     };
+    let refused = if settings.refused_roots.is_empty() {
+        String::new()
+    } else {
+        format!(",\"refused_roots\":{}", json!(settings.refused_roots))
+    };
+    let ok = settings.missing.is_empty() && settings.refused_roots.is_empty();
     (
-        u8::from(!settings.missing.is_empty()),
+        u8::from(!ok),
         format!(
-            "{{\"loop\":{},\"home\":{},\"charter\":{},\"ok\":{},\"missing\":{},\"varied\":{},\"varied_lines\":{}{location}{observation}{cleanup}}}",
+            "{{\"loop\":{},\"home\":{},\"charter\":{},\"ok\":{},\"missing\":{},\"varied\":{},\"varied_lines\":{}{location}{observation}{cleanup}{refused}}}",
             json!(settings.name),
             json!(settings.home),
             json!(settings.charter),
-            settings.missing.is_empty(),
+            ok,
             json!(settings.missing),
             json!(settings.varied),
             json!(

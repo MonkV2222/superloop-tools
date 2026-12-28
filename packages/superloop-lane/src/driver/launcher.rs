@@ -18,7 +18,20 @@ use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
 const CHECK: &str = r#"
 set -eu
 ready=$1
-( set -C; : > /worker-root-test ) 2>/dev/null && exit 125
+for fd in /proc/self/fd/*; do
+    case ${fd##*/} in
+        0|1|2|"$ready") ;;
+        *) [[ ! -L $fd ]] || exit 125 ;;
+    esac
+done
+root=
+while read -r id _ _ _ point options _; do
+    if [[ $point == / ]]; then
+        [[ ,$options, == *,ro,* ]] || exit 125
+        root=$id
+    fi
+done < /proc/self/mountinfo
+[[ -n $root ]] || exit 125
 shift
 while [[ $1 == mount ]]; do
     [[ $(/usr/bin/stat -Lc '%d:%i' -- "$2") == "$3" ]] || exit 125
@@ -37,7 +50,13 @@ if [[ $1 == access ]]; then
     files=("${3%/*}"/*)
     [[ ${#files[@]} == 1 && ${files[0]} == "$3" ]] || exit 125
     : < "$2"
-    ( set -C; : > "${3%/*}/worker-access-test" ) 2>/dev/null && exit 125
+    exec {parent}< "${3%/*}"
+    mount=
+    while read -r key value; do
+        if [[ $key == mnt_id: ]]; then mount=$value; fi
+    done < "/proc/self/fdinfo/$parent"
+    [[ $mount == "$root" ]] || exit 125
+    exec {parent}<&-
     shift 3
 fi
 [[ $1 == client && -x $2 && /proc/self/root -ef /proc/1/root ]] || exit 125
@@ -760,6 +779,37 @@ pub fn owner_call(owner: &Path, custody: &Path, words: &[String]) -> Result<(), 
 
 #[cfg(test)]
 mod tests {
+    /// # Panics
+    /// Panics if the verifier admits a changed view or refuses the control.
+    /// ´test:unit:inside-check-rejects-invalid-mounts-and-descriptors´
+    #[test]
+    fn inside_check_rejects_invalid_mounts_and_descriptors() {
+        for (setup, options, expected) in [
+            ("", "--remount-ro /", 0),
+            ("", "", 125),
+            ("exec 9</usr/bin/true", "--remount-ro /", 125),
+            ("", "--ro-bind /etc/hosts /access/extra --remount-ro /", 125),
+            (
+                "",
+                "--tmpfs /access --ro-bind /etc/hosts /access/file --remount-ro /",
+                125,
+            ),
+        ] {
+            // Keep the control independent of the host resolver's symlink layout.
+            let check = super::CHECK.replace("/etc/resolv.conf", "/etc/hosts");
+            let status = super::empty_root()
+                .args(["--ro-bind", "/etc/hosts", "/access/file"])
+                .args(["--symlink", "/access/file", "/link"])
+                .args(options.split_whitespace())
+                .args(["/usr/bin/bash", "-c", &format!("{setup}\n{check}")])
+                .args(["check", "1", "resolver", "/etc/hosts", "access", "/link"])
+                .args(["/access/file", "client", "/usr/bin/true"])
+                .status()
+                .expect("start verifier");
+            assert_eq!(status.code(), Some(expected), "{setup} {options}");
+        }
+    }
+
     /// # Panics
     /// Panics if a probe reuses client state or imports a selector.
     /// ´test:unit:outside-codex-calls-are-independent´

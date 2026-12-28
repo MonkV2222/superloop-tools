@@ -2,7 +2,7 @@
 
 **Before** · Keep the wrapper for normal work. Use a disposable standalone checkout and fictional access for a paused trial. Use Bubblewrap with ``--ro-bind-data``, ``--bind-fd``, ``--ro-bind-fd``, ``--perms`` and ``--remount-ro``, tested with 0.13.1. Run the owner check below.
 
-**If refused** · On an ordinary start or resume, `bound-roots-config-RULE` names the first unsafe grant. Run ``superloop-lane check-signin-home --backend codex LOOP`` and correct the list before dispatch. For a trial, check namespaces and the pinned client and repeat the probes.
+**If refused** · On an ordinary start or resume, `bound-roots-config-RULE` names the first unsafe grant. Run ``superloop-lane check-signin-home --backend codex LOOP`` and correct every path in `refused_roots` before dispatch. For a trial, check namespaces and the pinned client and repeat the probes.
 
 **Going back** · Stop the trial and restore the 0.35.0 wrapper and vector. Shared admission continues with the live file. Retain the trial records and discard the synthetic home and checkout.
 
@@ -13,12 +13,13 @@ As the owner in Bash, expect exit 0.
   set -e
   dir=$(mktemp -d)
   trap 'rm -rf -- "$dir"' EXIT
-  /usr/bin/bwrap --unshare-user --proc /proc --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
+  /usr/bin/bwrap --unshare-user --unshare-pid --dev /dev --proc /proc --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
     --bind-fd 3 /work --ro-bind-fd 4 /reference --perms 0600 --ro-bind-data 5 /access/file \
     --remount-ro / /usr/bin/bash -c 'test -r /reference && test -r /access/file && touch /work/ok || exit 1
-      if touch /newdir || touch /access/other; then exit 1; fi
-      ls -l /proc/self/fd' \
+      if touch /newdir 2>/dev/null || touch /access/other 2>/dev/null; then exit 1; fi
+      for fd in 3 4 5; do test ! -L /proc/self/fd/$fd || exit 1; done' \
     3<"$dir" 4</etc/hosts 5</etc/hosts
+  test -f "$dir/ok"
 )
 ```
 

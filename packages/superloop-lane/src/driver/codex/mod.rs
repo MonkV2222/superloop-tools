@@ -248,30 +248,58 @@ fn session_grants(
     }
     let owner = crate::caller_home().map_err(|_| "bound-roots-config-account")?;
     let runs = run_dir.parent().ok_or("bound-roots-config-runs")?;
-    let places = loop_places(&owner, Some(runs), home);
-    let physical_owner = owner
-        .canonicalize()
-        .map_err(|_| "bound-roots-config-account")?;
-    let physical_home = home
-        .canonicalize()
-        .map_err(|_| "bound-roots-config-client")?;
-    for path in grants {
-        classify(&owner, home, &places, &path)?;
-        let target = resolved_root(&path)?;
-        classify(&physical_owner, &physical_home, &places, &target)?;
-        roots.insert(
-            target
-                .into_os_string()
-                .into_string()
-                .map_err(|_| "bound-roots-config-encoding")?,
-        );
-        roots.insert(
-            path.into_os_string()
-                .into_string()
-                .map_err(|_| "bound-roots-config-encoding")?,
-        );
+    for (path, result) in assess_grants(&owner, home, Some(runs), grants)? {
+        let (target, _) = result?;
+        for entry in [target, path.ok_or("bound-roots-config-shape")?] {
+            roots.insert(
+                entry
+                    .into_os_string()
+                    .into_string()
+                    .map_err(|_| "bound-roots-config-encoding")?,
+            );
+        }
     }
     Ok(())
+}
+
+type Assessment = (Option<PathBuf>, Result<(PathBuf, bool), String>);
+
+pub(crate) fn assess_grants(
+    owner: &Path,
+    home: &Path,
+    runs: Option<&Path>,
+    grants: Vec<Option<PathBuf>>,
+) -> Result<Vec<Assessment>, String> {
+    use loop_home::worker_view::Grant;
+
+    let places = loop_places(owner, runs, home);
+    let account = owner
+        .canonicalize()
+        .map_err(|_| "bound-roots-config-account")?;
+    let client = home
+        .canonicalize()
+        .map_err(|_| "bound-roots-config-client")?;
+    let assess = |path: &Path| -> Result<(PathBuf, bool), String> {
+        let kind = classify(owner, home, &places, path)?;
+        let target = resolved_root(path)?;
+        let physical = classify(&account, &client, &places, &target)?;
+        target.to_str().ok_or("bound-roots-config-encoding")?;
+        let cleanup = kind == Grant::Retained
+            || physical == Grant::Retained
+            || !target
+                .try_exists()
+                .map_err(|_| "bound-roots-config-resolve")?;
+        Ok((target, cleanup))
+    };
+    Ok(grants
+        .into_iter()
+        .map(|path| {
+            let result = path
+                .as_deref()
+                .map_or_else(|| Err("bound-roots-config-shape".into()), assess);
+            (path, result)
+        })
+        .collect())
 }
 
 fn record_bound_roots(

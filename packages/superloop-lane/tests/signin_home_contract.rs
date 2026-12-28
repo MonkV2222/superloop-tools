@@ -1,5 +1,8 @@
 use std::process::Command;
 
+#[path = "support/grant_cases.rs"]
+mod grant_cases;
+
 struct CodexHomeFixture {
     root: tempfile::TempDir,
 }
@@ -272,15 +275,32 @@ fn assert_cleanup_roots(fixture: &CodexHomeFixture, path: &std::path::Path, conf
     fs::create_dir_all(&live).expect("current checkout");
     let roots = serde_json::json!([old, missing, live, old]);
     let varied = config.replace("writable_roots = []", &format!("writable_roots = {roots}"));
-    let invalid = config.replace("writable_roots = []", "writable_roots = [\"/usr\"]");
-    fs::write(path, invalid).expect("system grant");
-    let refusal = fixture.invoke(
-        "check-signin-home",
-        None,
-        nix::unistd::Uid::effective().as_raw(),
+    let cases = grant_cases::cases(owner);
+    let mut list = cases
+        .iter()
+        .map(|(root, _)| serde_json::json!(root))
+        .collect::<Vec<_>>();
+    list.insert(1, serde_json::json!(99));
+    let invalid = config.replace(
+        "writable_roots = []",
+        &format!("writable_roots = {}", serde_json::json!(list)),
     );
-    assert!(!refusal.status.success());
-    assert!(String::from_utf8_lossy(&refusal.stderr).contains("bound-roots-config-system"));
+    fs::write(path, invalid).expect("mixed grants");
+    let (status, report) = fixture.check();
+    assert_eq!(status, Some(1));
+    assert_eq!(report["ok"], false);
+    assert_eq!(
+        report["cleanup_roots"],
+        serde_json::json!([owner.join("missing")])
+    );
+    let mut refused = cases.iter().filter_map(|(root, reason)| {
+        reason.map(|rule| serde_json::json!({"path": root, "category": format!("bound-roots-config-{rule}")}))
+    }).collect::<Vec<_>>();
+    refused.insert(
+        1,
+        serde_json::json!({"path": null, "category": "bound-roots-config-shape"}),
+    );
+    assert_eq!(report["refused_roots"], serde_json::json!(refused));
     fs::write(path, &varied).expect("session list");
     let (status, report) = fixture.check();
     assert_eq!(status, Some(0));

@@ -3442,6 +3442,9 @@ pattern = "packages/superloop-lane/tests/signin_home_contract.rs"
 pattern = "packages/superloop-lane/tests/support/client_stop.rs"
 
 [[include.rows]]
+pattern = "packages/superloop-lane/tests/support/grant_cases.rs"
+
+[[include.rows]]
 pattern = "packages/superloop-lane/tests/support/entry.rs"
 
 [[include.rows]]

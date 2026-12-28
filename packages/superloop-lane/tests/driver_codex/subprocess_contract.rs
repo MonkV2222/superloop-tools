@@ -3,6 +3,9 @@
 
 mod support;
 
+#[path = "../support/grant_cases.rs"]
+mod grant_cases;
+
 use support::SerializedCommand as _;
 
 use std::ffi::OsStr;
@@ -1327,7 +1330,35 @@ fn stage_invalid_settings(harness: &Harness, case: &str, marker: &str) {
 }
 
 /// # Panics
-/// Panics if a redirected or hostile configuration supplies a grant or leaks a marker.
+/// Panics on a mismatched root decision.
+/// ´test:integration:ordinary-session-grants-match-the-home-check´
+#[test]
+fn ordinary_session_grants_match_the_home_check() {
+    let harness = Harness::new("paths");
+    for (index, (path, refusal)) in grant_cases::cases(harness.home()).into_iter().enumerate() {
+        let config = harness.home().join(".codex/config.toml");
+        let roots = serde_json::json!([path]);
+        fs::write(
+            config,
+            format!("[sandbox_workspace_write]\nwritable_roots = {roots}\n"),
+        )
+        .expect("grant list");
+        let label = format!("-ncase{index}");
+        let result = harness.run(&[OsStr::new("-t60"), OsStr::new(&label), OsStr::new("hello")]);
+        if let Some(reason) = refusal {
+            assert!(!result.status.success());
+            assert!(
+                String::from_utf8_lossy(&result.stdout)
+                    .contains(&format!("bound-roots-config-{reason}"))
+            );
+        } else {
+            assert!(result.status.success(), "{result:?}");
+        }
+    }
+}
+
+/// # Panics
+/// Panics if unsafe settings reach the vendor.
 /// ´test:integration:bound-roots-never-trust-worker-settings´
 #[test]
 fn bound_roots_never_trust_worker_settings() {
