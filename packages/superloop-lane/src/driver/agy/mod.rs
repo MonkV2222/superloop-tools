@@ -368,6 +368,7 @@ fn isolated_client(
 ) -> Result<(lane_lifecycle::Prepared, launcher::Proof), String> {
     launcher::launch(&launcher::HostView {
         client: launcher::Client::Agy,
+        projection: None,
         home,
         cwd,
         run,

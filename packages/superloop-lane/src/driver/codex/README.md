@@ -1,5 +1,27 @@
 # `superloop-lane driver start --backend codex` · `guide:codexlane:codex-lane`
 
+**Before** · Keep the wrapper for normal work. Use a disposable standalone checkout and fictional access for a paused trial. Use Bubblewrap with ``--ro-bind-data``, ``--bind-fd``, ``--ro-bind-fd``, ``--perms`` and ``--remount-ro``, tested with 0.13.1. Run the owner check below.
+
+**If refused** · On an ordinary start or resume, `bound-roots-config-RULE` names the first unsafe grant. Run ``superloop-lane check-signin-home --backend codex LOOP`` and correct the list before dispatch. For a trial, check namespaces and the pinned client and repeat the probes.
+
+**Going back** · Stop the trial and restore the 0.35.0 wrapper and vector. Shared admission continues with the live file. Retain the trial records and discard the synthetic home and checkout.
+
+As the owner in Bash, expect exit 0.
+
+```bash
+(
+  set -e
+  dir=$(mktemp -d)
+  trap 'rm -rf -- "$dir"' EXIT
+  /usr/bin/bwrap --unshare-user --proc /proc --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
+    --bind-fd 3 /work --ro-bind-fd 4 /reference --perms 0600 --ro-bind-data 5 /access/file \
+    --remount-ro / /usr/bin/bash -c 'test -r /reference && test -r /access/file && touch /work/ok || exit 1
+      if touch /newdir || touch /access/other; then exit 1; fi
+      ls -l /proc/self/fd' \
+    3<"$dir" 4</etc/hosts 5</etc/hosts
+)
+```
+
 `superloop-lane driver start --backend codex` owns one fresh or resumed headless Codex lifecycle step. It is the Rust port of `reference/codex-lane.sh`; the ratified lane lifecycle and output specifications govern wherever the deployed reference differs.
 
 The backend-independent durable process lifecycle lives in `lane-lifecycle`; this package supplies only the Codex command, event interpretation and compatibility API.
@@ -8,9 +30,11 @@ The backend-independent durable process lifecycle lives in `lane-lifecycle`; thi
 
 For a paused, synthetic trial only, select the protected backend vector ``["/absolute/pinned/codex","--superloop-host-view"]``. Keep the wrapper installed for normal dispatch. The selector is consumed by the launcher. Extra arguments, a missing view or a failed inside acknowledgement refuse before input. Boxed calls retain their transport. The old host vector still uses session clearance below.
 
+In the staged view, for a shared host sign-in, every start, resume and retry checks access again and shows only a read-only copy of the exact access document admitted for that attempt at the target of ``CODEX_HOME/auth.json``, so a later publication can leave the running client on its old access until it exits. The legacy route checks again but reads the live file. To end shared access at once, stop the running turns. A copy that a tool took stays valid until it expires.
+
 The staged start and resume require a physical standalone clone. The driver labels a linked checkout, .git file, common store, alternate or nested mount before dispatch. It binds that checkout with its Git metadata, two private scratch directories, and one new final-message file. It sends the four dispatch paths as a TOML array. It passes ``-c projects={}`` to clear the home’s project trust list and uses ``--skip-git-repo-check`` for the untrusted checkout. The settings evidence and report spell the host route as ``codex_route=view`` or ``codex_route=legacy``. Before a retry the driver unlinks the previous output through the run descriptor. The client chooses its system certificate store. The record unions those paths with earlier evidence. Old home paths never supply a dispatch grant. The mount check compares device and inode inside, hides sibling controls and closes its acknowledgement descriptor before execution. Use ``driver start --backend codex --view-version`` and ``--view-signin-status`` with the same vector for exit-only probes in disposable work directories. A probe takes no prompt.
 
-**Trial limits.** The client still loads the selected home’s network settings, profiles and notification commands. It can read its own session files and any authority placed there. The outer view bounds filesystem access. The inner sandbox still needs measurement. Host networking including loopback and abstract sockets remains shared. Only direct TLS with system trust is staged. No proxy, node socket, delivery or mail return is approved by this trial. Treat the clone and worker home as untrusted outside. Use fictional sign-in data and a disposable clone only. Wait for trusted Git isolation, short-lived access, thread projection and the paused handover before deployment.
+Trial only: fictional sign-in and a disposable clone; not for deployment.
 
 ## Command line · `sec:codexlane:command-line`
 

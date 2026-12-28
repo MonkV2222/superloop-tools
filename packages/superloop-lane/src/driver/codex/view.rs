@@ -132,7 +132,7 @@ impl Plan<'_> {
         }
     }
 
-    fn launch(&self) -> Result<(Prepared, Proof), String> {
+    fn launch(&self, projection: Option<&[u8]>) -> Result<(Prepared, Proof), String> {
         let output = self.run.join("last-message.txt");
         let environment: fn(&mut Environment<'_>, &Path, &Path) -> Result<(), String> =
             match self.operation {
@@ -143,6 +143,7 @@ impl Plan<'_> {
             };
         let view = HostView {
             client: Client::Codex,
+            projection,
             home: self.home,
             cwd: self.checkout,
             run: self.run,
@@ -176,7 +177,12 @@ fn named(error: &str) -> String {
     error.replacen("agy-view-unavailable", "codex-view-unavailable", 1)
 }
 
-pub(super) fn turn(config: &Config, run: &Path, home: &Path) -> Result<(Prepared, Proof), String> {
+pub(super) fn turn(
+    config: &Config,
+    run: &Path,
+    home: &Path,
+    projection: Option<&[u8]>,
+) -> Result<(Prepared, Proof), String> {
     if !matches!(
         config.sandbox().to_str(),
         Some("workspace-write" | "read-only")
@@ -215,7 +221,7 @@ pub(super) fn turn(config: &Config, run: &Path, home: &Path) -> Result<(Prepared
         Ok(()) | Err(nix::errno::Errno::ENOENT) => {}
         Err(_) => return Err("codex-view-retry-output".into()),
     }
-    let (mut client, proof) = plan.launch()?;
+    let (mut client, proof) = plan.launch(projection)?;
     super::record_bound_roots(config, run, home, Some(plan.roots()))?;
     client
         .args(["exec", "--json", "--skip-git-repo-check"])
@@ -271,7 +277,13 @@ pub(super) fn probe(status: bool) -> Result<(), String> {
     if !selector.view_only() {
         return Err("codex-view-selector".into());
     }
-    let (command, proof) = plan.launch()?;
+    let admission = if status {
+        crate::credential::admit_host_access(&home, 0).map_err(|error| error.line())?
+    } else {
+        None
+    };
+    let projection = admission.as_ref().map(|item| item.projection.as_slice());
+    let (command, proof) = plan.launch(projection)?;
     let mut child = launcher::silent_probe(command).map_err(|_| "codex-view-probe-spawn")?;
     let answer = confirm(proof);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);

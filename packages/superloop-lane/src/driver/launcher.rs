@@ -31,6 +31,15 @@ while [[ $1 == absent ]]; do
     [[ ! -e $2 && ! -L $2 ]] || exit 125
     shift 2
 done
+if [[ $1 == access ]]; then
+    [[ -L $2 && -f $3 && $2 -ef $3 ]] || exit 125
+    shopt -s dotglob nullglob
+    files=("${3%/*}"/*)
+    [[ ${#files[@]} == 1 && ${files[0]} == "$3" ]] || exit 125
+    : < "$2"
+    ( set -C; : > "${3%/*}/worker-access-test" ) 2>/dev/null && exit 125
+    shift 3
+fi
 [[ $1 == client && -x $2 && /proc/self/root -ef /proc/1/root ]] || exit 125
 shift
 printf V >&"$ready"
@@ -399,6 +408,7 @@ impl Environment<'_> {
 /// The executable and proof channel stay under launcher control.
 pub(super) struct HostView<'a> {
     pub(super) client: Client,
+    pub(super) projection: Option<&'a [u8]>,
     pub(super) home: &'a Path,
     pub(super) cwd: &'a Path,
     pub(super) run: &'a Path,
@@ -425,6 +435,31 @@ fn hidden_controls(
     }
 }
 
+// Only the checked projection crosses. Bubblewrap copies it into an otherwise
+// empty directory and consumes the descriptor before executing the client.
+fn project_access(
+    mounts: &mut Mounts,
+    command: &mut Command,
+    home: &Path,
+    bytes: &[u8],
+) -> Result<(), String> {
+    use std::io::Seek as _;
+
+    let target = home
+        .parent()
+        .ok_or("codex-view-access-parent")?
+        .join("lanes/codex/auth.json");
+    let mut snapshot =
+        crate::build::executable_snapshot(bytes).map_err(|_| "codex-view-access-snapshot")?;
+    snapshot.rewind().map_err(unavailable)?;
+    command
+        .args(["--perms", "0600", "--ro-bind-data"])
+        .arg(snapshot.as_raw_fd().to_string())
+        .arg(&target);
+    mounts.files.push(snapshot);
+    Ok(())
+}
+
 fn attach_returns(
     mounts: &mut Mounts,
     command: &mut Command,
@@ -441,6 +476,9 @@ fn attach_returns(
             .map_err(unavailable)?;
     }
     mounts.pin(command, charter, false).map_err(unavailable)?;
+    if let Some(bytes) = view.projection {
+        project_access(mounts, command, view.home, bytes)?;
+    }
     if matches!(view.client, Client::Codex) {
         if view.settings != view.run && view.settings != view.home {
             let output = File::options()
@@ -576,9 +614,15 @@ fn launch_inner(view: &HostView<'_>) -> Result<(Prepared, Proof), String> {
         .arg("absent")
         .arg("/run/host")
         .arg("absent")
-        .arg("/sysroot")
-        .arg("client")
-        .arg(program);
+        .arg("/sysroot");
+    if view.projection.is_some() {
+        let config = view.home.parent().ok_or("codex-view-access-parent")?;
+        command
+            .arg("access")
+            .arg(view.home.join("auth.json"))
+            .arg(config.join("lanes/codex/auth.json"));
+    }
+    command.arg("client").arg(program);
     let mut pins: Vec<std::os::fd::OwnedFd> = mounts.files.into_iter().map(Into::into).collect();
     pins.push(child.into());
     loop_home::CommandDescriptors::inherit(pins)

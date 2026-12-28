@@ -977,6 +977,8 @@ fn codex_worker_access(document: &Value) -> Result<(Vec<u8>, u64, u64), LaneErro
 }
 
 pub struct HostAccessAdmission {
+    // The checked worker projection, never the renewable document or the receipt.
+    pub(crate) projection: Vec<u8>,
     pub member: String,
     pub issue: u64,
     pub expires: u64,
@@ -1144,7 +1146,7 @@ pub fn admit_host_access_at(
             member,
         ));
     }
-    let (_, issue, expires) = codex_worker_access(&access)
+    let (projection, issue, expires) = codex_worker_access(&access)
         .map_err(|_| host_access_refusal("loop access file is malformed", member))?;
     let (receipt, _) = read_owner_file(&fd, "auth.member.json").map_err(|_| {
         host_access_refusal("member receipt is absent or damaged; republish", member)
@@ -1188,13 +1190,14 @@ pub fn admit_host_access_at(
     {
         return Err(host_access_refusal(
             &format!(
-                "access expires at {}; this attempt needs at least one day and its remaining budget",
+                "access expires at {}; this attempt needs at least one day and the full step budget",
                 lane_lifecycle::iso8601_utc(expires)
             ),
             member,
         ));
     }
     Ok(Some(HostAccessAdmission {
+        projection,
         member: member.to_owned(),
         issue,
         expires,
@@ -3958,6 +3961,16 @@ mod codex_member_tests {
             .expect("valid access")
             .expect("enrolled");
         assert!(before.warning.is_none());
+        // The driver assembles the view later. Publication may replace the
+        // directory entry in between, without changing the admitted projection.
+        let replacement = access_dir.join("replacement");
+        fs::write(&replacement, b"unpublished").expect("synthetic replacement");
+        fs::set_permissions(&replacement, fs::Permissions::from_mode(0o600)).expect("access mode");
+        fs::rename(&replacement, &file).expect("replace after admission");
+        assert!(before.projection == source.worker_file());
+        assert!(super::admit_host_access_at(&codex_home, 3600, halfway).is_err());
+        fs::write(&file, source.worker_file()).expect("restore access");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("restore access mode");
         let at = super::admit_host_access_at(&codex_home, 3600, halfway + 86_400)
             .expect("warning boundary")
             .expect("enrolled");

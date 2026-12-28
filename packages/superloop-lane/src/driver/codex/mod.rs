@@ -98,6 +98,57 @@ fn provider_auth_error(events: &[u8]) -> bool {
     })
 }
 
+// This runs on every command construction, including capacity retries.
+fn host_projection(
+    codex_home: &Path,
+    run_dir: &Path,
+    budget: u64,
+) -> Result<Option<Vec<u8>>, String> {
+    let own_config = managed_codex_config(codex_home);
+    let registered_config = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .and_then(|owner| {
+            let runs = run_dir.parent()?;
+            super::registered_priority_loop(&owner, runs)
+                .ok()
+                .map(|name| owner.join(".config/loops").join(name))
+        });
+    let registered_shared = registered_config
+        .as_deref()
+        .map(shared_home_required)
+        .transpose()?
+        .unwrap_or(false);
+    let own_shared = own_config
+        .map(shared_home_required)
+        .transpose()?
+        .unwrap_or(false);
+    if registered_shared || own_shared {
+        let selected_config = registered_config.as_deref().or(own_config);
+        let owner = selected_config
+            .and_then(|config| config.ancestors().nth(3))
+            .ok_or("sign-in-unavailable: managed owner home is absent")?;
+        check_assigned_registry(codex_home, run_dir, owner)?;
+        let admission = crate::credential::admit_host_access(codex_home, budget)
+            .map_err(|error| error.line())?
+            .ok_or(
+                "sign-in-unavailable: assignment changed during admission; resume after repair",
+            )?;
+        let evidence = admission_evidence(&admission);
+        let bytes =
+            serde_json::to_vec(&evidence).map_err(|_| "codex-access-evidence: encoding failed")?;
+        // This replaces the last attempt. A per-attempt history would retain
+        // earlier admissions but needs matching resume rollback and archival.
+        fs::write(run_dir.join("codex-access-admission.json"), bytes)
+            .map_err(|_| "codex-access-evidence: record cannot be written")?;
+        if let Some(warning) = admission.warning {
+            writeln!(std::io::stderr().lock(), "codex-lane: {warning}")
+                .map_err(|_| "codex-access-warning: diagnostic cannot be written")?;
+        }
+        return Ok(Some(admission.projection));
+    }
+    Ok(None)
+}
+
 fn same_home(first: &Path, second: &Path) -> bool {
     use std::os::unix::fs::MetadataExt as _;
     first == second
@@ -433,51 +484,10 @@ impl Backend for CodexBackend {
         let codex_home = self
             .config_dir()
             .ok_or("CODEX_HOME is required for a host Codex start or resume")?;
-        let own_config = managed_codex_config(&codex_home);
-        let registered_config = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .and_then(|owner| {
-                let runs = run_dir.parent()?;
-                super::registered_priority_loop(&owner, runs)
-                    .ok()
-                    .map(|name| owner.join(".config/loops").join(name))
-            });
-        let registered_shared = registered_config
-            .as_deref()
-            .map(shared_home_required)
-            .transpose()?
-            .unwrap_or(false);
-        let own_shared = own_config
-            .map(shared_home_required)
-            .transpose()?
-            .unwrap_or(false);
-        if registered_shared || own_shared {
-            let selected_config = registered_config.as_deref().or(own_config);
-            let owner = selected_config
-                .and_then(|config| config.ancestors().nth(3))
-                .ok_or("sign-in-unavailable: managed owner home is absent")?;
-            check_assigned_registry(&codex_home, run_dir, owner)?;
-            if let Some(admission) =
-                crate::credential::admit_host_access(&codex_home, config.budget())
-                    .map_err(|error| error.line())?
-            {
-                let evidence = admission_evidence(&admission);
-                let bytes = serde_json::to_vec(&evidence)
-                    .map_err(|_| "codex-access-evidence: encoding failed")?;
-                fs::write(run_dir.join("codex-access-admission.json"), bytes)
-                    .map_err(|_| "codex-access-evidence: record cannot be written")?;
-                if let Some(warning) = admission.warning {
-                    writeln!(std::io::stderr().lock(), "codex-lane: {warning}")
-                        .map_err(|_| "codex-access-warning: diagnostic cannot be written")?;
-                }
-            }
-        }
+        let projection = host_projection(&codex_home, run_dir, config.budget())?;
         let mut command = super::launcher::codex()?;
         if command.host_view() {
-            if registered_shared || own_shared {
-                return Err("sign-in-unavailable: shared access needs a protected mount".into());
-            }
-            let (client, proof) = view::turn(config, run_dir, &codex_home)?;
+            let (client, proof) = view::turn(config, run_dir, &codex_home, projection.as_deref())?;
             *self.proof.lock().map_err(|_| "codex-view-lock")? = Some(proof);
             return Ok(client);
         }
@@ -1241,11 +1251,13 @@ mod tests {
     #[test]
     fn codex_admission_evidence_holds_only_member_and_dates() {
         let record = admission_evidence(&crate::credential::HostAccessAdmission {
+            projection: b"synthetic-client-only".to_vec(),
             member: "amber".into(),
             issue: 1_800_000_000,
             expires: 1_800_432_000,
             warning: None,
         });
+        assert!(!record.to_string().contains("synthetic-client-only"));
         assert_eq!(record["member"], "amber");
         assert_eq!(record["issued_unix"], 1_800_000_000);
         assert_eq!(record["expires_unix"], 1_800_432_000);
