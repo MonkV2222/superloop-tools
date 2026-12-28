@@ -4,8 +4,12 @@ use super::*;
 use std::ffi::CStr;
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, IntoRawFd};
+#[cfg(test)]
 use std::os::unix::process::CommandExt;
 use std::time::{SystemTime, UNIX_EPOCH};
+use superloop_cli_common::foreign_git::{
+    ForeignGit, Indexes, LiveStore, ObjectId, SealedStore, Transport as GitTransport,
+};
 
 const MAX_FILES: usize = 4096;
 const MAX_DEPTH: usize = 32;
@@ -361,7 +365,9 @@ pub(super) fn digest(fd: &OwnedFd, path: &Path) -> Result<String, LaneError> {
         .ok_or_else(|| refused("checkpoint-digest", path, "hasher output is malformed"))?;
     if !output.status.success()
         || hash.len() != 64
-        || !hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+        || !hash
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
     {
         return Err(refused("checkpoint-digest", path, "hasher failed"));
     }
@@ -449,6 +455,9 @@ fn walk(
         ));
     }
     for name in directory_names(source, relative)? {
+        if relative == Path::new("objects") && name == "maintenance.lock" {
+            continue;
+        }
         let path = relative.join(&name);
         let opened = child(source, &name, &path)?;
         let info = stat(&opened, &path)?;
@@ -480,6 +489,24 @@ fn walk(
                     "file count exceeds reader bound",
                 ));
             }
+            let evidence = target.is_some()
+                && relative.parent() == Some(Path::new("sources"))
+                && name == "config";
+            let (name, path) = if evidence {
+                if probe_child(source, "config.evidence", &path)?.is_some() {
+                    return Err(refused(
+                        "checkpoint-bare",
+                        &path,
+                        "reserved evidence name is occupied",
+                    ));
+                }
+                (
+                    String::from("config.evidence"),
+                    relative.join("config.evidence"),
+                )
+            } else {
+                (name, path)
+            };
             let (size, hash) = if let Some(target) = target {
                 let (size, hash) = copy_file(&opened, target, &name, &path, loop_uid)?;
                 (size, Some(hash))
@@ -508,28 +535,34 @@ fn read_ref(
     path: &Path,
     worker: u32,
 ) -> Result<Option<String>, LaneError> {
-    let refs = child(bare, "refs", &path.join("refs"))?;
-    checked_source(&refs, &path.join("refs"), worker, None)?;
-    let heads = child(&refs, "heads", &path.join("refs/heads"))?;
-    checked_source(&heads, &path.join("refs/heads"), worker, None)?;
-    let lane = optional_child(&heads, "lane", &path.join("refs/heads/lane"))?;
-    let loose = if let Some(lane) = lane {
-        checked_source(&lane, &path.join("refs/heads/lane"), worker, None)?;
-        let ref_path = path.join("refs/heads/lane").join(run);
-        optional_child(&lane, run, &ref_path)?
-            .map(|reference| {
-                checked(&reference, &ref_path, worker, false, None)?;
-                let mut value = String::new();
-                File::from(reference)
-                    .take(129)
-                    .read_to_string(&mut value)
-                    .map_err(|error| refused("checkpoint-ref", &ref_path, error))?;
-                Ok::<String, LaneError>(value)
-            })
-            .transpose()?
-    } else {
-        None
-    };
+    read_named_ref(bare, &format!("refs/heads/lane/{run}"), path, worker)
+}
+
+fn read_named_ref(
+    bare: &OwnedFd,
+    wanted: &str,
+    path: &Path,
+    worker: u32,
+) -> Result<Option<String>, LaneError> {
+    if optional_child(bare, "reftable", path)?.is_some() {
+        return Err(refused(
+            "checkpoint-reftable",
+            path,
+            "reftable storage is unsupported",
+        ));
+    }
+    let ref_path = path.join(wanted);
+    let loose = optional_child(bare, wanted, &ref_path)?
+        .map(|reference| {
+            checked(&reference, &ref_path, worker, false, None)?;
+            let mut value = String::new();
+            File::from(reference)
+                .take(129)
+                .read_to_string(&mut value)
+                .map_err(|error| refused("checkpoint-ref", &ref_path, error))?;
+            Ok::<String, LaneError>(value)
+        })
+        .transpose()?;
     let packed = if loose.is_none() {
         let packed_path = path.join("packed-refs");
         optional_child(bare, "packed-refs", &packed_path)?
@@ -547,10 +580,9 @@ fn read_ref(
                         "packed refs exceed bound",
                     ));
                 }
-                let wanted = format!("refs/heads/lane/{run}");
                 Ok(value.lines().find_map(|line| {
                     line.split_once(' ')
-                        .filter(|(_, name)| *name == wanted.as_str())
+                        .filter(|(_, name)| *name == wanted)
                         .map(|(oid, _)| oid.to_owned())
                 }))
             })
@@ -562,8 +594,19 @@ fn read_ref(
     let Some(value) = loose.or(packed) else {
         return Ok(None);
     };
+    if value.starts_with("ref:") {
+        return Err(refused(
+            "checkpoint-symbolic-ref",
+            &ref_path,
+            "symbolic seed or lane reference is unsupported",
+        ));
+    }
     let hex = value.trim_end_matches('\n');
-    if ![40, 64].contains(&hex.len()) || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if ![40, 64].contains(&hex.len())
+        || !hex
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    {
         return Err(refused("checkpoint-ref", path, "ref is not an object ID"));
     }
     Ok(Some(hex.to_owned()))
@@ -637,16 +680,27 @@ fn refuse_missing_previous_bares(
     Ok(())
 }
 
+fn grant_git(
+    command: &mut Command,
+    program: &Path,
+    words: &[String],
+    settings: &std::collections::BTreeMap<String, String>,
+) -> std::io::Result<()> {
+    crate::container_entry::configure(command, program, words, settings)
+        .map_err(|error| std::io::Error::other(error.line()))
+}
+
+#[cfg(test)]
 #[allow(unsafe_code)]
 fn git_from_bare(bare: &OwnedFd, args: &[&str]) -> std::io::Result<std::process::Output> {
     let raw = bare.as_raw_fd();
     let mut command = Command::new("/usr/bin/git");
-    command
-        .args(["-c", "safe.directory=*", "--git-dir=."])
-        .args(args)
-        .env_clear()
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null");
+    let words = std::iter::once("--git-dir=.")
+        .chain(args.iter().copied())
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let environment = std::collections::BTreeMap::<String, String>::new();
+    command.args(&words).env_clear();
     // SAFETY: the held directory descriptor remains open until the child is spawned.
     unsafe {
         command.pre_exec(move || {
@@ -660,15 +714,8 @@ fn git_from_bare(bare: &OwnedFd, args: &[&str]) -> std::io::Result<std::process:
     crate::container_entry::configure(
         &mut command,
         Path::new("/usr/bin/git"),
-        &["-c", "safe.directory=*", "--git-dir=."]
-            .into_iter()
-            .chain(args.iter().copied())
-            .map(str::to_owned)
-            .collect::<Vec<_>>(),
-        &BTreeMap::from([
-            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
-            ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
-        ]),
+        &words,
+        &environment,
     )
     .map_err(|error| std::io::Error::other(error.line()))?;
     command.output().map_err(|error| {
@@ -683,43 +730,29 @@ fn git_from_bare(bare: &OwnedFd, args: &[&str]) -> std::io::Result<std::process:
     })
 }
 
-fn verify_bare(
+fn captured_refs(
     bare: &OwnedFd,
     path: &Path,
     run: &str,
     expected: Option<&str>,
     loop_uid: u32,
 ) -> Result<(), LaneError> {
+    // Earlier snapshots list config under its original name.
     let config_path = path.join("config");
-    let config = child(bare, "config", &config_path)?;
+    let config = match optional_child(bare, "config", &config_path)? {
+        Some(held) => held,
+        None => child(bare, "config.evidence", &config_path)?,
+    };
     checked(&config, &config_path, loop_uid, false, Some(0o600))?;
-    let mut bytes = Vec::new();
-    File::from(config)
-        .take(65_537)
-        .read_to_end(&mut bytes)
-        .map_err(|error| refused("checkpoint-bare", &config_path, error))?;
-    if bytes.len() > 65_536 {
+    if stat(&config, &config_path)?.st_size > 65536 {
         return Err(refused(
             "checkpoint-bare",
             &config_path,
             "bare config exceeds bound",
         ));
     }
-    let text = std::str::from_utf8(&bytes)
-        .map_err(|_| refused("checkpoint-bare", &config_path, "bare config is not UTF-8"))?;
-    for line in text.lines() {
-        let line = line.trim().to_ascii_lowercase();
-        let section = line
-            .strip_prefix('[')
-            .map(str::trim_start)
-            .unwrap_or_default();
-        if section.starts_with("remote") || section.starts_with("include") {
-            return Err(refused(
-                "checkpoint-bare",
-                &config_path,
-                "bare config names a remote or external include",
-            ));
-        }
+    if let Some(tip) = expected {
+        object_id(tip, path)?;
     }
     let observed = read_ref(bare, run, path, loop_uid)?;
     if observed.as_deref() != expected {
@@ -729,40 +762,28 @@ fn verify_bare(
             format!("copied ref {observed:?} differs from {expected:?}"),
         ));
     }
-    let Some(expected) = expected else {
-        return Ok(());
-    };
-    let reference = format!("refs/heads/lane/{run}");
-    let output = git_from_bare(bare, &["rev-parse", "--verify", &reference])
-        .map_err(|error| refused("checkpoint-ref", path, error))?;
-    let actual = std::str::from_utf8(&output.stdout)
-        .unwrap_or_default()
-        .trim();
-    if !output.status.success() || actual != expected {
-        return Err(refused(
-            "checkpoint-ref",
-            path,
-            format!("copied ref {actual} differs from {expected}"),
-        ));
-    }
-    let output = git_from_bare(
-        bare,
-        &["fsck", "--connectivity-only", "--no-reflogs", expected],
-    )
-    .map_err(|error| refused("checkpoint-objects", path, error))?;
-    if !output.status.success() {
-        return Err(refused(
-            "checkpoint-objects",
-            path,
-            String::from_utf8_lossy(&output.stderr),
-        ));
-    }
     Ok(())
+}
+
+#[cfg(test)]
+fn verify_bare(
+    bare: &OwnedFd,
+    path: &Path,
+    run: &str,
+    expected: Option<&str>,
+    loop_uid: u32,
+) -> Result<Option<ForeignGit>, LaneError> {
+    captured_refs(bare, path, run, expected, loop_uid)?;
+    expected
+        .map(|oid| object_view(bare, path, loop_uid, oid))
+        .transpose()
 }
 
 /// Recheck the recorded preservation through held descriptors before an external checkout.
 #[derive(Debug)]
 pub(super) struct VerifiedBare {
+    pub(super) view: Option<ForeignGit>,
+    proof: Value,
     pub fd: OwnedFd,
     pub path: PathBuf,
 }
@@ -777,22 +798,100 @@ pub(super) fn seed_descends(
     seed: &str,
     lane_object: &str,
 ) -> Result<bool, LaneError> {
-    let output = git_from_bare(
-        &bare.fd,
-        &["merge-base", "--is-ancestor", seed, lane_object],
-    )
-    .map_err(|error| refused("checkpoint-seed", &bare.path, error))?;
-    match output.status.code() {
-        Some(0) => Ok(true),
-        Some(1) => Ok(false),
-        _ => Err(refused(
+    if bare.proof["tip"] == lane_object
+        && bare.proof["seed"] == seed
+        && let Some(answer) = bare.proof["descends"].as_bool()
+    {
+        return Ok(answer);
+    }
+    let view = bare.view.as_ref().ok_or_else(|| {
+        refused(
             "checkpoint-seed",
             &bare.path,
-            "Git could not decide ancestry",
-        )),
-    }
+            "unborn branch has no ancestry",
+        )
+    })?;
+    view.ancestor(
+        object_id(seed, &bare.path)?,
+        object_id(lane_object, &bare.path)?,
+    )
+    .map_err(|error| refused("checkpoint-seed", &bare.path, error))
 }
 
+pub(super) fn object_id<'a>(word: &'a str, path: &Path) -> Result<ObjectId<'a>, LaneError> {
+    ObjectId::parse(word).map_err(|err| refused("checkpoint-ref", path, err))
+}
+
+#[cfg(test)]
+pub(super) fn object_view(
+    bare: &OwnedFd,
+    path: &Path,
+    owner: u32,
+    oid: &str,
+) -> Result<ForeignGit, LaneError> {
+    let objects = child(bare, "objects", &path.join("objects"))?;
+    let temp =
+        tempfile::tempdir_in(path).map_err(|error| refused("checkpoint-objects", path, error))?;
+    let root = OwnedFd::from(
+        File::open(temp.path()).map_err(|error| refused("checkpoint-objects", path, error))?,
+    );
+    nix::sys::stat::fchmod(&root, nix::sys::stat::Mode::S_IRWXU)
+        .map_err(|error| refused("checkpoint-objects", path, error))?;
+    let at = make_directory(&root, "1", path, owner)?;
+    let sources = make_directory(&at, "sources", path, owner)?;
+    let copy = make_directory(&sources, "test.git", path, owner)?;
+    let output = make_directory(&copy, "objects", path, owner)?;
+    walk(
+        &objects,
+        Some(&output),
+        Path::new("objects"),
+        owner,
+        owner,
+        &mut Vec::new(),
+        0,
+    )?;
+    let store = SealedStore::open(&root, 1, "test", owner)
+        .map_err(|error| refused("checkpoint-objects", path, error))?;
+    let private = nix::fcntl::openat(
+        bare,
+        "..",
+        OFlag::O_DIRECTORY | OFlag::O_RDONLY | OFlag::O_CLOEXEC,
+        nix::sys::stat::Mode::empty(),
+    )
+    .map_err(|error| refused("checkpoint-objects", path, error))?;
+    ForeignGit::inspect(
+        &private,
+        &store,
+        object_id(oid, path)?,
+        None,
+        GitTransport::Offline,
+        grant_git,
+    )
+    .map_err(|error| refused("checkpoint-objects", path, error))
+}
+
+pub(super) fn recheck_seed(
+    verified: &VerifiedBare,
+    name: &str,
+    run: &str,
+    seed: &str,
+) -> Result<(), LaneError> {
+    verify_seed_in(
+        &verified.fd,
+        &verified.path,
+        name,
+        run,
+        seed,
+        Inspection::Saved(
+            verified
+                .view
+                .as_ref()
+                .ok_or_else(|| refused("checkpoint-seed", &verified.path, "missing proof view"))?,
+        ),
+    )
+}
+
+#[cfg(test)]
 pub(super) fn verify_seed_ref(
     bare: &OwnedFd,
     path: &Path,
@@ -800,29 +899,73 @@ pub(super) fn verify_seed_ref(
     run: &str,
     seed: &str,
 ) -> Result<(), LaneError> {
+    verify_seed_in(bare, path, name, run, seed, Inspection::Fixture)
+}
+
+#[derive(Clone, Copy)]
+enum Inspection<'a> {
+    Capture,
+    Saved(&'a ForeignGit),
+    #[cfg(test)]
+    Fixture,
+}
+
+fn verify_seed_in(
+    bare: &OwnedFd,
+    path: &Path,
+    name: &str,
+    run: &str,
+    seed: &str,
+    inspection: Inspection<'_>,
+) -> Result<(), LaneError> {
+    let seed_id = object_id(seed, path)?;
+    if name.contains('/') || name == ".." || name == "." {
+        return Err(refused(
+            "checkpoint-seed",
+            path,
+            "seed name is not a single component",
+        ));
+    }
     let reference = format!("refs/seeds/{name}");
-    let output = git_from_bare(bare, &["rev-parse", "--verify", &reference])
-        .map_err(|error| refused("checkpoint-seed", path, error))?;
-    if !output.status.success() || output.stdout != format!("{seed}\n").as_bytes() {
+    let owner = stat(bare, path)?.st_uid;
+    if read_named_ref(bare, &reference, path, owner)?.as_deref() != Some(seed) {
         return Err(refused(
             "checkpoint-seed",
             path,
             format!("{reference} differs from recorded seed {seed}"),
         ));
     }
-    let head = git_from_bare(bare, &["symbolic-ref", "HEAD"])
+    let head_path = path.join("HEAD");
+    let head = child(bare, "HEAD", &head_path)?;
+    checked(&head, &head_path, owner, false, None)?;
+    let mut bytes = Vec::new();
+    File::from(head)
+        .take(4097)
+        .read_to_end(&mut bytes)
         .map_err(|error| refused("checkpoint-seed", path, error))?;
     let branch = format!("refs/heads/lane/{run}");
-    if !head.status.success() || head.stdout != format!("{branch}\n").as_bytes() {
+    if bytes.strip_suffix(b"\n").unwrap_or(&bytes) != format!("ref: {branch}").as_bytes() {
         return Err(refused(
             "checkpoint-seed",
             path,
             "HEAD differs from lane branch",
         ));
     }
-    let kind = git_from_bare(bare, &["cat-file", "-t", seed])
+    #[cfg(test)]
+    let staged_view;
+    let scratch = match inspection {
+        Inspection::Saved(repository) => repository,
+        Inspection::Capture => return Ok(()),
+        #[cfg(test)]
+        Inspection::Fixture => {
+            staged_view = object_view(bare, path, owner, seed)?;
+            &staged_view
+        }
+    };
+    let kind = scratch
+        .commit(seed_id)
         .map_err(|error| refused("checkpoint-seed", path, error))?;
-    if !kind.status.success() || kind.stdout != b"commit\n" {
+    if !kind {
         return Err(refused(
             "checkpoint-seed",
             path,
@@ -832,39 +975,42 @@ pub(super) fn verify_seed_ref(
     Ok(())
 }
 
-///
-/// # Errors
-///
-/// Refuses missing, linked, changed, or incomplete preserved content.
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-pub(super) fn verify_preserved_copy(
-    run_fd: &OwnedFd,
-    driver_dir: &Path,
-    index: u64,
-    files: &[Value],
-    repo: &str,
-    run: &str,
-    expected: &str,
-    loop_uid: u32,
-) -> Result<VerifiedBare, LaneError> {
-    verify_preserved_copy_state(
-        run_fd,
-        driver_dir,
-        index,
-        files,
-        repo,
-        run,
-        Some(expected),
-        loop_uid,
-    )
+/// A pass belongs to one command, inventory and held snapshot. Only the proof
+/// map changes between repositories. No measurement survives the run lock.
+pub(super) struct ProofPass<'a> {
+    row: &'a mut Value,
+    measured: Option<OwnedFd>,
+    usage: ProofUse,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProofUse {
+    Preview,
+    Audit,
+    Resume,
+    Publish,
+}
+
+impl<'a> ProofPass<'a> {
+    pub(super) const fn new(row: &'a mut Value, usage: ProofUse) -> Self {
+        Self {
+            row,
+            measured: None,
+            usage,
+        }
+    }
+}
+
+/// Compare the complete inventory before opening a proof or building one.
+///
+/// # Errors
+/// Refuses missing, linked, changed, or incomplete preserved content.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(super) fn verify_preserved_copy_state(
     run_fd: &OwnedFd,
     driver_dir: &Path,
     index: u64,
-    files: &[Value],
+    pass: &mut ProofPass<'_>,
     repo: &str,
     run: &str,
     expected: Option<&str>,
@@ -874,8 +1020,65 @@ pub(super) fn verify_preserved_copy_state(
     let preserved = child(run_fd, "preserved", &preserved_path)?;
     checked(&preserved, &preserved_path, loop_uid, true, Some(0o700))?;
     let snapshot_path = preserved_path.join(index.to_string());
-    let snapshot = child(&preserved, &index.to_string(), &snapshot_path)?;
-    checked(&snapshot, &snapshot_path, loop_uid, true, Some(0o700))?;
+    if pass.row["index"] != index {
+        return Err(refused(
+            "checkout-checkpoint",
+            &snapshot_path,
+            "wrong inventory index",
+        ));
+    }
+    if pass.measured.is_none() {
+        let held = measure_snapshot(&preserved, &snapshot_path, index, pass.row, loop_uid)?;
+        pass.measured = Some(held);
+    }
+    let snapshot = pass.measured.as_ref().ok_or_else(|| {
+        refused(
+            "checkout-checkpoint",
+            &snapshot_path,
+            "inventory descriptor is absent",
+        )
+    })?;
+    let row = &mut *pass.row;
+    let sources_path = snapshot_path.join("sources");
+    let sources = child(snapshot, "sources", &sources_path)?;
+    checked(&sources, &sources_path, loop_uid, true, Some(0o700))?;
+    let bare_name = format!("{repo}.git");
+    let bare_path = sources_path.join(&bare_name);
+    let bare = child(&sources, &bare_name, &bare_path)?;
+    checked(&bare, &bare_path, loop_uid, true, Some(0o700))?;
+    captured_refs(&bare, &bare_path, run, expected, loop_uid)?;
+    if matches!(pass.usage, ProofUse::Preview | ProofUse::Resume)
+        && let Some(seed) = row["bares"]
+            .as_array()
+            .and_then(|entries| entries.iter().find(|entry| entry["name"] == repo))
+            .and_then(|entry| entry["seed"].as_str())
+    {
+        verify_seed_in(&bare, &bare_path, repo, run, seed, Inspection::Capture)?;
+    }
+    let view = if pass.usage == ProofUse::Preview {
+        None
+    } else {
+        prove(
+            &preserved, &bare, &bare_path, index, row, repo, run, expected, loop_uid, pass.usage,
+        )?
+    };
+    Ok(VerifiedBare {
+        proof: row["proofs"][repo].clone(),
+        view,
+        fd: bare,
+        path: bare_path,
+    })
+}
+
+fn measure_snapshot(
+    preserved: &OwnedFd,
+    snapshot_path: &Path,
+    index: u64,
+    row: &Value,
+    loop_uid: u32,
+) -> Result<OwnedFd, LaneError> {
+    let snapshot = child(preserved, &index.to_string(), snapshot_path)?;
+    checked(&snapshot, snapshot_path, loop_uid, true, Some(0o700))?;
     let mut observed = Vec::new();
     walk(
         &snapshot,
@@ -886,7 +1089,10 @@ pub(super) fn verify_preserved_copy_state(
         &mut observed,
         0,
     )?;
-    let mut recorded = files.to_vec();
+    let mut recorded = row["files"]
+        .as_array()
+        .ok_or_else(|| refused("checkout-checkpoint", snapshot_path, "file list is absent"))?
+        .clone();
     observed.sort_by(|left, right| left["path"].as_str().cmp(&right["path"].as_str()));
     recorded.sort_by(|left, right| left["path"].as_str().cmp(&right["path"].as_str()));
     if observed.len() != recorded.len()
@@ -897,7 +1103,7 @@ pub(super) fn verify_preserved_copy_state(
     {
         return Err(refused(
             "checkout-checkpoint",
-            &snapshot_path,
+            snapshot_path,
             "preserved file list or size differs from checkpoint",
         ));
     }
@@ -905,7 +1111,7 @@ pub(super) fn verify_preserved_copy_state(
         let relative = saved["path"].as_str().ok_or_else(|| {
             refused(
                 "checkout-checkpoint",
-                &snapshot_path,
+                snapshot_path,
                 "file path is malformed",
             )
         })?;
@@ -913,25 +1119,25 @@ pub(super) fn verify_preserved_copy_state(
         if components.peek().is_none() {
             return Err(refused(
                 "checkout-checkpoint",
-                &snapshot_path,
+                snapshot_path,
                 "file path is empty",
             ));
         }
         let mut current = nix::unistd::dup(&snapshot)
-            .map_err(|error| refused("checkout-checkpoint", &snapshot_path, error))?;
-        let mut path = snapshot_path.clone();
+            .map_err(|error| refused("checkout-checkpoint", snapshot_path, error))?;
+        let mut path = snapshot_path.to_path_buf();
         while let Some(component) = components.next() {
             let std::path::Component::Normal(name) = component else {
                 return Err(refused(
                     "checkout-checkpoint",
-                    &snapshot_path,
+                    snapshot_path,
                     "file path has a dotted component",
                 ));
             };
             let word = name.to_str().ok_or_else(|| {
                 refused(
                     "checkout-checkpoint",
-                    &snapshot_path,
+                    snapshot_path,
                     "file path is not UTF-8",
                 )
             })?;
@@ -951,18 +1157,7 @@ pub(super) fn verify_preserved_copy_state(
             ));
         }
     }
-    let sources_path = snapshot_path.join("sources");
-    let sources = child(&snapshot, "sources", &sources_path)?;
-    checked(&sources, &sources_path, loop_uid, true, Some(0o700))?;
-    let bare_name = format!("{repo}.git");
-    let bare_path = sources_path.join(&bare_name);
-    let bare = child(&sources, &bare_name, &bare_path)?;
-    checked(&bare, &bare_path, loop_uid, true, Some(0o700))?;
-    verify_bare(&bare, &bare_path, run, expected, loop_uid)?;
-    Ok(VerifiedBare {
-        fd: bare,
-        path: bare_path,
-    })
+    Ok(snapshot)
 }
 
 fn instant() -> Result<u128, LaneError> {
@@ -1154,7 +1349,10 @@ fn declared_sources(record: &Value) -> Result<Vec<Value>, LaneError> {
                 }) && source["name"].as_str().is_some_and(valid_run_name)
                     && (source["seed"].is_null()
                         || source["seed"].as_str().is_some_and(|seed| {
-                            seed.len() == 40 && seed.bytes().all(|byte| byte.is_ascii_hexdigit())
+                            seed.len() == 40
+                                && seed.bytes().all(|byte| {
+                                    byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()
+                                })
                         }))
                     && if source["seed"].is_null() {
                         source["source_identity"].is_null() && source["seeded_at_unix_ns"].is_null()
@@ -1172,54 +1370,476 @@ fn declared_sources(record: &Value) -> Result<Vec<Value>, LaneError> {
         .ok_or_else(|| LaneError::input("checkpoint-record", "declared sources are malformed"))
 }
 
+fn valid_history(row: &Value) -> bool {
+    let (Some(proofs), Some(bares)) = (row["proofs"].as_object(), row["bares"].as_array()) else {
+        return false;
+    };
+    if !matches!(row["history"].as_str(), Some("proven" | "unproven")) {
+        return false;
+    }
+    let complete = bares.iter().all(|bare| {
+        bare["name"]
+            .as_str()
+            .is_some_and(|name| proofs.contains_key(name))
+    });
+    if row["history"] == "proven" && !complete {
+        return false;
+    }
+    proofs.iter().all(|(name, proof)| {
+        bares.iter().any(|bare| {
+            bare["name"] == name.as_str()
+                && proof.get("tip") == Some(&bare["object"])
+                && proof.get("seed") == Some(&bare["seed"])
+                && proof["version"].as_str().is_some()
+                && proof["binding"].as_str().is_some_and(|key| key.len() == 64)
+                && proof["indexes"].is_object()
+        })
+    })
+}
+
+pub(super) fn sweep_tables(place: &OwnedFd, saved: &[Value], path: &Path) -> Result<(), LaneError> {
+    let mut retained = std::collections::BTreeSet::new();
+    for row in saved {
+        if let Some(proofs) = row["proofs"].as_object() {
+            for proof in proofs.values() {
+                if let (Some(key), Some(entries)) =
+                    (proof["binding"].as_str(), proof["indexes"].as_object())
+                {
+                    retained.extend(entries.keys().map(|name| format!("{key}-{name}")));
+                }
+            }
+        }
+    }
+    // A table is never used by name after registration. Readers hold their
+    // own links and abandoned tables cannot enter a numbered inventory.
+    for name in directory_names(place, path)? {
+        let Some((key, pack)) = name.split_once("-pack-") else {
+            continue;
+        };
+        let Some(id) = pack.strip_suffix(".idx") else {
+            continue;
+        };
+        if key.len() == 64
+            && key.bytes().all(|byte| byte.is_ascii_hexdigit())
+            && object_id(id, path).is_ok()
+            && !retained.contains(&name)
+        {
+            nix::unistd::unlinkat(
+                place,
+                name.as_str(),
+                nix::unistd::UnlinkatFlags::NoRemoveDir,
+            )
+            .map_err(|error| refused("checkpoint-inspect", path, error))?;
+        }
+    }
+    Ok(())
+}
+
+/// The caller holds the mailbox while reading this reservation and opening
+/// the first changing view. Never prune against a partly updated proof map.
+pub(super) fn clean_indexes(
+    driver: &OwnedFd,
+    checkpoints: &[Value],
+    owner: u32,
+    path: &Path,
+) -> Result<(), LaneError> {
+    if let Some(parent) = optional_child(driver, "preserved", path)? {
+        checked(&parent, path, owner, true, Some(0o700))?;
+        clean_views(&parent, checkpoints, owner, path)?;
+    }
+    Ok(())
+}
+
+pub(super) fn clean_views(
+    parent: &OwnedFd,
+    checkpoints: &[Value],
+    owner: u32,
+    path: &Path,
+) -> Result<(), LaneError> {
+    // An audit can die before the private inspection cache exists.
+    ForeignGit::clean(parent).map_err(|error| refused("checkpoint-inspect", path, error))?;
+    if let Some(place) = optional_child(parent, ".inspect", path)? {
+        checked(&place, path, owner, true, Some(0o700))?;
+        ForeignGit::clean(&place).map_err(|error| refused("checkpoint-inspect", path, error))?;
+        sweep_tables(&place, checkpoints, path)?;
+    }
+    Ok(())
+}
+
+fn inspect_directory(
+    parent: &OwnedFd,
+    path: &Path,
+    owner: u32,
+    usage: ProofUse,
+) -> Result<OwnedFd, LaneError> {
+    let name = ".inspect";
+    let dir = match optional_child(parent, name, path)? {
+        Some(dir) => dir,
+        // A temporary view can share the private parent with numbered copies.
+        // Its lease and directory disappear together when the exercise ends.
+        None if usage == ProofUse::Audit => {
+            return parent
+                .try_clone()
+                .map_err(|error| history_error(path, error));
+        }
+        None => match make_directory(parent, name, path, owner) {
+            Ok(dir) => dir,
+            Err(error) => optional_child(parent, name, path)?.ok_or(error)?,
+        },
+    };
+    checked(&dir, path, owner, true, Some(0o700))?;
+    Ok(dir)
+}
+
+const PRESERVE: &str = "This checkpoint saved the bytes and refs, but Git could not verify the saved history. Nothing has been deleted.";
+const VERIFY_AGAIN: &str = "Git could not verify the saved history. Do not retry removal or replace the checkpoint. Check the collection record for what remains.";
+const RECOVER: &str = "The saved history proof is missing or does not match the recorded removal. Do not retry removal or replace the checkpoint. Check the collection record for what remains.";
+const PAUSE: &str = "Pause this loop's dispatch and leave the reservation, the worker home and the preserved files for the owner.";
+
+fn history_error(path: &Path, error: impl std::fmt::Display) -> LaneError {
+    LaneError::input(
+        "checkpoint-history",
+        format!(
+            "{PRESERVE} {PAUSE}\nGit detail: {}: {error}",
+            path.display()
+        ),
+    )
+}
+
+fn proof_error(path: &Path, detail: &str) -> LaneError {
+    LaneError::input(
+        "checkpoint-history",
+        format!(
+            "{RECOVER} {PAUSE}\nProof detail: {}: {detail}",
+            path.display()
+        ),
+    )
+}
+
+pub(super) fn removal_recovery(mut error: LaneError, started: bool) -> LaneError {
+    if started && error.kind == "checkpoint-history" {
+        error.detail = error.detail.replacen(PRESERVE, VERIFY_AGAIN, 1);
+    }
+    error
+}
+
+// Only checkout selects the newest completed capture without requiring
+// prior evidence for that particular index. A preview cannot repair a run.
+pub(super) fn checkout_recovery(mut error: LaneError, record: &Value, dry_run: bool) -> LaneError {
+    if error.kind != "checkpoint-history" {
+        return LaneError::input("checkout-checkpoint", error.line());
+    }
+    error = removal_recovery(error, !record["collection"].is_null());
+    if !dry_run
+        && record["phase"] == "settled"
+        && super::settle::final_round_ready(record)
+        && record["checkpoint_pending"].is_null()
+        && record["checkout_pending"].is_null()
+        && record["harvest_agreement"].is_null()
+        && record["checkouts_omitted"].as_u64().unwrap_or_default() == 0
+        && record["collection"].is_null()
+        && record["checkouts"].as_array().is_none_or(Vec::is_empty)
+        && record["imports"].as_array().is_none_or(Vec::is_empty)
+        && record["checkpoints"]
+            .as_array()
+            .is_some_and(|rows| rows.len() < 16)
+    {
+        error.detail = error.detail.replacen(
+            PAUSE,
+            "Take a new checkpoint of this run. If it records the same tip and seed, repeat the command. If either value differs or either command refuses, pause this loop's dispatch and leave the reservation, the worker home and the preserved files for the owner.",
+            1,
+        );
+    }
+    error
+}
+
+// This directory is outside the inventory. Only files authenticated by the
+// protected record may supply an index. Missing or changed tables cost a rebuild.
+fn saved_indexes(
+    place: &OwnedFd,
+    binding: &str,
+    previous: &Value,
+    path: &Path,
+    owner: u32,
+) -> Result<Option<Indexes>, LaneError> {
+    let Some(entries) = previous["indexes"].as_object() else {
+        return Ok(None);
+    };
+    Indexes::recover(place, binding, entries, owner, |held| {
+        digest(held, path).map_err(|error| std::io::Error::other(error.line()))
+    })
+    .map_err(|error| history_error(path, error))
+}
+
+fn keep_indexes(
+    place: &OwnedFd,
+    binding: &str,
+    repository: &ForeignGit,
+    path: &Path,
+    owner: u32,
+) -> Result<Value, LaneError> {
+    let mut hashes = json!({});
+    let tables = repository
+        .indexes()
+        .map_err(|error| history_error(path, error))?;
+    for (name, table) in tables {
+        let held = OwnedFd::from(table);
+        nix::unistd::fchown(
+            &held,
+            Some(Uid::from_raw(owner)),
+            Some(Gid::from_raw(owner)),
+        )
+        .map_err(|error| history_error(path, error))?;
+        let hash = digest(&held, path)?;
+        let table = File::from(held);
+        table
+            .sync_all()
+            .map_err(|error| history_error(path, error))?;
+        repository
+            .publish_index(place, binding, &name, &table)
+            .map_err(|error| history_error(path, error))?;
+        hashes[&name] = json!(hash);
+    }
+    Ok(hashes)
+}
+
+pub(super) fn history_binding(
+    row: &Value,
+    repo: &str,
+    run: &str,
+    expected: Option<&str>,
+    seed: Option<&str>,
+    version: &str,
+    git: &str,
+) -> Result<String, LaneError> {
+    use sha2::{Digest as _, Sha256};
+    use std::fmt::Write as _;
+    let identity = json!([
+        version,
+        "strict-v2",
+        git,
+        run,
+        row["index"],
+        repo,
+        expected,
+        seed,
+        row["files"]
+    ]);
+    let bytes = serde_json::to_vec(&identity)
+        .map_err(|error| LaneError::operation("checkpoint-history", error.to_string()))?;
+    let mut binding = String::with_capacity(64);
+    for byte in Sha256::digest(bytes) {
+        write!(binding, "{byte:02x}")
+            .map_err(|error| LaneError::operation("checkpoint-history", error.to_string()))?;
+    }
+    Ok(binding)
+}
+
+fn put_proof(row: &mut Value, name: &str, entry: Value) {
+    if !row["proofs"].is_object() {
+        row["proofs"] = json!({});
+    }
+    row["proofs"][name] = entry;
+    let complete = row["bares"].as_array().is_some_and(|bares| {
+        bares.iter().all(|bare| {
+            bare["name"]
+                .as_str()
+                .is_some_and(|key| row["proofs"][key].is_object())
+        })
+    });
+    row["history"] = json!(if complete { "proven" } else { "unproven" });
+}
+
+// Publish the proof with the command's own transition under the mailbox lock.
+pub(super) fn stage_proof(record: &mut Value, checkpoint: &Value) -> Result<(), LaneError> {
+    let saved = record["checkpoints"]
+        .as_array_mut()
+        .and_then(|rows| {
+            rows.iter_mut()
+                .find(|row| row["index"] == checkpoint["index"])
+        })
+        .ok_or_else(|| LaneError::input("checkpoint-history", "checkpoint disappeared"))?;
+    saved.clone_from(checkpoint);
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn prove(
+    preserved: &OwnedFd,
+    bare: &OwnedFd,
+    path: &Path,
+    index: u64,
+    row: &mut Value,
+    repo: &str,
+    run: &str,
+    expected: Option<&str>,
+    owner: u32,
+    usage: ProofUse,
+) -> Result<Option<ForeignGit>, LaneError> {
+    let seed = row["bares"]
+        .as_array()
+        .and_then(|entries| entries.iter().find(|entry| entry["name"] == repo))
+        .and_then(|entry| entry["seed"].as_str())
+        .map(str::to_owned);
+    let proof = &row["proofs"][repo];
+    let version = if usage == ProofUse::Resume {
+        proof["version"]
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| proof_error(path, "removal has no recorded lane version"))?
+    } else {
+        env!("CARGO_PKG_VERSION")
+    };
+    let git = if usage == ProofUse::Resume {
+        proof["git_sha256"]
+            .as_str()
+            .ok_or_else(|| proof_error(path, "removal has no recorded Git identity"))?
+            .to_owned()
+    } else if expected.is_some() || seed.is_some() {
+        crate::container_entry::held_git_digest()?
+    } else {
+        String::from("no-object")
+    };
+    let binding = history_binding(row, repo, run, expected, seed.as_deref(), version, &git)?;
+    let matches_record = proof["git_sha256"].as_str() == Some(git.as_str())
+        && proof["version"] == version
+        && (expected.is_none() || seed.is_none() || proof["descends"].is_boolean())
+        && proof["tip"].as_str() == expected
+        && proof["seed"].as_str() == seed.as_deref()
+        && proof["binding"] == binding
+        && proof["indexes"].is_object();
+    if usage == ProofUse::Resume {
+        // Only reconcile the existing removal plan. No saved index is opened.
+        if row["history"] != "proven" || !matches_record {
+            return Err(proof_error(
+                path,
+                "saved proof differs from the authorised removal",
+            ));
+        }
+        return Ok(None);
+    }
+    let place = inspect_directory(preserved, path, owner, usage)?;
+    let tables = if matches_record {
+        saved_indexes(&place, &binding, proof, path, owner)?
+    } else {
+        None
+    };
+    let Some(root) = expected.or(seed.as_deref()) else {
+        if usage == ProofUse::Audit {
+            return Ok(None);
+        }
+        ForeignGit::clean(&place).map_err(|error| history_error(path, error))?;
+        put_proof(
+            row,
+            repo,
+            json!({"binding":binding,"git_sha256":git,"tip":null,"seed":null,"version":env!("CARGO_PKG_VERSION"),"indexes":{}}),
+        );
+        return Ok(None);
+    };
+    let store = SealedStore::open(preserved, index, repo, owner)
+        .map_err(|error| refused("checkpoint-objects", path, error))?;
+    let view = ForeignGit::inspect(
+        &place,
+        &store,
+        object_id(root, path)?,
+        tables.as_ref(),
+        GitTransport::Offline,
+        grant_git,
+    )
+    .map_err(|error| history_error(path, error))?;
+    if tables.is_none() {
+        if !view
+            .commit(object_id(root, path)?)
+            .map_err(|error| history_error(path, error))?
+        {
+            return Err(history_error(path, "recorded root is not a commit"));
+        }
+        let ancestry = if let Some(seed) = seed.as_deref() {
+            verify_seed_in(bare, path, repo, run, seed, Inspection::Saved(&view))
+                .map_err(|error| history_error(path, error.line()))?;
+            let seed_id = object_id(seed, path)?;
+            view.connectivity(seed_id)
+                .map_err(|error| history_error(path, error))?;
+            expected
+                .map(|tip| {
+                    view.ancestor(seed_id, object_id(tip, path)?)
+                        .map_err(|error| history_error(path, error))
+                })
+                .transpose()?
+        } else {
+            None
+        };
+        if usage == ProofUse::Audit {
+            return Ok(Some(view));
+        }
+        let hashes = keep_indexes(&place, &binding, &view, path, owner)?;
+        put_proof(
+            row,
+            repo,
+            json!({"binding":binding,"git_sha256":git,"tip":expected,"seed":seed,"version":env!("CARGO_PKG_VERSION"),"indexes":hashes,"descends":ancestry}),
+        );
+    }
+    Ok(Some(view))
+}
+
+fn checkpoint_attempts(record: &Value) -> Result<Vec<Value>, LaneError> {
+    let Some(value) = record.get("checkpoint_attempts") else {
+        return Ok(Vec::new());
+    };
+    value
+        .as_array()
+        .filter(|entries| {
+            entries.iter().all(|entry| {
+                entry.as_object().is_some_and(|fields| {
+                    fields.len() == 8
+                        && fields
+                            .get("index")
+                            .is_some_and(|index| index.is_null() || index.as_u64().is_some())
+                        && fields
+                            .get("instant_unix_ns")
+                            .and_then(Value::as_u64)
+                            .is_some()
+                        && fields
+                            .get("token")
+                            .and_then(Value::as_str)
+                            .is_some_and(valid_token)
+                        && fields.get("state").and_then(Value::as_str) == Some("refused")
+                        && fields.get("refusal").and_then(Value::as_str).is_some()
+                        && fields.get("detail").and_then(Value::as_str).is_some()
+                        && fields.get("path_valid").and_then(Value::as_bool).is_some()
+                        && fields.get("residue").is_some_and(|residue| {
+                            residue.as_bool().is_some()
+                                || (residue.is_null()
+                                    && fields.get("path_valid").and_then(Value::as_bool)
+                                        == Some(false))
+                        })
+                })
+            })
+        })
+        .cloned()
+        .ok_or_else(|| LaneError::input("checkpoint-record", "checkpoint attempts are malformed"))
+}
+
 pub(super) fn checkpoint_fields(
     record: &Value,
 ) -> Result<(Vec<Value>, Vec<Value>, u64), LaneError> {
-    let attempts = match record.get("checkpoint_attempts") {
-        None => Vec::new(),
-        Some(value) => value
-            .as_array()
-            .filter(|entries| {
-                entries.iter().all(|entry| {
-                    entry.as_object().is_some_and(|fields| {
-                        fields.len() == 8
-                            && fields
-                                .get("index")
-                                .is_some_and(|index| index.is_null() || index.as_u64().is_some())
-                            && fields
-                                .get("instant_unix_ns")
-                                .and_then(Value::as_u64)
-                                .is_some()
-                            && fields
-                                .get("token")
-                                .and_then(Value::as_str)
-                                .is_some_and(valid_token)
-                            && fields.get("state").and_then(Value::as_str) == Some("refused")
-                            && fields.get("refusal").and_then(Value::as_str).is_some()
-                            && fields.get("detail").and_then(Value::as_str).is_some()
-                            && fields.get("path_valid").and_then(Value::as_bool).is_some()
-                            && fields.get("residue").is_some_and(|residue| {
-                                residue.as_bool().is_some()
-                                    || (residue.is_null()
-                                        && fields.get("path_valid").and_then(Value::as_bool)
-                                            == Some(false))
-                            })
-                    })
-                })
-            })
-            .cloned()
-            .ok_or_else(|| {
-                LaneError::input("checkpoint-record", "checkpoint attempts are malformed")
-            })?,
-    };
+    let attempts = checkpoint_attempts(record)?;
     let checkpoints = match record.get("checkpoints") {
         None => Vec::new(),
         Some(value) => value
             .as_array()
             .filter(|entries| {
                 entries.iter().all(|entry| {
-                    entry.as_object().is_some_and(|fields| fields.len() == 5)
-                        && entry["index"].as_u64().is_some()
+                    entry.as_object().is_some_and(|fields| {
+                        fields.len() == 5 && !fields.contains_key("layout")
+                            || fields.len() == 6 && entry["layout"] == "evidence-v1"
+                            || fields.len() == 7
+                                && !fields.contains_key("layout")
+                                && valid_history(entry)
+                            || fields.len() == 8
+                                && entry["layout"] == "evidence-v1"
+                                && valid_history(entry)
+                    }) && entry["index"].as_u64().is_some()
                         && entry["instant_unix_ns"].as_u64().is_some()
                         && entry["round_after"].as_str().is_some()
                         && entry["files"].as_array().is_some_and(|files| {
@@ -1240,7 +1860,10 @@ pub(super) fn checkpoint_fields(
                                     && (bare["seed"].is_null()
                                         || bare["seed"].as_str().is_some_and(|seed| {
                                             seed.len() == 40
-                                                && seed.bytes().all(|byte| byte.is_ascii_hexdigit())
+                                                && seed.bytes().all(|byte| {
+                                                    byte.is_ascii_hexdigit()
+                                                        && !byte.is_ascii_uppercase()
+                                                })
                                         }))
                                     && match bare.get("lane_ref") {
                                         Some(state) if state == "absent" => {
@@ -1308,9 +1931,9 @@ fn pending_marker(record: &Value) -> Result<Option<PendingMarker>, LaneError> {
 
 fn valid_token(token: &str) -> bool {
     token.len() == 32
-        && token
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        && token.bytes().all(|byte| {
+            byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase() && !byte.is_ascii_uppercase()
+        })
 }
 
 fn residue_at(
@@ -1729,11 +2352,12 @@ pub(super) fn private_run_with_plan(
     checked(&local, &local_path, namespace_owner, true, Some(0o750))?;
     let preserved_path = plan.driver_dir.join("preserved");
     let prior_preserved = optional_child(&run_fd, "preserved", &preserved_path)?;
-    if let Some(fd) = &prior_preserved {
-        checked(fd, &preserved_path, loop_uid, true, Some(0o700))?;
-    }
     let mut index = 1_u64;
     if let Some(fd) = &prior_preserved {
+        checked(fd, &preserved_path, loop_uid, true, Some(0o700))?;
+        if !request.dry_run {
+            clean_views(fd, &checkpoints, loop_uid, &preserved_path)?;
+        }
         while index <= 1024
             && optional_child(
                 fd,
@@ -1883,6 +2507,16 @@ pub(super) fn private_run_with_plan(
                             )
                         })
                         .transpose()?;
+                    // Evidence is an output name. A submitted bare must have
+                    // its own settings even when a previous copy used that name.
+                    let _config = child(&bare, "config", &bare_path.join("config"))?;
+                    if probe_child(&bare, "config.evidence", &bare_path)?.is_some() {
+                        return Err(refused(
+                            "checkpoint-bare",
+                            &bare_path,
+                            "reserved evidence name is occupied",
+                        ));
+                    }
                     walk(
                         &bare,
                         bare_target.as_ref(),
@@ -1909,12 +2543,46 @@ pub(super) fn private_run_with_plan(
                             ));
                         }
                     }
+                    if bare_target.is_none() {
+                        let objects = child(&bare, "objects", &bare_path)?;
+                        LiveStore::new(&objects)
+                            .budget(&run_fd, 4 * 1024 * 1024 * 1024)
+                            .map_err(|error| {
+                                let kind = match error.to_string().as_str() {
+                                    "checkpoint-preview-device" => "checkpoint-preview-device",
+                                    "checkpoint-preview-bytes" => "checkpoint-preview-bytes",
+                                    _ => "checkpoint-objects",
+                                };
+                                refused(kind, &bare_path, error)
+                            })?;
+                    }
+                    if bare_target.is_none() {
+                        let head_path = bare_path.join("HEAD");
+                        let head = child(&bare, "HEAD", &head_path)?;
+                        checked(&head, &head_path, worker, false, None)?;
+                        if stat(&head, &head_path)?.st_size > 4096 {
+                            return Err(refused(
+                                "checkpoint-ref",
+                                &head_path,
+                                "HEAD exceeds bound",
+                            ));
+                        }
+                    }
                     let source = declared.iter().find(|item| item["name"] == repo);
-                    if let Some(seed) = source.and_then(|item| item["seed"].as_str()) {
-                        verify_seed_ref(&bare, &bare_path, repo, &request.run, seed)?;
+                    if bare_target.is_none()
+                        && let Some(seed) = source.and_then(|item| item["seed"].as_str())
+                    {
+                        verify_seed_in(
+                            &bare,
+                            &bare_path,
+                            repo,
+                            &request.run,
+                            seed,
+                            Inspection::Capture,
+                        )?;
                     }
                     if let Some(copy) = &bare_target {
-                        verify_bare(
+                        captured_refs(
                             copy,
                             &target_path.join(name).join(&bare_name),
                             &request.run,
@@ -1922,12 +2590,13 @@ pub(super) fn private_run_with_plan(
                             loop_uid,
                         )?;
                         if let Some(seed) = source.and_then(|item| item["seed"].as_str()) {
-                            verify_seed_ref(
+                            verify_seed_in(
                                 copy,
                                 &target_path.join(name).join(&bare_name),
                                 repo,
                                 &request.run,
                                 seed,
+                                Inspection::Capture,
                             )?;
                         }
                     }
@@ -1967,7 +2636,7 @@ pub(super) fn private_run_with_plan(
                 )?;
             }
         }
-        let report = json!({"schema":1,"command":"checkpoint","loop":request.loop_name,"run":request.run,"dry_run":request.dry_run,"index":index,"preserved":target_path,"round_after":round,"files":files,"bares":bares});
+        let report = json!({"schema":1,"command":"checkpoint","loop":request.loop_name,"run":request.run,"dry_run":request.dry_run,"index":index,"preserved":target_path,"round_after":round,"files":files,"bares":bares,"layout":"evidence-v1","history":if request.dry_run {"advisory"} else {"unproven"}});
         let report_size = serde_json::to_vec(&report)
             .map_err(|error| LaneError::operation("checkpoint-size", error.to_string()))?
             .len();
@@ -1981,7 +2650,7 @@ pub(super) fn private_run_with_plan(
             let mut completed = record.clone();
             let next_checkpoints = checkpoints_with_new_row(
                 &record,
-                json!({"index":index,"instant_unix_ns":checkpoint_instant,"round_after":round,"files":files,"bares":bares}),
+                json!({"index":index,"instant_unix_ns":checkpoint_instant,"round_after":round,"files":files,"bares":bares,"layout":"evidence-v1","history":"unproven","proofs":{}}),
             );
             completed["checkpoints"] = json!(next_checkpoints);
             publish_reservation(&reservation, &completed)?;
@@ -2105,11 +2774,181 @@ mod tests {
         assert_eq!(error.kind, "exercise-anchor");
     }
 
+    fn check_verification_refusal(error: &crate::error::LaneError) {
+        assert!(error.detail.starts_with("Git could not verify"));
+        assert!(error.detail.contains("Check the collection record"));
+        assert!(
+            error
+                .detail
+                .contains("\nGit detail: tools.git: broken graph")
+        );
+        assert!(!error.detail.contains("Nothing has been deleted"));
+    }
+
+    /// The newest checkpoint may be the only copy after harvest.
+    /// ´test:unit:checkout-after-collection-reports-git-failure´
+    #[test]
+    fn checkout_after_collection_reports_git_failure() {
+        let error = super::history_error(Path::new("tools.git"), "broken graph");
+        let record = json!({"collection":{"state":"collected"}});
+        check_verification_refusal(&super::checkout_recovery(error, &record, false));
+    }
+
+    /// A fresh verification can fail after removal has begun.
+    /// ´test:unit:removal-recovery-retains-git-detail´
+    #[test]
+    fn removal_recovery_retains_git_detail() {
+        let error = super::history_error(Path::new("tools.git"), "broken graph");
+        check_verification_refusal(&super::removal_recovery(error, true));
+    }
+
+    fn check_recovery_advice(record: &Value) {
+        let mut ready = record.clone();
+        ready["phase"] = json!("settled");
+        ready["rounds"] = json!([{"phase":"settled"}]);
+        let broken = || super::history_error(Path::new("tools.git"), "broken graph");
+        let advice = super::checkout_recovery(broken(), &ready, false);
+        assert!(advice.detail.contains("Take a new checkpoint of this run. If it records the same tip and seed, repeat the command."));
+        assert!(
+            advice
+                .detail
+                .ends_with("\nGit detail: tools.git: broken graph")
+        );
+        for field in [
+            "checkpoint_pending",
+            "checkout_pending",
+            "collection",
+            "harvest_agreement",
+        ] {
+            let mut blocked = ready.clone();
+            blocked[field] = json!({});
+            assert!(
+                !super::checkout_recovery(broken(), &blocked, false)
+                    .detail
+                    .contains("Take a new checkpoint")
+            );
+        }
+        assert!(
+            !super::checkout_recovery(broken(), &ready, true)
+                .detail
+                .contains("Take a new checkpoint")
+        );
+        ready["checkpoints"] = json!(vec![Value::Null; 16]);
+        assert!(
+            !super::checkout_recovery(broken(), &ready, false)
+                .detail
+                .contains("Take a new checkpoint")
+        );
+        let interrupted = super::removal_recovery(broken(), true);
+        assert!(interrupted.detail.contains("Check the collection record"));
+        assert!(!interrupted.detail.contains("Nothing has been deleted"));
+    }
+
+    fn check_history_binding(record: &Value) {
+        let mut captured = record.clone();
+        let row = &mut captured["checkpoints"][0];
+        row["layout"] = json!("evidence-v1");
+        row["history"] = json!("unproven");
+        row["proofs"] = json!({});
+        let binding = super::history_binding(
+            row,
+            "tools",
+            "R",
+            None,
+            None,
+            env!("CARGO_PKG_VERSION"),
+            "git-a",
+        )
+        .expect("binding");
+        assert_ne!(
+            binding,
+            super::history_binding(
+                row,
+                "tools",
+                "R",
+                None,
+                None,
+                env!("CARGO_PKG_VERSION"),
+                "git-b"
+            )
+            .expect("new Git")
+        );
+        row["history"] = json!("proven");
+        assert!(super::checkpoint_fields(&captured).is_err());
+        let row = &mut captured["checkpoints"][0];
+        super::put_proof(
+            row,
+            "tools",
+            json!({
+                "binding":binding,"tip":"b".repeat(40),"seed":"a".repeat(40),
+                "version":env!("CARGO_PKG_VERSION"),"indexes":{}
+            }),
+        );
+        assert_eq!(row["history"], "proven");
+        assert_ne!(
+            binding,
+            super::history_binding(
+                row,
+                "tools",
+                "S",
+                None,
+                None,
+                env!("CARGO_PKG_VERSION"),
+                "git-a"
+            )
+            .expect("another run")
+        );
+        row["files"] = json!([{"path":"file","size":1,"sha256":"f".repeat(64)}]);
+        assert_ne!(
+            binding,
+            super::history_binding(
+                row,
+                "tools",
+                "R",
+                None,
+                None,
+                env!("CARGO_PKG_VERSION"),
+                "git-a"
+            )
+            .expect("changed files")
+        );
+        row["files"] = json!([]);
+        assert_ne!(
+            binding,
+            super::history_binding(
+                row,
+                "tools",
+                "R",
+                Some(&"b".repeat(40)),
+                None,
+                env!("CARGO_PKG_VERSION"),
+                "git-a"
+            )
+            .expect("changed tip")
+        );
+        assert_ne!(
+            binding,
+            super::history_binding(
+                row,
+                "tools",
+                "R",
+                None,
+                Some(&"a".repeat(40)),
+                env!("CARGO_PKG_VERSION"),
+                "git-a"
+            )
+            .expect("changed seed")
+        );
+        checkpoint_fields(&captured).expect("new checkpoint shape");
+    }
+
     /// ´test:unit:checkpoint-bare-record-carries-seed-and-refuses-malformed-shape´
     #[test]
     fn checkpoint_bare_record_carries_seed_and_refuses_malformed_shape() {
         let mut record = json!({"checkpoints":[{"index":1,"instant_unix_ns":2,"round_after":"dispatch","files":[],"bares":[{"name":"tools","declared":true,"seed":"a".repeat(40),"lane_ref":"present","object":"b".repeat(40)}]}]});
         assert_eq!(checkpoint_fields(&record).expect("seed record").1.len(), 1);
+        check_recovery_advice(&record);
+        check_history_binding(&record);
         record["checkpoints"][0]["bares"][0]["seed"] = Value::Null;
         assert_eq!(
             checkpoint_fields(&record).expect("explicit null").1.len(),
@@ -2234,6 +3073,14 @@ mod tests {
                 .len(),
             1
         );
+        let missing = "c".repeat(40);
+        fs::write(bare.join("refs/heads/lane/R"), format!("{missing}\n")).expect("ref bytes");
+        super::captured_refs(&directory(&bare), &bare, "R", Some(&missing), owner)
+            .expect("capture reports the ref even with a missing tip");
+        assert!(
+            verify_bare(&directory(&bare), &bare, "R", Some(&missing), owner).is_err(),
+            "a captured ref alone cannot prove history"
+        );
     }
 
     /// ´test:unit:checkpoint-copy-changed-ref-refuses-before-connectivity´
@@ -2352,6 +3199,7 @@ mod tests {
 
     fn readback_bare_fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
         let fixture = tempfile::tempdir().expect("fixture");
+        fs::set_permissions(fixture.path(), fs::Permissions::from_mode(0o700)).expect("root mode");
         let bare = fixture.path().join("tools.git");
         let work = fixture.path().join("work");
         fixture_git(
@@ -2592,9 +3440,9 @@ mod tests {
         );
     }
 
-    /// ´test:unit:copied-bare-refuses-a-remote-before-git-verification´
+    /// ´test:unit:copied-bare-settings-are-retained-as-bytes´
     #[test]
-    fn copied_bare_refuses_a_remote_before_git_verification() {
+    fn copied_bare_settings_are_retained_as_bytes() {
         let fixture = tempfile::tempdir().expect("fixture");
         let bare = fixture.path().join("tools.git");
         fs::create_dir(&bare).expect("bare");
@@ -2602,11 +3450,39 @@ mod tests {
         fs::set_permissions(bare.join("config"), fs::Permissions::from_mode(0o600))
             .expect("config mode");
         let owner = nix::unistd::Uid::effective().as_raw();
+        fs::create_dir_all(bare.join("refs/heads")).expect("unborn refs");
+        let held = directory(&bare);
+        for settings in [
+            b"[remote \"origin\"]\n".as_slice(),
+            b"[include]\npath=/dev/null\n",
+            b"uninterpreted bytes\xff",
+        ] {
+            fs::write(bare.join("config"), settings).expect("fixture settings");
+            verify_bare(&held, &bare, "R", None, owner).expect("inert settings");
+        }
+        let loose = bare.join("refs/heads/lane");
+        fs::create_dir(&loose).expect("lane refs");
+        for (contents, kind) in [
+            (format!("{}\n", "A".repeat(40)), "checkpoint-ref"),
+            (
+                "ref: refs/heads/other\n".to_owned(),
+                "checkpoint-symbolic-ref",
+            ),
+        ] {
+            fs::write(loose.join("R"), contents).expect("ref content");
+            assert_eq!(
+                super::read_ref(&held, "R", &bare, owner)
+                    .expect_err("invalid pointer")
+                    .kind,
+                kind
+            );
+        }
+        fs::create_dir(bare.join("reftable")).expect("table layout");
         assert_eq!(
-            verify_bare(&directory(&bare), &bare, "R", Some(&"a".repeat(40)), owner)
-                .expect_err("remote")
+            super::read_ref(&held, "R", &bare, owner)
+                .expect_err("table refusal")
                 .kind,
-            "checkpoint-bare"
+            "checkpoint-reftable"
         );
     }
 
@@ -2615,6 +3491,7 @@ mod tests {
     #[allow(clippy::too_many_lines)]
     fn seeded_bare_copy_keeps_lane_head_and_passes_object_check() {
         let fixture = tempfile::tempdir().expect("fixture");
+        fs::set_permissions(fixture.path(), fs::Permissions::from_mode(0o700)).expect("root mode");
         let bare = fixture.path().join("tools.git");
         let work = fixture.path().join("work");
         let copied = fixture.path().join("copy.git");
@@ -2707,7 +3584,87 @@ mod tests {
             fs::read(copied.join("HEAD")).expect("preserved HEAD"),
             b"ref: refs/heads/lane/R\n"
         );
+        fs::rename(copied.join("config.evidence"), copied.join("config"))
+            .expect("legacy evidence layout");
         let copy_fd = directory(&copied);
+        git(&copied, &["pack-refs", "--all"]);
+        let live_settings = copied.join("config");
+        let historical = fs::read(&live_settings).expect("legacy settings");
+        fs::write(copied.join("config.evidence"), b"extra bytes\n").expect("old extra name");
+        let genuine = fs::read(&live_settings).expect("settings retained");
+        assert_eq!(historical, genuine);
+        let occupied = tempfile::tempdir().expect("copy destination");
+        assert!(
+            walk(
+                &copy_fd,
+                Some(&directory(occupied.path())),
+                Path::new("sources/tools.git"),
+                owner,
+                owner,
+                &mut Vec::new(),
+                0
+            )
+            .expect_err("planted evidence name")
+            .detail
+            .contains("reserved evidence")
+        );
+        fs::remove_file(copied.join("config.evidence")).expect("remove extra name");
+        verify_seed_ref(&copy_fd, &copied, "tools", "R", &seed).expect("packed seed");
+        let config = copied.join("config");
+        let saved = fs::read(&config).expect("original config");
+        let include = copied.with_file_name("settings");
+        fs::write(&include, "[core]\nfsmonitor = /bin/true\n").expect("included setting");
+        for (contents, key, observed) in [
+            (
+                "[core]\nrepositoryformatversion = 1000\n".to_owned(),
+                "core.repositoryformatversion",
+                "1000",
+            ),
+            (
+                format!("[include]\npath = {}\n", include.display()),
+                "core.fsmonitor",
+                "/bin/true",
+            ),
+            (
+                "[core] [remote \"x\"]\nurl = /dev/null\n".to_owned(),
+                "remote.x.url",
+                "/dev/null",
+            ),
+            (
+                "[core]\nhooksPath = /dev/null\n".to_owned(),
+                "core.hooksPath",
+                "/dev/null",
+            ),
+            (
+                "[filter \"demo\"]\nclean = /bin/false\n".to_owned(),
+                "filter.demo.clean",
+                "/bin/false",
+            ),
+            (
+                "[core]\nsshCommand = /bin/false\n".to_owned(),
+                "core.sshCommand",
+                "/bin/false",
+            ),
+        ] {
+            fs::write(&config, contents).expect("fixture metadata");
+            assert_eq!(
+                git(
+                    copied.parent().expect("fixture parent"),
+                    &[
+                        "config",
+                        "--file",
+                        config.to_str().expect("settings path"),
+                        "--includes",
+                        "--get",
+                        key
+                    ]
+                ),
+                observed
+            );
+            verify_seed_ref(&copy_fd, &copied, "tools", "R", &seed)
+                .expect("independent seed inspection");
+        }
+        fs::write(config, saved).expect("restore fixture");
         git(&copied, &["symbolic-ref", "HEAD", "refs/seeds/tools"]);
         assert_eq!(git(&copied, &["symbolic-ref", "HEAD"]), "refs/seeds/tools");
         let invalid = git_from_bare(

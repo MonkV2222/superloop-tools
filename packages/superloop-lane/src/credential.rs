@@ -4,12 +4,12 @@ use crate::settings::BoxBackend;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs::{self, File};
-use std::io::{Read as _, Write as _};
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::os::fd::{AsFd as _, AsRawFd as _, OwnedFd};
 #[cfg(test)]
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nix::errno::Errno;
@@ -17,6 +17,7 @@ use nix::fcntl::{
     AtFlags, Flock, FlockArg, OFlag, OpenHow, RenameFlags, ResolveFlag, openat2, renameat,
     renameat2,
 };
+use nix::sys::signal::{SigSet, SigmaskHow, Signal, pthread_sigmask};
 use nix::sys::stat::{Mode, SFlag, fchmod, fstat, fstatat, mkdirat};
 use nix::unistd::{Gid, Uid, UnlinkatFlags, fchown, unlinkat};
 use serde::{Deserialize, Serialize};
@@ -25,7 +26,16 @@ use sha2::{Digest as _, Sha256};
 
 use crate::error::LaneError;
 
+mod codex_member;
 mod pool_placement;
+
+pub(crate) use codex_member::{HostAccessAdmission, admit_host_access, codex_assignment};
+
+pub use codex_member::{
+    codex_pool_login, codex_pool_publish, codex_pool_publish_notice, prepare_private_codex_member,
+    private_codex_login_check, private_codex_login_install, private_codex_login_stage,
+    private_codex_member_renew, private_codex_publish_frame, read_codex_publish_frame,
+};
 
 pub(crate) fn pending_pool_place_member(
     source: &Path,
@@ -322,6 +332,7 @@ fn credential_spawn_error(
 
 /// Drive an entered publication or refresh child through a bounded pipe.
 /// The caller owns the child until it is reaped, including on a selected stop.
+/// A bounded caller must wait for the process that writes its answer.
 pub(crate) fn bounded_pipe(
     command: &mut Command,
     input: &[u8],
@@ -329,18 +340,58 @@ pub(crate) fn bounded_pipe(
     stopped: &dyn Fn() -> bool,
     output_limit: usize,
 ) -> Result<std::process::Output, &'static str> {
+    bounded_pipe_after_spawn(command, input, deadline, stopped, output_limit, |_| {})
+}
+
+fn drain_bounded_pipe(
+    stdout: &mut impl std::io::Read,
+    bytes: &mut Vec<u8>,
+    output_limit: usize,
+) -> Result<bool, &'static str> {
+    loop {
+        let mut buffer = [0; 8192];
+        match stdout.read(&mut buffer) {
+            Ok(0) => return Ok(true),
+            Ok(count) => {
+                if bytes.len().saturating_add(count) > output_limit {
+                    return Err("output-limit");
+                }
+                bytes.extend_from_slice(&buffer[..count]);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(false),
+            Err(_) => return Err("stdout"),
+        }
+    }
+}
+
+fn bounded_pipe_after_spawn(
+    command: &mut Command,
+    input: &[u8],
+    deadline: Instant,
+    stopped: &dyn Fn() -> bool,
+    output_limit: usize,
+    after_spawn: impl FnOnce(&mut std::process::Child),
+) -> Result<std::process::Output, &'static str> {
     use nix::fcntl::{FcntlArg, fcntl};
     use nix::sys::signal::{Signal, killpg};
     use nix::unistd::Pid;
     use std::os::unix::process::CommandExt as _;
 
+    if stopped() {
+        return Err("cancelled");
+    }
+    if Instant::now() >= deadline {
+        return Err("deadline");
+    }
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .process_group(0);
     let mut child = crate::fixture_exec::spawn(command).map_err(|_| "spawn")?;
+    after_spawn(&mut child);
     let pid = i32::try_from(child.id()).unwrap_or(i32::MAX);
+    let mut group_stopped = false;
     let result = (|| {
         let stdin = child.stdin.take().ok_or("stdin")?;
         let mut stdout = child.stdout.take().ok_or("stdout")?;
@@ -358,12 +409,6 @@ pub(crate) fn bounded_pipe(
         let mut status = None;
         let mut eof = false;
         loop {
-            if stopped() {
-                return Err("cancelled");
-            }
-            if Instant::now() >= deadline {
-                return Err("deadline");
-            }
             if let Some(pipe) = stdin.as_mut() {
                 match pipe.write(&input[sent..]) {
                     Ok(0) => return Err("stdin"),
@@ -375,32 +420,55 @@ pub(crate) fn bounded_pipe(
             if sent == input.len() {
                 stdin = None;
             }
-            let mut buffer = [0; 8192];
-            match stdout.read(&mut buffer) {
-                Ok(0) => eof = true,
-                Ok(count) => {
-                    if bytes.len().saturating_add(count) > output_limit {
-                        return Err("output-limit");
-                    }
-                    bytes.extend_from_slice(&buffer[..count]);
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
-                Err(_) => return Err("stdout"),
-            }
             if status.is_none() {
                 status = child.try_wait().map_err(|_| "wait")?;
             }
-            if let Some(status) = status.filter(|_| eof && stdin.is_none()) {
+            if !eof {
+                eof = drain_bounded_pipe(&mut stdout, &mut bytes, output_limit)?;
+            }
+            if let Some(status) = status.filter(|_| stdin.is_none()) {
+                // The direct child has finished writing; another child may
+                // hold a copied descriptor, but cannot extend this answer.
+                if !eof {
+                    // A descendant holding the pipe keeps this group alive;
+                    // with none left, killpg only finds no such group.
+                    let _killed = killpg(Pid::from_raw(pid), Signal::SIGKILL);
+                }
                 return Ok(std::process::Output {
                     status,
                     stdout: bytes,
                     stderr: Vec::new(),
                 });
             }
+            let reason = if stopped() {
+                Some("cancelled")
+            } else if Instant::now() >= deadline {
+                Some("deadline")
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                let _killed = killpg(Pid::from_raw(pid), Signal::SIGKILL);
+                group_stopped = true;
+                let reaped = child.wait().map_err(|_| "wait")?;
+                if !eof {
+                    let _ended = drain_bounded_pipe(&mut stdout, &mut bytes, output_limit)?;
+                }
+                // If the child finished before the group stop, its bytes are
+                // complete even when another process still holds the pipe.
+                if reaped.code().is_some() && stdin.is_none() {
+                    return Ok(std::process::Output {
+                        status: reaped,
+                        stdout: bytes,
+                        stderr: Vec::new(),
+                    });
+                }
+                return Err(reason);
+            }
             std::thread::sleep(Duration::from_millis(10));
         }
     })();
-    if result.is_err() {
+    if result.is_err() && !group_stopped {
         let _killed = killpg(Pid::from_raw(pid), Signal::SIGKILL);
     }
     let _reaped = child.wait();
@@ -775,6 +843,15 @@ fn read_owner_document(path: &Path, filename: &str) -> Result<(Value, FileStamp)
     read_owner_file(&dir, filename)
 }
 
+fn owner_file_stat_is_safe(stat: &libc::stat) -> bool {
+    SFlag::from_bits_truncate(stat.st_mode) & SFlag::S_IFMT == SFlag::S_IFREG
+        && stat.st_uid == owner_identity().0
+        && stat.st_mode & 0o7777 == 0o600
+        && stat.st_nlink == 1
+        && stat.st_size >= 0
+        && stat.st_size.cast_unsigned() <= MAX_AUTH_BYTES
+}
+
 fn read_owner_file(dir: &OwnedFd, filename: &str) -> Result<(Value, FileStamp), LaneError> {
     let file = openat2(
         dir,
@@ -790,13 +867,7 @@ fn read_owner_file(dir: &OwnedFd, filename: &str) -> Result<(Value, FileStamp), 
         )
     })?;
     let stat = fstat(&file).map_err(|_| failure("credential-sign-in", "sign-in stat failed"))?;
-    if SFlag::from_bits_truncate(stat.st_mode) & SFlag::S_IFMT != SFlag::S_IFREG
-        || stat.st_uid != owner_identity().0
-        || stat.st_mode & 0o7777 != 0o600
-        || stat.st_nlink != 1
-        || stat.st_size < 0
-        || stat.st_size.cast_unsigned() > MAX_AUTH_BYTES
-    {
+    if !owner_file_stat_is_safe(&stat) {
         return Err(failure(
             "credential-sign-in",
             "sign-in owner, mode, type, link count or size is unsafe",
@@ -823,6 +894,31 @@ fn atomic_file(
     gid: u32,
     dir_mode: u32,
     expected: Option<FileStamp>,
+) -> Result<bool, LaneError> {
+    let mut renamed = false;
+    atomic_file_observed(
+        directory,
+        name,
+        bytes,
+        uid,
+        gid,
+        dir_mode,
+        expected,
+        &mut renamed,
+    )
+}
+
+// Login needs the rename boundary to distinguish an unchanged old file from an uncertain install.
+#[allow(clippy::too_many_arguments)]
+fn atomic_file_observed(
+    directory: &Path,
+    name: &str,
+    bytes: &[u8],
+    uid: u32,
+    gid: u32,
+    dir_mode: u32,
+    expected: Option<FileStamp>,
+    renamed: &mut bool,
 ) -> Result<bool, LaneError> {
     let fd = open_dir(directory, owner_identity().0, uid, dir_mode)?;
     let nonce = SystemTime::now()
@@ -862,6 +958,7 @@ fn atomic_file(
         }
         renameat(&fd, temporary.as_str(), &fd, name)
             .map_err(|_| failure("credential-publish", "credential rename failed"))?;
+        *renamed = true;
         File::from(
             fd.as_fd()
                 .try_clone_to_owned()
@@ -1263,29 +1360,84 @@ fn refresh_request(source: &Source, endpoint: &str) -> Result<Source, LaneError>
     refresh_request_bound(source, endpoint, None)
 }
 
+#[cfg(test)]
 fn refresh_request_bound(
     source: &Source,
     endpoint: &str,
     bound: Option<(Instant, &dyn Fn() -> bool)>,
 ) -> Result<Source, LaneError> {
+    refresh_request_bound_after_answer(source, endpoint, bound, || {})
+}
+
+fn refresh_request_bound_after_answer(
+    source: &Source,
+    endpoint: &str,
+    bound: Option<(Instant, &dyn Fn() -> bool)>,
+    after_answer: impl FnOnce(),
+) -> Result<Source, LaneError> {
+    let request_time = utc_timestamp_bound(bound)?;
+    let output = refresh_request_output(source, endpoint, bound, 20)?;
+    after_answer();
+    let Some((status, body)) = refresh_output_parts(&output) else {
+        return Err(failure(
+            "credential-refresh",
+            "token endpoint response is invalid",
+        ));
+    };
+    if !output.status.success() || !(200..300).contains(&status) {
+        return Err(failure(
+            "credential-refresh",
+            "token endpoint refused or exceeded size limit",
+        ));
+    }
+    let response: Value = serde_json::from_slice(body)
+        .map_err(|_| failure("credential-refresh", "token endpoint response is invalid"))?;
+    let mut next = source.document.clone();
+    for field in ["id_token", "access_token", "refresh_token"] {
+        if let Some(value) = response[field].as_str() {
+            next["tokens"][field] = json!(value);
+        }
+    }
+    next["last_refresh"] = json!(request_time);
+    Source::parse(next)
+}
+
+fn refresh_output_parts(output: &Output) -> Option<(u16, &[u8])> {
+    let split = output.stdout.len().checked_sub(4)?;
+    let trailer = output.stdout.get(split..)?;
+    if trailer.first() != Some(&b'\n') || !trailer[1..].iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let status = std::str::from_utf8(&trailer[1..]).ok()?.parse().ok()?;
+    (split <= 65_536).then_some((status, &output.stdout[..split]))
+}
+
+fn refresh_request_output(
+    source: &Source,
+    endpoint: &str,
+    bound: Option<(Instant, &dyn Fn() -> bool)>,
+    maximum_seconds: u64,
+) -> Result<Output, LaneError> {
     let body = json!({
         "client_id": CLIENT_ID,
         "grant_type": "refresh_token",
         "refresh_token": source.document["tokens"]["refresh_token"]
     });
     let program = Path::new("/usr/bin/curl");
-    let max_time = bound.map_or(20, |(deadline, _)| {
+    let max_time = bound.map_or(maximum_seconds, |(deadline, _)| {
         deadline
             .saturating_duration_since(Instant::now())
             .as_secs()
             .saturating_add(1)
-            .clamp(1, 20)
+            .clamp(1, maximum_seconds)
     });
     let max_time = max_time.to_string();
     let argv = [
         "--silent",
         "--show-error",
         "--fail-with-body",
+        "--write-out",
+        "\\n%{http_code}",
         "--max-time",
         &max_time,
         "--max-filesize",
@@ -1306,13 +1458,16 @@ fn refresh_request_bound(
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     crate::container_entry::configure(&mut command, program, &argv, &std::env::vars().collect())?;
+    // Curl can time out after the vendor spends a renewal token but before
+    // its answer reaches this pipe. With no complete answer the caller must
+    // retain the old file and report an uncertain result.
     let output = if let Some((deadline, stopped)) = bound {
         bounded_pipe(
             &mut command,
             body.to_string().as_bytes(),
             deadline,
             stopped,
-            65_536,
+            65_540,
         )
         .map_err(|kind| {
             failure(
@@ -1343,22 +1498,7 @@ fn refresh_request_bound(
             .wait_with_output()
             .map_err(|_| failure("credential-refresh", "token request could not complete"))?
     };
-    if !output.status.success() || output.stdout.len() > 65_536 {
-        return Err(failure(
-            "credential-refresh",
-            "token endpoint refused or exceeded size limit",
-        ));
-    }
-    let response: Value = serde_json::from_slice(&output.stdout)
-        .map_err(|_| failure("credential-refresh", "token endpoint response is invalid"))?;
-    let mut next = source.document.clone();
-    for field in ["id_token", "access_token", "refresh_token"] {
-        if let Some(value) = response[field].as_str() {
-            next["tokens"][field] = json!(value);
-        }
-    }
-    next["last_refresh"] = json!(utc_timestamp_bound(bound)?);
-    Source::parse(next)
+    Ok(output)
 }
 
 fn publish_owner(
@@ -1402,6 +1542,8 @@ struct CodexOwnerProvider<'a> {
     loop_name: &'a str,
     endpoint: &'a str,
     bound: Option<(Instant, &'a dyn Fn() -> bool)>,
+    #[cfg(test)]
+    after_answer: Option<&'a dyn Fn()>,
 }
 
 impl OwnerProvider for CodexOwnerProvider<'_> {
@@ -1423,7 +1565,13 @@ impl OwnerProvider for CodexOwnerProvider<'_> {
     }
 
     fn refresh(&self, source: &Source) -> Result<Option<Source>, LaneError> {
-        refresh_request_bound(source, self.endpoint, self.bound).map(Some)
+        refresh_request_bound_after_answer(source, self.endpoint, self.bound, || {
+            #[cfg(test)]
+            if let Some(after_answer) = self.after_answer {
+                after_answer();
+            }
+        })
+        .map(Some)
     }
 
     fn publish(&self, next: &Source, expected: FileStamp) -> Result<bool, LaneError> {
@@ -2539,6 +2687,27 @@ pub fn prepare_private_claude_source() -> Result<PathBuf, LaneError> {
     prepare_private_claude_source_at(&home)
 }
 
+fn publish_claude_settings(destination: &Path, codex_keeper: bool) -> Result<(), LaneError> {
+    let owner = owner_identity().0;
+    let settings = crate::driver::claude::private_settings(destination, codex_keeper)
+        .map_err(|error| failure("credential-publish", error))?;
+    for (directory, name) in [
+        (destination.to_path_buf(), "session-settings.json"),
+        (destination.join(".claude"), "settings.json"),
+    ] {
+        atomic_file(
+            &directory,
+            name,
+            settings.as_bytes(),
+            owner,
+            owner,
+            0o700,
+            None,
+        )?;
+    }
+    Ok(())
+}
+
 fn entered_claude_home(home: &Path) -> Result<(crate::home::PrivateHomeGuard, OwnedFd), LaneError> {
     let owner = owner_identity().0;
     let held = crate::home::pin_parent_beneath(home, home, owner)?;
@@ -2811,18 +2980,17 @@ fn publish_private_claude_source_at(
     lane_lifecycle::atomic_write(&destination.join(".claude/CLAUDE.md"), &charter)
         .map_err(|error| failure("credential-charter", error.to_string()))?;
     publish_private_routes(home, &destination)?;
-    let settings = crate::driver::claude::private_settings(&destination)
-        .map_err(|error| failure("credential-publish", error))?;
-    lane_lifecycle::atomic_write(
-        &destination.join("session-settings.json"),
-        settings.as_bytes(),
-    )
-    .map_err(|error| failure("credential-publish", error.to_string()))?;
-    lane_lifecycle::atomic_write(
-        &destination.join(".claude/settings.json"),
-        settings.as_bytes(),
-    )
-    .map_err(|error| failure("credential-publish", error.to_string()))?;
+    let codex_members = tier.join("codex/members");
+    let codex_keeper = match fs::symlink_metadata(&codex_members) {
+        Ok(_) => {
+            let _codex = open_dir(&tier.join("codex"), owner, owner, 0o700)?;
+            let _members = open_dir(&codex_members, owner, owner, 0o700)?;
+            true
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(failure("credential-path", error.to_string())),
+    };
+    publish_claude_settings(&destination, codex_keeper)?;
     let source = tier.join("claude");
     admitted_claude_mode(&source)?;
     let report = with_claude_authority_mode(
@@ -3977,6 +4145,8 @@ fn refresh_if_due_with(
             loop_name,
             endpoint,
             bound: None,
+            #[cfg(test)]
+            after_answer: None,
         },
         now,
         before_publish,
@@ -4014,6 +4184,8 @@ pub(crate) fn door_authority_under_lock(
         loop_name,
         endpoint,
         bound: Some((deadline, stopped)),
+        #[cfg(test)]
+        after_answer: None,
     };
     let before = provider.read()?;
     let source = refresh_provider(&provider, now, || {})?;
@@ -4046,6 +4218,10 @@ fn door_lifetime(
         ));
     }
     Ok(())
+}
+
+fn receiver_timeout_millis(remaining: Duration) -> u128 {
+    remaining.as_millis().max(1)
 }
 
 /// Publish one access-only projection through the registered loop entry.
@@ -4091,7 +4267,7 @@ pub(crate) fn publish_door_under_lock(
         ])
         .arg(loop_uid.to_string())
         .arg(private_home)
-        .arg(remaining.as_millis().to_string())
+        .arg(receiver_timeout_millis(remaining).to_string())
         .env_clear()
         .env("HOME", owner_home)
         .env("PATH", "/usr/bin:/bin")
@@ -4222,6 +4398,9 @@ fn publication_receipt(stamp: FileStamp) -> Result<Value, LaneError> {
 ///
 /// Refuses absent, unreadable or malformed sign-in data.
 pub fn preflight(owner_home: &Path, loop_name: &str, backend: BoxBackend) -> Result<(), LaneError> {
+    if backend == BoxBackend::Codex {
+        hold_codex_box_route(owner_home, loop_name)?;
+    }
     backend.require_runtime()?;
     if backend == BoxBackend::Claude {
         let _program_pin = claude_program_pin(owner_home, loop_name)?;
@@ -4250,6 +4429,23 @@ pub fn preflight(owner_home: &Path, loop_name: &str, backend: BoxBackend) -> Res
         return Ok(());
     }
     preflight_at(owner_home, loop_name, AUTH_ENDPOINT, now_seconds()?)
+}
+
+/// Hold an enrolled Codex box without inspecting or renewing ordinary sign-ins.
+///
+/// # Errors
+/// Refuses an enrolled route or unreadable settings with an installed member receipt.
+pub(crate) fn hold_codex_box_route(owner_home: &Path, loop_name: &str) -> Result<(), LaneError> {
+    let loop_config = owner_home.join(".config/loops").join(loop_name);
+    if codex_assignment(&loop_config)?.is_some() {
+        return Err(failure(
+            "codex-route-held",
+            format!(
+                "shared Codex access for {loop_name} is enabled on the host only; box admission is not yet proven. This attempt was not started. Earlier work in this step may stand. Tell operations through its inbox. Do not log in here. Do not try again before operations has answered. Keep the thread and resume it then."
+            ),
+        ));
+    }
+    Ok(())
 }
 
 fn preflight_at(
@@ -4669,9 +4865,179 @@ mod tests {
         .expect("isolated endpoint policy");
     }
     use super::*;
+
+    struct PipeChurnGuard(
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        Option<std::thread::JoinHandle<()>>,
+    );
+
+    impl Drop for PipeChurnGuard {
+        fn drop(&mut self) {
+            self.0.store(false, std::sync::atomic::Ordering::Release);
+            if let Some(worker) = self.1.take() {
+                let _joined = worker.join();
+            }
+        }
+    }
+
+    /// # Panics
+    /// Panics if a completed child loses its output to a late clock or stop look,
+    /// a large output is truncated, or a live child survives its deadline.
+    /// ´claim:superlooplane:bounded-pipe-drains-completed-child-first´
+    /// ´test:unit:bounded-pipe-drains-completed-child-first´
+    #[test]
+    fn bounded_pipe_drains_completed_child_first() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let churn = std::sync::Arc::new(AtomicBool::new(true));
+        let churn_worker = std::sync::Arc::clone(&churn);
+        let other_starts = std::thread::spawn(move || {
+            while churn_worker.load(Ordering::Acquire) {
+                let _status = Command::new("/bin/sh").args(["-c", ":"]).status();
+            }
+        });
+        let guard = PipeChurnGuard(churn, Some(other_starts));
+        for stop_after_spawn in [false, true] {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let stopped = std::cell::Cell::new(false);
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", "printf complete"]);
+            let output = bounded_pipe_after_spawn(
+                &mut command,
+                b"",
+                deadline,
+                &|| stopped.get(),
+                128,
+                |child| {
+                    while child.try_wait().expect("fixture status").is_none() {
+                        std::thread::yield_now();
+                    }
+                    stopped.set(stop_after_spawn);
+                    if !stop_after_spawn {
+                        while Instant::now() < deadline {
+                            std::thread::yield_now();
+                        }
+                    }
+                },
+            )
+            .expect("finished answer precedes clock and stop");
+            assert_eq!(output.stdout, b"complete");
+            assert!(output.status.success());
+        }
+        drop(guard);
+
+        for (deadline, stopped, reason) in [
+            (Instant::now(), false, "deadline"),
+            (Instant::now() + Duration::from_secs(5), true, "cancelled"),
+        ] {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", "printf should-not-start"]);
+            assert_eq!(
+                bounded_pipe(&mut command, b"", deadline, &|| stopped, 128).err(),
+                Some(reason)
+            );
+        }
+
+        let mut command = Command::new("/usr/bin/python3");
+        command.args(["-c", "import sys; sys.stdout.buffer.write(b'x' * 20000)"]);
+        let output = bounded_pipe(
+            &mut command,
+            b"",
+            Instant::now() + Duration::from_secs(5),
+            &|| false,
+            20_000,
+        )
+        .expect("drain all buffers");
+        assert_eq!(output.stdout.len(), 20_000);
+
+        let pid = std::cell::Cell::new(0);
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "exec sleep 30"]);
+        let result = bounded_pipe_after_spawn(
+            &mut command,
+            b"",
+            Instant::now() + Duration::from_secs(1),
+            &|| false,
+            128,
+            |child| pid.set(i32::try_from(child.id()).expect("child PID")),
+        );
+        assert_eq!(result.err(), Some("deadline"));
+        assert_eq!(
+            nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid.get()), None),
+            Err(nix::errno::Errno::ESRCH),
+            "expired child group must be reaped"
+        );
+
+        for _ in 0..200 {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", "printf complete; sleep 30 &"]);
+            let result = bounded_pipe(
+                &mut command,
+                b"",
+                Instant::now() + Duration::from_secs(20),
+                &|| false,
+                128,
+            )
+            .expect("a finished direct writer certifies its answer");
+            assert_eq!(result.stdout, b"complete");
+        }
+    }
+
+    /// # Panics
+    /// Panics if a child ending by signal waits for its deadline or loses its status.
+    /// ´test:unit:bounded-pipe-reports-signalled-child-status´
+    #[test]
+    fn bounded_pipe_reports_signalled_child_status() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "kill -TERM $$"]);
+        let started = Instant::now();
+        let result = bounded_pipe(
+            &mut command,
+            b"",
+            Instant::now() + Duration::from_secs(20),
+            &|| false,
+            128,
+        )
+        .expect("a signalled child returns its status");
+        assert_eq!(result.status.signal(), Some(nix::libc::SIGTERM));
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
     use std::net::TcpListener;
     use std::os::unix::fs::{MetadataExt as _, symlink};
     use std::sync::{Arc, Mutex};
+
+    /// An enrolled box stops before runtime or a copied renewable sign-in is consulted.
+    /// # Panics
+    /// Panics if its synthetic settings are not admitted or the box gate opens.
+    /// ´test:unit:enrolled-codex-box-route-stays-held´
+    #[test]
+    fn enrolled_codex_box_route_stays_held() {
+        let root = tempfile::tempdir().expect("owner home");
+        let config = root.path().join(".config/loops/alpha");
+        fs::create_dir_all(&config).expect("configuration directory");
+        for path in [
+            root.path().join(".config"),
+            root.path().join(".config/loops"),
+            config.clone(),
+        ] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+                .expect("private directory");
+        }
+        let settings = config.join("workers.toml");
+        fs::write(&settings, "codex_member = \"amber\"\n").expect("enrolled settings");
+        fs::set_permissions(&settings, fs::Permissions::from_mode(0o600))
+            .expect("private settings");
+        let error =
+            preflight(root.path(), "alpha", BoxBackend::Codex).expect_err("box must remain held");
+        assert_eq!(error.kind, "codex-route-held");
+        fs::remove_file(&settings).expect("ordinary route without settings");
+        let ordinary = preflight(root.path(), "alpha", BoxBackend::Codex)
+            .expect_err("ordinary fixture has no credential");
+        fs::write(&settings, "not = [valid").expect("unrelated damaged settings");
+        let damaged = preflight(root.path(), "alpha", BoxBackend::Codex)
+            .expect_err("ordinary fixture still has no credential");
+        assert_eq!(damaged.line(), ordinary.line());
+    }
 
     fn fixture_root() -> tempfile::TempDir {
         let root = tempfile::Builder::new()
@@ -8097,7 +8463,7 @@ esac
         );
     }
 
-    fn encoded(bytes: &[u8]) -> String {
+    pub(super) fn encoded(bytes: &[u8]) -> String {
         const DIGITS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
         let mut result = String::new();
         for part in bytes.chunks(3) {
@@ -8120,20 +8486,30 @@ esac
         result
     }
 
-    fn token(exp: u64) -> String {
+    pub(super) fn token(exp: u64) -> String {
         format!(
             "header.{}.signature",
             encoded(json!({"exp":exp}).to_string().as_bytes())
         )
     }
 
-    fn source(exp: u64, label: &str) -> Value {
+    pub(super) fn source(exp: u64, label: &str) -> Value {
+        let issue = now_seconds().expect("fixture clock") - 3600
+            + if matches!(label, "first" | "old" | "initial") {
+                0
+            } else {
+                60
+            };
+        let access = format!(
+            "header.{}.signature",
+            encoded(json!({"exp": exp, "iat": issue}).to_string().as_bytes())
+        );
         json!({
             "auth_mode": "chatgpt",
             "OPENAI_API_KEY": null,
             "tokens": {
                 "id_token": token(exp),
-                "access_token": token(exp),
+                "access_token": access,
                 "refresh_token": format!("fixture-refresh-{label}"),
                 "account_id": "fixture-account"
             },
@@ -10130,13 +10506,68 @@ esac
         assert_eq!(box_source.worker_file(), selected.bytes);
     }
 
+    /// # Panics
+    /// Panics if a completed bounded renewal is lost before its owner file is saved.
+    /// ´test:unit:door-renewal-saves-answer-before-late-stop-or-deadline´
+    #[test]
+    fn door_renewal_saves_answer_before_late_stop_or_deadline() {
+        for late_stop in [false, true] {
+            let home = fixture_root();
+            let now = now_seconds().expect("fixture clock");
+            fixture_sign_in(home.path(), &source(now + 300, "due"));
+            let (endpoint, server) = fixture_endpoint_with(
+                "200 OK",
+                json!({"access_token":token(now + 3600),"refresh_token":"fixture-next"}),
+                || {},
+            );
+            let stopped = std::cell::Cell::new(false);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let after_answer = || {
+                stopped.set(late_stop);
+                if !late_stop {
+                    while Instant::now() < deadline {
+                        std::thread::yield_now();
+                    }
+                }
+            };
+            let provider = CodexOwnerProvider {
+                owner_home: home.path(),
+                loop_name: "alpha",
+                endpoint: &endpoint,
+                bound: Some((deadline, &|| stopped.get())),
+                after_answer: Some(&after_answer),
+            };
+            let next = refresh_provider(&provider, now, || {})
+                .expect("finished answer survives elapsed bound");
+            assert_eq!(next.document["tokens"]["refresh_token"], "fixture-next");
+            assert_eq!(
+                read_source(home.path(), "alpha")
+                    .expect("saved sign-in")
+                    .document["tokens"]["refresh_token"],
+                "fixture-next"
+            );
+            server.join().expect("fixture endpoint joined");
+        }
+    }
+
+    /// # Panics
+    /// Panics if a positive submillisecond remainder disables the inner receiver timer.
+    /// ´test:unit:door-receiver-timeout-keeps-positive-millisecond´
+    #[test]
+    fn door_receiver_timeout_keeps_positive_millisecond() {
+        assert_eq!(receiver_timeout_millis(Duration::from_nanos(1)), 1);
+        assert_eq!(receiver_timeout_millis(Duration::from_millis(1)), 1);
+        assert_eq!(receiver_timeout_millis(Duration::from_millis(2)), 2);
+    }
+
     /// ´test:unit:door-refresh-cancellation-reaps-owned-child´
     #[test]
     fn door_refresh_cancellation_reaps_owned_child() {
         use std::sync::atomic::{AtomicBool, Ordering};
         let home = fixture_root();
         let now = now_seconds().expect("fixture clock");
-        fixture_sign_in(home.path(), &source(now + 300, "due"));
+        let original = source(now + 300, "due");
+        fixture_sign_in(home.path(), &original);
         let listener = TcpListener::bind("127.0.0.1:0").expect("fixture endpoint");
         let endpoint = format!("http://{}/token", listener.local_addr().expect("address"));
         let (accepted_tx, accepted_rx) = std::sync::mpsc::channel();
@@ -10176,7 +10607,7 @@ esac
             read_source(home.path(), "alpha")
                 .expect("old source")
                 .document,
-            source(now + 300, "due")
+            original
         );
     }
 

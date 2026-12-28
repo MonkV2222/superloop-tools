@@ -1482,6 +1482,17 @@ pub(super) fn resume_with_evidence(
     )
 }
 
+fn guard_round_codex_route(
+    owner_home: &Path,
+    loop_name: &str,
+    backend: crate::settings::BoxBackend,
+) -> Result<(), LaneError> {
+    if backend == crate::settings::BoxBackend::Codex {
+        crate::credential::hold_codex_box_route(owner_home, loop_name)?;
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 fn resume_with_program(
     owner_home: &Path,
@@ -1601,6 +1612,11 @@ fn resume_with_program(
             reap,
         );
     }
+    guard_round_codex_route(
+        owner_home,
+        &request.loop_name,
+        crate::settings::BoxBackend::from_plan(&plan.document)?,
+    )?;
     if request.expect_digest.is_some() {
         return Err(LaneError::input(
             "settlement-digest",
@@ -3293,9 +3309,9 @@ pub(crate) mod rollback {
 #[cfg(test)]
 mod tests {
     use super::{
-        check_identity, ensure_not_rotated, entry_argv_round, inspect_loaded_round,
-        prior_round_dir, record_settlement, record_step_directory, recover_step_directory,
-        round_end_reason, selected_round_model,
+        check_identity, ensure_not_rotated, entry_argv_round, guard_round_codex_route,
+        inspect_loaded_round, prior_round_dir, record_settlement, record_step_directory,
+        recover_step_directory, round_end_reason, selected_round_model,
     };
     use crate::plan::Plan;
     use serde_json::json;
@@ -3303,6 +3319,40 @@ mod tests {
     use std::io::Write as _;
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
     use std::path::{Path, PathBuf};
+
+    /// # Panics
+    /// Panics if a later Codex box round can pass the shared-access hold.
+    /// ´claim:superlooplane:later-codex-box-round-keeps-route-held´
+    /// ´test:unit:later-codex-box-round-keeps-route-held´
+    #[test]
+    fn later_codex_box_round_keeps_route_held() {
+        let owner = tempfile::tempdir().expect("owner home");
+        let config = owner.path().join(".config/loops/alpha");
+        fs::create_dir_all(&config).expect("configuration directory");
+        for path in [
+            owner.path().join(".config"),
+            owner.path().join(".config/loops"),
+            config.clone(),
+        ] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+                .expect("private configuration directory");
+        }
+        assert!(!config.join("lanes").exists());
+        guard_round_codex_route(owner.path(), "alpha", crate::settings::BoxBackend::Codex)
+            .expect("ordinary later round keeps its earlier admission");
+        fs::write(config.join("workers.toml"), "codex_member = \"amber\"\n").expect("assignment");
+        fs::set_permissions(
+            config.join("workers.toml"),
+            fs::Permissions::from_mode(0o600),
+        )
+        .expect("private settings");
+        let held =
+            guard_round_codex_route(owner.path(), "alpha", crate::settings::BoxBackend::Codex)
+                .expect_err("later Codex round is held");
+        assert_eq!(held.kind, "codex-route-held");
+        guard_round_codex_route(owner.path(), "alpha", crate::settings::BoxBackend::Claude)
+            .expect("Claude route is unchanged");
+    }
 
     /// ´test:unit:awaiting-round-recovery-requires-completed-driver´
     #[test]

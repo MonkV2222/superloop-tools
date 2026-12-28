@@ -19,6 +19,473 @@ const USAGE_DIAGNOSTIC: &[u8] = b"codex-lane: usage_error: invalid command-line 
 const RUNTIME_DIAGNOSTIC: &[u8] = b"codex-lane: runtime_failure: lane execution failed\n";
 const INTERNAL_DIAGNOSTIC: &[u8] = b"codex-lane: internal_failure: unexpected internal failure\n";
 
+fn assign_synthetic_member(harness: &Harness, name: &str) -> std::path::PathBuf {
+    let config = harness.home().join(".config/loops").join(name);
+    fs::create_dir_all(config.join("codex")).expect("managed client home");
+    for path in [
+        harness.home().to_path_buf(),
+        harness.home().join(".config"),
+        harness.home().join(".config/loops"),
+        config.clone(),
+        config.join("codex"),
+    ] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+            .expect("private fixture directory");
+    }
+    let settings = config.join("workers.toml");
+    fs::write(&settings, "codex_member = \"amber\"\n").expect("synthetic assignment");
+    fs::set_permissions(settings, fs::Permissions::from_mode(0o600)).expect("private settings");
+    config.join("codex")
+}
+
+fn synthetic_jwt(exp: u64, issue: u64) -> String {
+    const DIGITS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let payload = serde_json::json!({"exp":exp,"iat":issue}).to_string();
+    let mut encoded = String::new();
+    for part in payload.as_bytes().chunks(3) {
+        let first = part[0];
+        let second = part.get(1).copied().unwrap_or_default();
+        let third = part.get(2).copied().unwrap_or_default();
+        encoded.push(char::from(DIGITS[usize::from(first >> 2)]));
+        encoded.push(char::from(
+            DIGITS[usize::from(((first & 3) << 4) | (second >> 4))],
+        ));
+        if part.len() > 1 {
+            encoded.push(char::from(
+                DIGITS[usize::from(((second & 15) << 2) | (third >> 6))],
+            ));
+        }
+        if part.len() > 2 {
+            encoded.push(char::from(DIGITS[usize::from(third & 63)]));
+        }
+    }
+    format!("header.{encoded}.signature")
+}
+
+fn install_synthetic_access(managed: &Path) {
+    use sha2::{Digest as _, Sha256};
+    use std::fmt::Write as _;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("synthetic clock")
+        .as_secs();
+    let issue = now - 3_600;
+    let expires = now + 3 * 86_400;
+    let config = managed.parent().expect("loop configuration");
+    let lanes = config.join("lanes");
+    let access_dir = lanes.join("codex");
+    fs::create_dir_all(&access_dir).expect("access directory");
+    for path in [&lanes, &access_dir] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+            .expect("private access directory");
+    }
+    let token = synthetic_jwt(expires, issue);
+    let access = serde_json::json!({
+        "auth_mode":"chatgptAuthTokens",
+        "OPENAI_API_KEY":null,
+        "tokens":{"id_token":token,"access_token":token,"refresh_token":"","account_id":"fixture-account"},
+        "last_refresh":"2026-10-05T00:00:00Z"
+    });
+    let bytes = serde_json::to_vec(&access).expect("synthetic access JSON");
+    let mut digest = String::new();
+    for byte in Sha256::digest(&bytes) {
+        write!(&mut digest, "{byte:02x}").expect("digest text");
+    }
+    let receipt = serde_json::json!({"schema":2,"member":"amber","access_sha256":digest});
+    for (name, contents) in [
+        ("auth.json", bytes),
+        (
+            "auth.member.json",
+            serde_json::to_vec(&receipt).expect("receipt JSON"),
+        ),
+    ] {
+        let path = access_dir.join(name);
+        fs::write(&path, contents).expect("synthetic access file");
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).expect("private access file");
+    }
+    std::os::unix::fs::symlink(access_dir.join("auth.json"), managed.join("auth.json"))
+        .expect("client access link");
+}
+
+/// A checked access reaches the stand-in client and records its member, never a value.
+/// # Panics
+/// Panics if the host admission rejects the synthetic access or leaks a token into its record.
+/// ´test:integration:assigned-codex-command-starts-with-checked-access´
+#[test]
+fn assigned_codex_command_starts_with_checked_access() {
+    let harness = Harness::new("assigned-access");
+    let managed = assign_synthetic_member(&harness, "alpha");
+    install_synthetic_access(&managed);
+    let mut command = harness.command();
+    command.env("CODEX_HOME", &managed).env("ORACLE_EXIT", "0");
+    let result = output(
+        &mut command,
+        &[
+            OsStr::new("-t60"),
+            OsStr::new("-nchecked"),
+            OsStr::new("hello"),
+        ],
+    );
+    assert!(result.status.success(), "{result:?}");
+    assert!(!harness.read("argv").is_empty(), "client did not start");
+    assert_eq!(
+        harness.read("codex-home"),
+        format!("{}\n", managed.display()).as_bytes()
+    );
+    let record = fs::read_to_string(
+        harness
+            .run_dir("checked")
+            .join("codex-access-admission.json"),
+    )
+    .expect("admission evidence");
+    assert!(record.contains("\"member\":\"amber\""), "{record}");
+    assert!(record.contains("issued_unix"), "{record}");
+    assert!(!record.contains("access_token"), "{record}");
+}
+
+/// A resumed assigned run checks the same access before starting its client.
+/// # Panics
+/// Panics if the resume rejects valid access or skips its admission evidence.
+/// ´test:integration:assigned-codex-resume-starts-with-checked-access´
+#[test]
+fn assigned_codex_resume_starts_with_checked_access() {
+    let harness = Harness::new("assigned-resume-access");
+    let managed = assign_synthetic_member(&harness, "alpha");
+    install_synthetic_access(&managed);
+    let run = harness.seed_resume("prior", b"0\n");
+    harness.register_resume_root(&run);
+    let mut command = harness.resume_command();
+    command.env("CODEX_HOME", &managed).env("ORACLE_EXIT", "0");
+    let result = output(
+        &mut command,
+        &[
+            OsStr::new("-t60"),
+            OsStr::new("-rsession-1"),
+            OsStr::new("-d"),
+            run.as_os_str(),
+            OsStr::new("-nprobe"),
+            OsStr::new("hello"),
+        ],
+    );
+    assert!(result.status.success(), "{result:?}");
+    assert!(!harness.read("argv").is_empty(), "client did not start");
+    assert!(run.join("codex-access-admission.json").exists());
+}
+
+/// Each assigned run reaches the stand-in client only when its own reason permits it.
+/// # Panics
+/// Panics if a synthetic assigned start or its captured client trace differs.
+/// ´test:integration:assigned-codex-command-admits-before-client´
+#[test]
+#[allow(clippy::too_many_lines)] // Keep each command-path case beside the sentence it must produce.
+fn assigned_codex_command_admits_before_client() {
+    for case in [
+        "matching",
+        "registry-unreadable",
+        "wrong-home",
+        "unmatched",
+        "assigned-no-home",
+        "resume",
+        "foreign-assignment",
+        "receipt-without-assignment",
+        "unreadable-settings",
+        "ambiguous-registry",
+        "foreign-home-unreadable-registry",
+    ] {
+        let harness = Harness::new(case);
+        let name = if matches!(
+            case,
+            "foreign-assignment" | "foreign-home-unreadable-registry"
+        ) {
+            "beta"
+        } else {
+            "alpha"
+        };
+        let managed = assign_synthetic_member(&harness, name);
+        if !matches!(case, "matching" | "resume") {
+            install_synthetic_access(&managed);
+        }
+        if matches!(case, "receipt-without-assignment" | "unreadable-settings") {
+            let settings = managed
+                .parent()
+                .expect("configuration")
+                .join("workers.toml");
+            fs::write(
+                settings,
+                if case == "unreadable-settings" {
+                    "not = [valid"
+                } else {
+                    ""
+                },
+            )
+            .expect("settings after assignment");
+        }
+        if matches!(
+            case,
+            "registry-unreadable" | "foreign-home-unreadable-registry"
+        ) {
+            fs::remove_file(harness.home().join(".config/loops/registry.toml"))
+                .expect("unreadable registry fixture");
+        }
+        if case == "ambiguous-registry" {
+            let runs = harness.repo().join("runs");
+            fs::write(harness.home().join(".config/loops/registry.toml"), format!("namespace = \"org.superloop-tools.loophome.registry\"\nversion = [1, 0, 0]\nloops = [{{ name = \"alpha\", uid = 41001, launch = \"dev/alpha\", runs_root = \"{}\" }}, {{ name = \"beta\", uid = 41002, launch = \"dev/beta\", runs_root = \"{}\" }}]\n", runs.display(), runs.display()))
+                .expect("ambiguous registry fixture");
+        }
+        if case == "unmatched" {
+            fs::write(
+                harness.home().join(".config/loops/registry.toml"),
+                format!("namespace = \"org.superloop-tools.loophome.registry\"\nversion = [1, 0, 0]\nloops = [{{ name = \"alpha\", uid = 41001, launch = \"dev/alpha\", runs_root = \"{}\" }}]\n", harness.repo().join("other-runs").display()),
+            )
+            .expect("unmatched registry fixture");
+        }
+        let mut command = if case == "resume" {
+            harness.resume_command()
+        } else {
+            harness.command()
+        };
+        command.env(
+            "CODEX_HOME",
+            if case == "wrong-home" {
+                harness.home().join(".config/loops/beta/codex")
+            } else {
+                managed
+            },
+        );
+        command.env("ORACLE_EXIT", "0");
+        if case == "assigned-no-home" {
+            command.env_remove("HOME");
+        }
+        let run = if case == "resume" {
+            Some(harness.seed_resume("prior", b"0\n"))
+        } else {
+            None
+        };
+        if let Some(run) = &run {
+            harness.register_resume_root(run);
+        }
+        let mut args = vec![OsStr::new("-t60")];
+        if let Some(run) = &run {
+            args.extend([OsStr::new("-rsession-1"), OsStr::new("-d"), run.as_os_str()]);
+        }
+        args.extend([OsStr::new("-nprobe"), OsStr::new("hello")]);
+        let result = output(&mut command, &args);
+        let expected_reason = match case {
+            "matching" | "resume" => Some("no access has been delivered yet"),
+            "registry-unreadable" | "foreign-home-unreadable-registry" => {
+                Some("registry cannot be read")
+            }
+            "wrong-home" | "foreign-assignment" => {
+                Some("CODEX_HOME is not this registered loop's home")
+            }
+            "receipt-without-assignment" => Some("shared Codex receipt remains"),
+            "unreadable-settings" => Some("settings beside a shared Codex receipt cannot be read"),
+            "ambiguous-registry" => Some("more than one registry loop claims this runs root"),
+            "unmatched" | "assigned-no-home" => None,
+            _ => unreachable!("case table is closed"),
+        };
+        if let Some(reason) = expected_reason {
+            assert!(!result.status.success(), "{case}: {result:?}");
+            assert!(
+                String::from_utf8_lossy(&result.stdout).contains(reason)
+                    || String::from_utf8_lossy(&result.stderr).contains(reason),
+                "{case}: {result:?}"
+            );
+            assert!(harness.read("argv").is_empty(), "{case}: client ran");
+        } else {
+            assert!(result.status.success(), "{case}: {result:?}");
+            assert!(
+                !harness.read("argv").is_empty(),
+                "{case}: client did not start"
+            );
+        }
+    }
+}
+
+/// An ordinary loop with settings but no member resumes through its existing client.
+/// # Panics
+/// Panics if shared admission intercepts the resume or its stand-in client does not start.
+/// ´test:integration:unenrolled-codex-resume-starts-without-shared-access´
+#[test]
+fn unenrolled_codex_resume_starts_without_shared_access() {
+    let harness = Harness::new("unenrolled-resume");
+    let managed = harness.home().join(".config/loops/alpha/codex");
+    fs::create_dir_all(&managed).expect("ordinary managed home");
+    for path in [
+        harness.home().join(".config"),
+        harness.home().join(".config/loops"),
+        harness.home().join(".config/loops/alpha"),
+        managed.clone(),
+    ] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+            .expect("private configuration directory");
+    }
+    let settings = managed
+        .parent()
+        .expect("configuration")
+        .join("workers.toml");
+    fs::write(&settings, "").expect("settings without assignment");
+    fs::set_permissions(settings, fs::Permissions::from_mode(0o600)).expect("private settings");
+    let run = harness.seed_resume("prior", b"0\n");
+    harness.register_resume_root(&run);
+    let mut command = harness.resume_command();
+    command.env("CODEX_HOME", &managed).env("ORACLE_EXIT", "0");
+    let result = output(
+        &mut command,
+        &[
+            OsStr::new("-t60"),
+            OsStr::new("-rsession-1"),
+            OsStr::new("-d"),
+            run.as_os_str(),
+            OsStr::new("-nprobe"),
+            OsStr::new("hello"),
+        ],
+    );
+    assert!(result.status.success(), "{result:?}");
+    assert!(!harness.read("argv").is_empty(), "client did not start");
+    assert!(!run.join("codex-access-admission.json").exists());
+}
+
+/// Unenrolled starts retain the ordinary client vector and environment.
+/// # Panics
+/// Panics if the ordinary start changes its captured arguments, environment or report.
+/// ´test:integration:unenrolled-codex-command-keeps-ordinary-vector´
+#[test]
+#[allow(clippy::too_many_lines)] // The ordinary vector is pinned across every unenrolled home shape.
+fn unenrolled_codex_command_keeps_ordinary_vector() {
+    for case in [
+        "ordinary",
+        "no-home",
+        "unnamed-home",
+        "unmatched-run",
+        "unassigned-managed",
+        "unassigned-settings",
+        "unnamed-unreadable",
+        "foreign-ambiguous",
+    ] {
+        let harness = Harness::new(case);
+        let mut command = harness.command();
+        let wrapper = harness.root().join("record-environment");
+        let environment = harness.root().join("client-environment");
+        support::write_executable(
+            &wrapper,
+            b"#!/bin/sh\nprintf 'HOME=%s\\nCODEX_HOME=%s\\n' \"${HOME-<absent>}\" \"${CODEX_HOME-<absent>}\" > \"$ORACLE_ENV_RECORD\"\nexec \"$ORACLE_BACKEND\" \"$@\"\n",
+            0o700,
+        )
+        .expect("recording client");
+        harness.configure_backend(&mut command, &wrapper);
+        command
+            .env("ORACLE_EXIT", "0")
+            .env("ORACLE_ENV_RECORD", &environment)
+            .env("ORACLE_BACKEND", harness.root().join("bin/codex"));
+        if case == "no-home" {
+            command.env_remove("HOME");
+        }
+        if matches!(case, "unnamed-home" | "unnamed-unreadable") {
+            command.env("CODEX_HOME", "/codex");
+        }
+        if matches!(case, "unassigned-managed" | "unassigned-settings") {
+            let managed = harness.home().join(".config/loops/alpha/codex");
+            fs::create_dir_all(&managed).expect("ordinary managed home");
+            if case == "unassigned-settings" {
+                for path in [
+                    harness.home().join(".config"),
+                    harness.home().join(".config/loops"),
+                    harness.home().join(".config/loops/alpha"),
+                    managed.clone(),
+                ] {
+                    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+                        .expect("private configuration directory");
+                }
+                let settings = managed
+                    .parent()
+                    .expect("configuration")
+                    .join("workers.toml");
+                fs::write(&settings, "").expect("ordinary settings without assignment");
+                fs::set_permissions(settings, fs::Permissions::from_mode(0o600))
+                    .expect("private settings");
+            }
+            command.env("CODEX_HOME", managed);
+        }
+        if case == "foreign-ambiguous" {
+            let managed = harness.home().join(".config/loops/beta/codex");
+            fs::create_dir_all(&managed).expect("foreign managed home");
+            command.env("CODEX_HOME", managed);
+        }
+        if case == "unnamed-unreadable" {
+            fs::remove_file(harness.home().join(".config/loops/registry.toml"))
+                .expect("remove registry");
+        }
+        if case == "foreign-ambiguous" {
+            let runs = harness.repo().join("runs");
+            fs::write(harness.home().join(".config/loops/registry.toml"), format!("namespace = \"org.superloop-tools.loophome.registry\"\nversion = [1, 0, 0]\nloops = [{{ name = \"alpha\", uid = 41001, launch = \"dev/alpha\", runs_root = \"{}\" }}, {{ name = \"beta\", uid = 41002, launch = \"dev/beta\", runs_root = \"{}\" }}]\n", runs.display(), runs.display()))
+                .expect("ambiguous registry");
+        }
+        if case == "unmatched-run" {
+            fs::write(harness.home().join(".config/loops/registry.toml"),
+                format!("namespace = \"org.superloop-tools.loophome.registry\"\nversion = [1, 0, 0]\nloops = [{{ name = \"other\", uid = 41001, launch = \"dev/other\", runs_root = \"{}\" }}]\n", harness.repo().join("other-runs").display()))
+                .expect("unmatched registry fixture");
+        }
+        let result = output(
+            &mut command,
+            &[
+                OsStr::new("-t60"),
+                OsStr::new("-nprobe"),
+                OsStr::new("hello"),
+            ],
+        );
+        assert!(result.status.success(), "{case}: {result:?}");
+        let expected_stderr: &[u8] = match case {
+            "no-home" => b"host priority: caller home unavailable; using unnamed addition\n",
+            "unmatched-run" => b"host priority: no matching registry row; using unnamed addition\n",
+            "unnamed-unreadable" => b"host priority: registry unreadable; using unnamed addition\n",
+            "foreign-ambiguous" => {
+                b"host priority: multiple matching registry rows; using unnamed addition\n"
+            }
+            _ => b"",
+        };
+        assert_eq!(result.stderr, expected_stderr, "{case}");
+        let run = harness.run_dir("probe");
+        assert_eq!(normalize(&harness, &run, &harness.read("argv")), b"exec\n--json\n--skip-git-repo-check\n-C\n$REPO\n-s\nworkspace-write\n-o\n$RUN_DIR/last-message.txt\n-m\nfixture-model\n-\n", "{case}");
+        let expected_home = match case {
+            "unnamed-home" | "unnamed-unreadable" => "/codex".to_owned(),
+            "unassigned-managed" | "unassigned-settings" => harness
+                .home()
+                .join(".config/loops/alpha/codex")
+                .to_string_lossy()
+                .into_owned(),
+            "foreign-ambiguous" => harness
+                .home()
+                .join(".config/loops/beta/codex")
+                .to_string_lossy()
+                .into_owned(),
+            _ => harness.home().join(".codex").to_string_lossy().into_owned(),
+        };
+        assert_eq!(
+            harness.read("codex-home"),
+            format!("{expected_home}\n").as_bytes(),
+            "{case}"
+        );
+        let owner = if case == "no-home" {
+            "<absent>".to_owned()
+        } else {
+            harness.home().to_string_lossy().into_owned()
+        };
+        assert_eq!(
+            fs::read(environment).expect("client environment"),
+            format!("HOME={owner}\nCODEX_HOME={expected_home}\n").as_bytes(),
+            "{case}"
+        );
+        assert_eq!(
+            harness.read("cwd"),
+            format!("{}\n", harness.repo().display()).as_bytes(),
+            "{case}"
+        );
+        assert_eq!(harness.read("stdin"), b"hello\n", "{case}");
+        assert!(normalize(&harness, &run, &result.stdout).ends_with(b"RUN-REPORT lane=probe exit=0 wall=Ns budget=60s verdict=ok dir=$RUN_DIR model=fixture-model\n"), "{case}: {result:?}");
+    }
+}
+
 /// # Panics
 /// Panics if the host re-resolves a saved family or selects a hidden or tied row.
 /// ´test:integration:codex-series-selection-survives-catalogue-replacement´
@@ -1631,6 +2098,7 @@ fn the_awake_clock_not_the_boot_clock_drives_step_budget() {
     assert_eq!(result.status.code(), Some(0));
     let expected = b"RUN-REPORT lane=lane exit=0 wall=Ns budget=1s verdict=ok dir=$RUN_DIR model=fixture-model\n";
     assert_eq!(normalize(&harness, &run_dir, &result.stdout), expected);
+    assert!(!run_dir.join("codex-access-admission.json").exists());
 }
 
 /// # Panics

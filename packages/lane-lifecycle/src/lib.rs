@@ -379,6 +379,15 @@ pub trait Backend {
         false
     }
 
+    /// Identify a provider's explicit refusal of the current sign-in.
+    fn sign_in_rejected(&self, _events: &[u8], _run_dir: &Path) -> bool {
+        false
+    }
+
+    fn sign_in_rejection_notice(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Resolve the lane home whose pool state this backend shares.
     ///
     /// Several lane homes can sign into one account and share one window, so
@@ -2054,6 +2063,7 @@ fn undo_preparation(run_dir: &Path, prior: &str, step: &str) -> io::Result<()> {
         ("feed-offset.txt", ".feed-offset"),
         ("reconstructed.txt", RECONSTRUCTED_FILE),
         ("codex-reading.json", "codex-reading.json"),
+        ("codex-access-admission.json", "codex-access-admission.json"),
         (RATE_LIMIT_FILE, RATE_LIMIT_FILE),
         (CAPACITY_ATTEMPTS_FILE, CAPACITY_ATTEMPTS_FILE),
         ("kill-evidence.txt", "kill-evidence.txt"),
@@ -3364,6 +3374,15 @@ fn execute_with_clock(
             Some("rate-limit")
         } else if selected_member_refused {
             Some("pool-reading")
+        } else if failed_result
+            && driver_cause.is_none()
+            && !parent_lost
+            && natural_signal.is_none()
+            && step_region
+                .as_deref()
+                .is_some_and(|events| backend.sign_in_rejected(events, &run_dir))
+        {
+            Some("sign-in-unavailable")
         } else if natural_child_end
             && driver_cause.is_none()
             && capacity_seen
@@ -3380,6 +3399,19 @@ fn execute_with_clock(
         stderr_published: diagnostic.is_some(),
     }
     .select();
+    if cause.as_deref() == Some("sign-in-unavailable")
+        && let Some(notice) = backend.sign_in_rejection_notice()
+    {
+        let line = format!("{}: sign-in-unavailable: {notice}\n", backend.name());
+        let _ignored = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(run_dir.join("stderr.txt"))
+            .and_then(|mut file| file.write_all(line.as_bytes()));
+        stderr_diagnostic
+            .get_or_insert_default()
+            .extend_from_slice(line.as_bytes());
+    }
     let incomplete_cleanup = lock.incomplete_cleanup.get();
     let compose_report = |status, verdict| {
         let mut report = report_bytes(
@@ -3854,6 +3886,7 @@ fn prepare_resume(
     })
 }
 
+#[allow(clippy::too_many_lines)] // Resume evidence and its publication share one failure boundary.
 fn prepare_resume_with_size<F: FnOnce(&Path) -> io::Result<u64>>(
     config: &Config,
     prompt: &[u8],
@@ -3913,7 +3946,11 @@ fn prepare_resume_with_size<F: FnOnce(&Path) -> io::Result<u64>>(
         &history.join("reconstructed.txt"),
     )
     .map_err(|_error| PreparationFailure::Runtime { live: false })?;
-    for name in ["codex-reading.json", RATE_LIMIT_FILE] {
+    for name in [
+        "codex-reading.json",
+        "codex-access-admission.json",
+        RATE_LIMIT_FILE,
+    ] {
         archive_optional(&run_dir.join(name), &history.join(name))
             .map_err(|_error| PreparationFailure::Runtime { live: false })?;
     }
@@ -3953,6 +3990,7 @@ fn prepare_resume_with_size<F: FnOnce(&Path) -> io::Result<u64>>(
         .and_then(|()| remove_optional(run_dir.join("last-message.txt")))
         .and_then(|()| remove_optional(run_dir.join(RECONSTRUCTED_FILE)))
         .and_then(|()| remove_optional(run_dir.join("codex-reading.json")))
+        .and_then(|()| remove_optional(run_dir.join("codex-access-admission.json")))
         .and_then(|()| remove_optional(run_dir.join(RATE_LIMIT_FILE)))
         .and_then(|()| remove_optional(run_dir.join(CAPACITY_ATTEMPTS_FILE)))
         .and_then(|()| remove_optional(run_dir.join("kill-evidence.txt")))
@@ -6971,8 +7009,19 @@ mod tests {
                     b"RUN-REPORT lane=dispatch exit=0\n",
                 )
                 .expect("prior report");
+                fs::write(
+                    fixture.0.join("codex-access-admission.json"),
+                    b"{\"schema\":1,\"member\":\"amber\"}",
+                )
+                .expect("prior admission evidence");
                 config.session = Some("session-1".into());
                 super::prepare_resume(&config, pointer, &fixture.0).expect("resumed round");
+                assert_eq!(
+                    fs::read(fixture.0.join("steps/dispatch/codex-access-admission.json"))
+                        .expect("archived admission evidence"),
+                    b"{\"schema\":1,\"member\":\"amber\"}"
+                );
+                assert!(!fixture.0.join("codex-access-admission.json").exists());
                 assert_eq!(
                     fs::read(fixture.0.join("brief.txt")).expect("first brief"),
                     b"first pointer\n"
@@ -7745,6 +7794,11 @@ mod tests {
         let history = fixture.0.join("steps/gate");
         fs::create_dir_all(&history).expect("preparation archive");
         fs::write(history.join("run-report.txt"), report).expect("archived prior report");
+        fs::write(
+            history.join("codex-access-admission.json"),
+            b"{\"schema\":1,\"member\":\"amber\"}",
+        )
+        .expect("archived prior access evidence");
         fs::write(history.join("event-start.txt"), b"0\n").expect("archived prior start");
         fs::write(history.join("event-end.txt"), format!("{}\n", events.len()))
             .expect("archived prior end");
@@ -7756,6 +7810,11 @@ mod tests {
         assert!(matches!(recovery, Some(CrashRecovery::Unprepared { .. })));
         assert!(!lock.exists());
         assert!(!history.exists());
+        assert_eq!(
+            fs::read(fixture.0.join("codex-access-admission.json"))
+                .expect("prior access evidence restored"),
+            b"{\"schema\":1,\"member\":\"amber\"}"
+        );
         assert_eq!(
             fs::read(fixture.0.join("run-report.txt")).expect("prior report survives"),
             report
@@ -8837,6 +8896,31 @@ mod tests {
             super::report_bytes("lane", 1, 0, 60, super::Verdict::Failed, 0, "/runs/R");
         super::annotate_cause(&mut report, &cause);
         assert_eq!(report, b"RUN-REPORT lane=lane exit=1 wall=0s budget=60s verdict=FAILED dir=/runs/R cause=parent-loss\n");
+    }
+
+    /// A provider's explicit sign-in failure keeps one cause in the report line.
+    /// # Panics
+    /// Panics if report cause precedence or field order changes.
+    /// ´claim:lifecycle:provider-sign-in-refusal-is-one-report-cause´
+    /// ´test:unit:provider-sign-in-refusal-has-one-report-cause´
+    #[test]
+    fn provider_sign_in_refusal_has_one_report_cause() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let cause = super::CauseEvidence {
+            attempt_wall: None,
+            provider_cause: Some("sign-in-unavailable"),
+            driver_cause: None,
+            parent_lost: false,
+            natural_signal: None,
+            incomplete_client: Some(std::process::ExitStatus::from_raw(1 << 8)),
+            stderr_published: true,
+        }
+        .select()
+        .expect("provider cause");
+        let mut report =
+            super::report_bytes("lane", 1, 0, 60, super::Verdict::Failed, 0, "/runs/R");
+        super::annotate_cause(&mut report, &cause);
+        assert_eq!(report, b"RUN-REPORT lane=lane exit=1 wall=0s budget=60s verdict=FAILED dir=/runs/R cause=sign-in-unavailable\n");
     }
 
     /// A routine launch notice cannot explain a failed child.

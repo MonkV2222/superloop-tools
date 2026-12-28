@@ -1,0 +1,17 @@
+[Unit]
+Description=Renew and deliver Codex member %i
+OnFailure=superloop-codex-publish-notice@%i.service
+StartLimitIntervalSec=2h
+StartLimitBurst=2
+
+[Service]
+Type=oneshot
+ExecStart=@BINDIR@/superloop-lane pool-publish --backend codex --member %i
+TimeoutStartSec=10min
+TimeoutStopSec=3min
+KillMode=mixed
+KillSignal=SIGTERM
+Restart=on-failure
+RestartSec=30min
+RestartPreventExitStatus=1 2 3 5
+LimitCORE=0

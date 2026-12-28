@@ -284,6 +284,8 @@ pub struct ExecutionSettings {
     pub host_settings_path: Option<PathBuf>,
     /// Validated loop runs root, when this settings file supplies one.
     pub runs_root: Option<PathBuf>,
+    /// The same validated settings assign this loop to shared Codex access.
+    pub codex_member_assigned: bool,
 }
 
 impl ExecutionSettings {
@@ -294,11 +296,15 @@ impl ExecutionSettings {
         if let Some(path) = &self.host_settings_path {
             evidence["host_settings_path"] = serde_json::json!(path);
         }
-        vec![
+        let mut assignments = vec![
             format!("LANE_DRIVER_ARGV={}", serde_json::json!(self.driver_argv)),
             format!("LANE_BACKEND_ARGV={}", serde_json::json!(self.backend_argv)),
             format!("LANE_SETTINGS_EVIDENCE={}", evidence),
-        ]
+        ];
+        if self.codex_member_assigned {
+            assignments.push("SUPERLOOP_CODEX_COMMAND_HOLD=1".into());
+        }
+        assignments
     }
 }
 
@@ -346,6 +352,7 @@ pub fn read_execution_settings(
         backend_argv,
         path,
         host_settings_path: None,
+        codex_member_assigned: table.contains_key("codex_member"),
         runs_root: table
             .get("runs_root")
             .and_then(toml::Value::as_str)
@@ -487,6 +494,304 @@ fn valid_host(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || byte == b'.')
 }
 
+fn codex_source_line(source: &str, offset: usize) -> usize {
+    source.as_bytes()[..offset.min(source.len())]
+        .split(|&byte| byte == b'\n')
+        .count()
+}
+
+fn codex_key_offset(item: &toml_edit::Item, keys: &[&str]) -> Option<usize> {
+    let (key, tail) = keys.split_first()?;
+    if let Some(table) = item.as_table() {
+        let offset = table.key(key)?.span()?.start;
+        return if tail.is_empty() {
+            Some(offset)
+        } else {
+            table
+                .get(key)
+                .and_then(|next| codex_key_offset(next, tail))
+                .or(Some(offset))
+        };
+    }
+    let inline = item.as_value()?.as_inline_table()?;
+    let offset = inline.key(key)?.span()?.start;
+    if tail.is_empty() {
+        return Some(offset);
+    }
+    let next = inline.get(key)?.as_inline_table();
+    next.and_then(|table| codex_inline_key_offset(table, tail))
+        .or(Some(offset))
+}
+
+fn codex_inline_key_offset(table: &toml_edit::InlineTable, keys: &[&str]) -> Option<usize> {
+    let (key, tail) = keys.split_first()?;
+    let offset = table.key(key)?.span()?.start;
+    if tail.is_empty() {
+        return Some(offset);
+    }
+    table
+        .get(key)
+        .and_then(toml_edit::Value::as_inline_table)
+        .and_then(|next| codex_inline_key_offset(next, tail))
+        .or(Some(offset))
+}
+
+fn codex_setting_error(source: &str, path: &Path, keys: &[&str], remedy: &str) -> LoopError {
+    // The value table loses key spans; keep the parsed document read-only for diagnostics.
+    let offset = source
+        .parse::<toml_edit::Document<String>>()
+        .ok()
+        .and_then(|document| codex_key_offset(document.as_item(), keys));
+    let line = offset.map_or(1, |offset| codex_source_line(source, offset));
+    refusal(
+        "bad-setting",
+        format!("{}:{line}: {}: {remedy}", path.display(), keys.join(".")),
+    )
+}
+
+fn codex_loop_error(
+    source: &str,
+    path: &Path,
+    member: &str,
+    index: usize,
+    remedy: &str,
+) -> LoopError {
+    let offset = source
+        .parse::<toml_edit::Document<String>>()
+        .ok()
+        .and_then(|document| {
+            document
+                .as_table()
+                .get("codex_members")?
+                .as_table()?
+                .get(member)?
+                .as_table()?
+                .get("allowed_loops")?
+                .as_value()?
+                .as_array()?
+                .get(index)?
+                .span()
+                .map(|span| span.start)
+        });
+    if let Some(offset) = offset {
+        return refusal(
+            "bad-setting",
+            format!(
+                "{}:{}: codex_members.{member}.allowed_loops: {remedy}",
+                path.display(),
+                codex_source_line(source, offset)
+            ),
+        );
+    }
+    codex_setting_error(
+        source,
+        path,
+        &["codex_members", member, "allowed_loops"],
+        remedy,
+    )
+}
+
+fn codex_syntax_error(source: &str, path: &Path, error: &toml::de::Error) -> LoopError {
+    let offset = error
+        .span()
+        .map_or(0, |span| span.start)
+        .min(source.len().saturating_sub(1));
+    refusal(
+        "settings-toml",
+        format!(
+            "{}:{}: malformed TOML: {}",
+            path.display(),
+            codex_source_line(source, offset),
+            error.message()
+        ),
+    )
+}
+
+fn nested_codex_member(table: &toml::Table, path: &mut Vec<String>) -> Option<Vec<String>> {
+    for (name, value) in table {
+        path.push(name.clone());
+        if name == "codex_member" && path.len() > 1 {
+            return Some(path.clone());
+        }
+        if let Some(children) = value.as_table()
+            && let Some(found) = nested_codex_member(children, path)
+        {
+            return Some(found);
+        }
+        path.pop();
+    }
+    None
+}
+
+fn validate_codex_settings(
+    source: &str,
+    path: &Path,
+    table: &toml::Table,
+) -> Result<(), LoopError> {
+    let valid_name = crate::mail::valid_identity_name;
+    if let Some(keys) = nested_codex_member(table, &mut Vec::new()) {
+        return Err(codex_setting_error(
+            source,
+            path,
+            &keys.iter().map(String::as_str).collect::<Vec<_>>(),
+            "codex_member belongs at top level; put it above the first [table]",
+        ));
+    }
+    if let Some(value) = table.get("codex_member")
+        && !value.as_str().is_some_and(valid_name)
+    {
+        return Err(codex_setting_error(
+            source,
+            path,
+            &["codex_member"],
+            "use one quoted member name starting with a lowercase letter or digit, then lowercase letters, digits and hyphens",
+        ));
+    }
+    let Some(value) = table.get("codex_members") else {
+        return Ok(());
+    };
+    let members = value.as_table().ok_or_else(|| {
+        codex_setting_error(
+            source,
+            path,
+            &["codex_members"],
+            "codex_members is a keeper table; to enrol this loop, use codex_member = \"NAME\"",
+        )
+    })?;
+    for (name, value) in members {
+        if !valid_name(name) {
+            return Err(codex_setting_error(
+                source,
+                path,
+                &["codex_members", name],
+                "member names start with a lowercase letter or digit, then use lowercase letters, digits and hyphens",
+            ));
+        }
+        let fields = value.as_table().ok_or_else(|| {
+            codex_setting_error(
+                source,
+                path,
+                &["codex_members", name],
+                "use a table with allowed_loops",
+            )
+        })?;
+        if fields.len() != 1 || !fields.contains_key("allowed_loops") {
+            let offending = fields
+                .keys()
+                .find(|key| key.as_str() != "allowed_loops")
+                .map_or("allowed_loops", String::as_str);
+            return Err(codex_setting_error(
+                source,
+                path,
+                &["codex_members", name, offending],
+                "supply only allowed_loops in each member table",
+            ));
+        }
+        let loops = fields["allowed_loops"].as_array().ok_or_else(|| {
+            codex_setting_error(
+                source,
+                path,
+                &["codex_members", name, "allowed_loops"],
+                "allowed_loops must be an array",
+            )
+        })?;
+        if let Some(index) = loops
+            .iter()
+            .position(|value| !value.as_str().is_some_and(valid_name))
+        {
+            return Err(codex_loop_error(
+                source,
+                path,
+                name,
+                index,
+                "allowed_loops must contain quoted loop names starting with a lowercase letter or digit, then lowercase letters, digits and hyphens",
+            ));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        if let Some(index) = loops
+            .iter()
+            .position(|value| !seen.insert(value.as_str().unwrap_or_default()))
+        {
+            return Err(codex_loop_error(
+                source,
+                path,
+                name,
+                index,
+                "allowed_loops must not repeat a loop",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Resolve an enrolled loop against its keeper's explicit member grant.
+///
+/// # Errors
+/// Refuses a missing assignment, unknown member, or a member that does not grant the loop.
+pub fn codex_member_grant(
+    loop_name: &str,
+    assigned: &toml::Table,
+    keeper_name: &str,
+    keeper_path: &Path,
+    keeper: &toml::Table,
+) -> Result<String, LoopError> {
+    let member = assigned
+        .get("codex_member")
+        .and_then(toml::Value::as_str)
+        .ok_or_else(|| {
+            refusal(
+                "codex-member-absent",
+                format!("{loop_name}: set codex_member"),
+            )
+        })?;
+    let members = keeper
+        .get("codex_members")
+        .and_then(toml::Value::as_table)
+        .ok_or_else(|| {
+            refusal(
+                "codex-keeper-absent",
+                format!(
+                    "{keeper_name} at {} has no codex_members keeper table",
+                    keeper_path.display()
+                ),
+            )
+        })?;
+    let loops = members
+        .get(member)
+        .and_then(toml::Value::as_table)
+        .and_then(|row| row.get("allowed_loops"))
+        .and_then(toml::Value::as_array)
+        .ok_or_else(|| {
+            refusal(
+                "codex-member-unknown",
+                format!(
+                    "{keeper_name} at {} has no grant for member {member}",
+                    keeper_path.display()
+                ),
+            )
+        })?;
+    if !loops.iter().any(|name| name.as_str() == Some(loop_name)) {
+        return Err(refusal(
+            "codex-member-grant",
+            format!(
+                "{keeper_name} at {}: member {member} does not grant loop {loop_name}",
+                keeper_path.display()
+            ),
+        ));
+    }
+    Ok(member.to_owned())
+}
+
+/// Read a loop's owner-held workers settings through the entry's pinned reader.
+///
+/// # Errors
+/// Refuses unsafe custody or a malformed settings file.
+pub fn read_codex_workers_settings(path: &Path) -> Result<toml::Table, LoopError> {
+    let source =
+        crate::driver_launch::read_driver_setting(path, nix::unistd::Uid::effective().as_raw())?;
+    validate_workers_settings(&source, path)
+}
+
 /// Validate the complete settings grammar used by both the entry and the lane.
 ///
 /// # Errors
@@ -494,12 +799,8 @@ fn valid_host(value: &str) -> bool {
 /// Refuses malformed values and names every unknown setting.
 #[allow(clippy::too_many_lines)]
 pub fn validate_workers_settings(source: &str, path: &Path) -> Result<toml::Table, LoopError> {
-    let value: toml::Value = toml::from_str(source).map_err(|_| {
-        refusal(
-            "settings-toml",
-            format!("{}: malformed TOML", path.display()),
-        )
-    })?;
+    let value: toml::Value =
+        toml::from_str(source).map_err(|error| codex_syntax_error(source, path, &error))?;
     let table = value.as_table().ok_or_else(|| {
         refusal(
             "settings-toml",
@@ -521,7 +822,48 @@ pub fn validate_workers_settings(source: &str, path: &Path) -> Result<toml::Tabl
         "attempt_wall_seconds",
         "context_threshold",
         "workspace_policy",
+        "codex_members",
+        "codex_member",
+        "codex_routes",
     ];
+    validate_codex_settings(source, path, table)?;
+    if let Some(routes) = table.get("codex_routes") {
+        let routes = routes.as_array().ok_or_else(|| {
+            codex_setting_error(
+                source,
+                path,
+                &["codex_routes"],
+                "use [\"host\"] until access checks are available for box and door starts",
+            )
+        })?;
+        let mut seen = std::collections::BTreeSet::new();
+        for route in routes {
+            let name = route.as_str().ok_or_else(|| {
+                codex_setting_error(
+                    source,
+                    path,
+                    &["codex_routes"],
+                    "route names must be quoted; use [\"host\"]",
+                )
+            })?;
+            if name != "host" || !seen.insert(name) {
+                return Err(codex_setting_error(
+                    source,
+                    path,
+                    &["codex_routes"],
+                    "only host is available now; remove box and door until access checks are available for those routes, and list host only once",
+                ));
+            }
+        }
+        if table.get("codex_member").is_none() {
+            return Err(codex_setting_error(
+                source,
+                path,
+                &["codex_routes"],
+                "add this loop's codex_member assignment first",
+            ));
+        }
+    }
     if let Some(value) = table.get("workspace_policy") {
         validate_workspace_policy(value)?;
     }
@@ -776,6 +1118,205 @@ mod workspace_policy_tests {
             let error = validate_workers_settings(source, Path::new("/fixture/workers.toml"))
                 .expect_err("boxed Agy must refuse");
             assert!(error.message().contains("unknown vendor agy"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod codex_member_tests {
+    use super::*;
+
+    /// # Panics
+    /// Panics if a route list changes the default or accepts an unsafe route.
+    /// ´claim:loophome:codex-routes-remain-host-only-until-other-routes-are-proven´
+    /// ´test:unit:codex-routes-default-to-host-only´
+    #[test]
+    fn codex_routes_default_to_host_only() {
+        let path = Path::new("/fixture/workers.toml");
+        let default =
+            validate_workers_settings("codex_member = \"amber\"\n", path).expect("default routes");
+        assert!(default.get("codex_routes").is_none());
+        let explicit = validate_workers_settings(
+            "codex_member = \"amber\"\ncodex_routes = [\"host\"]\n",
+            path,
+        )
+        .expect("explicit routes");
+        assert_eq!(
+            explicit["codex_routes"]
+                .as_array()
+                .expect("route array")
+                .len(),
+            1
+        );
+        for bad in [
+            "codex_member = \"amber\"\ncodex_routes = [\"host\", \"host\"]\n",
+            "codex_member = \"amber\"\ncodex_routes = [\"other\"]\n",
+            "codex_member = \"amber\"\ncodex_routes = [\"box\"]\n",
+            "codex_member = \"amber\"\ncodex_routes = [\"door\"]\n",
+            "codex_routes = [\"host\"]\n",
+        ] {
+            assert!(validate_workers_settings(bad, path).is_err());
+        }
+        let error =
+            validate_workers_settings("codex_member = \"amber\"\ncodex_routes = [\"box\"]\n", path)
+                .expect_err("unproved route");
+        assert!(
+            error
+                .message()
+                .contains("/fixture/workers.toml:2: codex_routes")
+        );
+    }
+
+    /// # Panics
+    /// Panics if an unenrolled loop's entry transport gains a route-hold word.
+    /// ´claim:loophome:unenrolled-entry-transport-keeps-its-environment´
+    /// ´test:unit:unenrolled-entry-settings-transport-is-byte-equal´
+    #[test]
+    fn unenrolled_entry_settings_transport_is_byte_equal() {
+        let ordinary = ExecutionSettings {
+            driver_argv: vec!["/usr/bin/driver".into()],
+            backend_argv: std::collections::BTreeMap::new(),
+            path: PathBuf::from("/fixture/workers.toml"),
+            host_settings_path: None,
+            runs_root: None,
+            codex_member_assigned: false,
+        };
+        assert_eq!(
+            ordinary.environment().join("\n"),
+            "LANE_DRIVER_ARGV=[\"/usr/bin/driver\"]\nLANE_BACKEND_ARGV={}\nLANE_SETTINGS_EVIDENCE={\"backend_argv\":{},\"driver_argv\":[\"/usr/bin/driver\"],\"path\":\"/fixture/workers.toml\"}"
+        );
+        let mut enrolled = ordinary;
+        enrolled.codex_member_assigned = true;
+        assert_eq!(
+            enrolled.environment().last().map(String::as_str),
+            Some("SUPERLOOP_CODEX_COMMAND_HOLD=1")
+        );
+    }
+
+    /// ´claim:loophome:codex-member-grant-requires-assignment-and-allowance´
+    /// ´test:unit:codex-assignment-and-grant-are-separate´
+    #[test]
+    fn codex_assignment_and_grant_are_separate() {
+        let path = Path::new("/fixture/workers.toml");
+        let unassigned =
+            validate_workers_settings("retention = \"keep\"\n", path).expect("ordinary settings");
+        assert!(!unassigned.contains_key("codex_member"));
+        let assigned = validate_workers_settings("codex_member = \"amber\"\n", path)
+            .expect("member assignment");
+        let keeper =
+            validate_workers_settings("codex_members.amber.allowed_loops = [\"alpha\"]\n", path)
+                .expect("member grant");
+        assert_eq!(
+            codex_member_grant("alpha", &assigned, "keeper", path, &keeper).expect("allowed"),
+            "amber"
+        );
+        assert!(
+            codex_member_grant("alpha", &unassigned, "keeper", path, &keeper)
+                .expect_err("absent assignment")
+                .message()
+                .contains("codex-member-absent")
+        );
+        assert!(
+            codex_member_grant("beta", &assigned, "keeper", path, &keeper)
+                .expect_err("missing grant")
+                .message()
+                .contains("codex-member-grant")
+        );
+        let unknown =
+            validate_workers_settings("codex_members.blue.allowed_loops = [\"alpha\"]\n", path)
+                .expect("other member");
+        for error in [
+            codex_member_grant("beta", &assigned, "keeper", path, &keeper)
+                .expect_err("missing grant"),
+            codex_member_grant("alpha", &assigned, "keeper", path, &unknown)
+                .expect_err("unknown member"),
+        ] {
+            let detail = error.message();
+            assert!(detail.contains("keeper"), "{detail}");
+            assert!(detail.contains("/fixture/workers.toml"), "{detail}");
+        }
+    }
+
+    /// ´claim:loophome:codex-member-settings-name-source-and-repair´
+    /// ´test:unit:codex-settings-refusals-name-source-line-and-remedy´
+    #[test]
+    fn codex_settings_refusals_name_source_line_and_remedy() {
+        let path = Path::new("/fixture/workers.toml");
+        // The text is the file as typed, including the table form that writers emit.
+        for (source, line, words) in [
+            (
+                "# note\nretention = \"keep\"\n\n\"codex_member\" = \"Bad\"\n",
+                4,
+                "codex_member: use one quoted member name",
+            ),
+            (
+                "retention = \"keep\"\n[vendor_hosts]\ncodex_member = \"amber\"\n",
+                3,
+                "codex_member belongs at top level; put it above",
+            ),
+            (
+                "[codex_members.amber]\nallowed_loops = [\"alpha\"]\ncodex_member = \"amber\"\n",
+                3,
+                "codex_member belongs at top level; put it above",
+            ),
+            (
+                "[codex_members.amber]\nallowed_loops = [\"alpha\"]\n[codex_members.blue]\nextra = true\n",
+                4,
+                "codex_members.blue.extra: supply only allowed_loops",
+            ),
+            (
+                "[codex_members.amber]\nallowed_loops = [\n  \"alpha\",\n  \"Bad\",\n]\n",
+                4,
+                "allowed_loops must contain quoted loop names",
+            ),
+            (
+                "codex_member = \"amber\"\ncodex_member = \"blue\"\n",
+                2,
+                "malformed TOML: duplicate key",
+            ),
+            (
+                "codex_members.amber.allowed_loops = [\"alpha\"]\n[codex_members.amber]\n",
+                2,
+                "malformed TOML: duplicate key",
+            ),
+            (
+                "[[codex_members]]\nallowed_loops = [\"alpha\"]\n",
+                1,
+                "codex_members is a keeper table; to enrol this loop, use codex_member",
+            ),
+            (
+                "codex_members.\"Amber\".allowed_loops = [\"alpha\"]\n",
+                1,
+                "codex_members.Amber: member names start",
+            ),
+            (
+                "codex_members.\"amber_2\".allowed_loops = [\"alpha\"]\n",
+                1,
+                "codex_members.amber_2: member names start",
+            ),
+            (
+                "codex_members = \"amber\"\n",
+                1,
+                "to enrol this loop, use codex_member",
+            ),
+            (
+                "[codex_members.amber]\nallowed_loops = [\"alpha\" \"beta\"]\n",
+                2,
+                "malformed TOML: missing comma between array elements",
+            ),
+            (
+                "[codex_members.amber]\nallowed_loops = [\n  \"alpha\"\n  \"beta\",\n]\n",
+                4,
+                "malformed TOML: missing comma between array elements",
+            ),
+        ] {
+            let error = validate_workers_settings(source, path).expect_err("unsafe settings");
+            let detail = error.message();
+            assert!(
+                detail.contains(&format!("/fixture/workers.toml:{line}:")),
+                "{detail}"
+            );
+            assert!(detail.contains(words), "{detail}");
         }
     }
 }

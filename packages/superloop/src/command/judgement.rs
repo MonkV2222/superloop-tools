@@ -117,6 +117,17 @@ pub(super) fn judge_observed<E>(
     selected_learned: impl FnOnce() -> Result<SelectedLearned<E>, Error>,
 ) -> Result<Verdict, Error> {
     judge_observed_with(policy, request, key, selected_learned, || {
+        if super::codex_judge_held(
+            "judge",
+            std::env::var("SUPERLOOP_CODEX_COMMAND_HOLD")
+                .ok()
+                .as_deref(),
+        ) {
+            return Err(Error::named(
+                "door-agent-codex-route-held",
+                "Shared Codex access is enabled on the host only. This client attempt was not started. Tell operations through its inbox. Do not log in here. Do not try again before operations has answered. Keep the thread and resume it then.",
+            ));
+        }
         super::agent::judge(policy, request, key.class.as_str())
     })
 }

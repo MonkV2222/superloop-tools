@@ -5,7 +5,9 @@ use super::support;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::CommandExt as _;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -150,7 +152,7 @@ fn job_control_case(mode: &str) {
     );
     let pty = nix::pty::openpty(None, None).expect("job terminal");
     let mut master = fs::File::from(pty.master);
-    let mut command = fixture_wrapped_command(&directory, false, &script, Some(JOB_SHELL));
+    let mut command = fixture_wrapped_command(&directory, false, &script, Some(JOB_SHELL), None);
     let diagnostics = directory.path().join("job.stderr");
     command
         .stdin(fs::File::from(pty.slave))
@@ -336,6 +338,95 @@ fn driver_budget_kills_entered_client_through_both_relays() {
     );
 }
 
+/// # Panics
+/// Panics if a configured keeper entry cuts off the private publication after a service stop.
+/// ´claim:superloop:configured-codex-publication-keeps-answer-through-stop´
+/// ´test:integration:configured-codex-publication-keeps-answer-through-stop´
+#[test]
+fn configured_codex_publication_keeps_answer_through_stop() {
+    for signal in [
+        Signal::SIGTERM,
+        Signal::SIGINT,
+        Signal::SIGHUP,
+        Signal::SIGQUIT,
+    ] {
+        configured_codex_publication_survives_signal(signal);
+    }
+}
+
+/// # Panics
+/// Panics if the configured real entry drops a private answer while stopping.
+fn configured_codex_publication_survives_signal(signal: Signal) {
+    let directory = TestDir::new_safe("configured-codex-stop");
+    let root = directory.path();
+    let _prepared = directory.prepare();
+    let driver = root.join("private-driver");
+    let ready = root.join("private-ready");
+    let pending = root.join("private-ready.tmp");
+    let complete = root.join("private-complete");
+    let complete_pending = root.join("private-complete.tmp");
+    support::write_executable(
+        &driver,
+        format!(
+            "#!/bin/sh\ntrap '' TERM INT HUP QUIT\nprintf ready > '{}'\n/usr/bin/mv -- '{}' '{}'\nsleep 2\nprintf complete > '{}'\n/usr/bin/mv -- '{}' '{}'\n",
+            pending.display(),
+            pending.display(),
+            ready.display(),
+            complete_pending.display(),
+            complete_pending.display(),
+            complete.display()
+        )
+        .as_bytes(),
+        0o700,
+    )
+    .expect("private driver");
+    let config = root.join(".config/loops/alpha");
+    fs::create_dir_all(&config).expect("keeper config");
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o700)).expect("private config");
+    let runs = root.join("runs");
+    fs::create_dir(&runs).expect("keeper runs");
+    let settings = config.join("workers.toml");
+    fs::write(
+        &settings,
+        format!(
+            "driver_argv = [\"{}\", \"driver\"]\nbackend_argv = {{ codex = [\"/bin/true\"] }}\nruns_root = \"{}\"\n",
+            driver.display(), runs.display()
+        ),
+    )
+    .expect("keeper settings");
+    fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).expect("private settings");
+    let mut command = fixture_wrapped_command(&directory, false, "", None, Some(&driver));
+    fs::write(
+        root.join("registry.toml"),
+        format!(
+            "namespace = \"org.superloop-tools.loophome.registry\"\nversion = [1, 0, 0]\nloops = [{{ name = \"alpha\", uid = 41001, launch = \"dev/alpha\", session = \"SESSION-ID\", runs_root = \"{}\" }}]\n",
+            runs.display()
+        ),
+    )
+    .expect("keeper registry grant");
+    let mut entry = command.spawn_serialized().expect("configured real entry");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !ready.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if !ready.exists() {
+        let _ignored = entry.kill();
+        let output = entry.wait_with_output().expect("entry result");
+        panic!("private route did not start: {output:?}");
+    }
+    kill(
+        Pid::from_raw(i32::try_from(entry.id()).expect("entry pid")),
+        signal,
+    )
+    .expect("service stop");
+    let result = entry.wait().expect("entry result");
+    assert_eq!(
+        fs::read(&complete).ok().as_deref(),
+        Some(b"complete".as_slice()),
+        "answer was lost before the private route ended: {result:?}"
+    );
+}
+
 const LONG_CHILD: &str = r#"
 trap 'wait "$child"; exit 0' TERM INT QUIT HUP
 python3 -c '
@@ -350,13 +441,28 @@ wait "$child"
 "#;
 
 fn fixture_command(directory: &TestDir, json: bool, script: &str) -> Command {
-    fixture_wrapped_command(directory, json, script, None)
+    fixture_wrapped_command(directory, json, script, None, None)
 }
 
-// Model podman's rootless parent: catch every catchable signal except
-// SIGTSTP and forward it to the namespace child in the same process group.
-// SIGSTOP therefore stops the proxy too. Mounts and credentials are simulated.
-const PODMAN_PROXY: &[u8] = br#"#!/usr/bin/python3
+#[allow(unsafe_code, clippy::too_many_lines)]
+fn fixture_wrapped_command(
+    directory: &TestDir,
+    json: bool,
+    script: &str,
+    controller: Option<&str>,
+    private_driver: Option<&Path>,
+) -> Command {
+    let (_, podman) = directory.prepare();
+    let root = directory.path();
+    let executable = fs::canonicalize(env!("CARGO_BIN_EXE_superloop")).expect("entry binary");
+    let entry_stub = root.join("entry-stub");
+    // Model podman's rootless parent: catch every catchable signal except
+    // SIGTSTP and forward it to the namespace child, in the same process group.
+    // SIGSTOP therefore stops the proxy too; TTIN/TTOU alone do not. Namespace,
+    // mounts and credentials remain simulated; this is not a real podman run.
+    support::write_executable(
+        &podman,
+        br#"#!/usr/bin/python3
 import os, signal, sys
 args = sys.argv[4:]
 script = args[0].replace(os.environ['ENTRY_REAL'], os.environ['ENTRY_STUB'])
@@ -387,20 +493,10 @@ os.close(start)
 _, status = os.waitpid(child, 0)
 code = os.waitstatus_to_exitcode(status)
 sys.exit(code if code >= 0 else 128 - code)
-"#;
-
-#[allow(unsafe_code)]
-fn fixture_wrapped_command(
-    directory: &TestDir,
-    json: bool,
-    script: &str,
-    controller: Option<&str>,
-) -> Command {
-    let (_, podman) = directory.prepare();
-    let root = directory.path();
-    let executable = fs::canonicalize(env!("CARGO_BIN_EXE_superloop")).expect("entry binary");
-    let entry_stub = root.join("entry-stub");
-    support::write_executable(&podman, PODMAN_PROXY, 0o755).expect("podman proxy fixture");
+"#,
+        0o755,
+    )
+    .expect("podman proxy fixture");
     support::write_executable(
         &entry_stub,
         br#"#!/bin/sh
@@ -434,8 +530,15 @@ fi
     if json {
         command.arg("--json");
     }
+    command.args(["alpha", "--"]);
+    if let Some(driver) = private_driver {
+        command
+            .arg(driver)
+            .args(["_codex-pool-publish-private", "alpha", "amber", "due"]);
+    } else {
+        command.args(["/bin/sh", "-c", script]);
+    }
     command
-        .args(["alpha", "--", "/bin/sh", "-c", script])
         .env("ENTER_LOOP_REGISTRY", root.join("registry.toml"))
         .env("ENTER_LOOP_PODMAN", &podman)
         .env("ENTRY_REAL", &executable)

@@ -330,19 +330,20 @@ pub fn private_run(owner_home: &Path, request: &MarkImportedRequest) -> Result<V
     }
     let loop_uid = super::recorded_loop_uid(&record)?;
     let run_fd = home::pin_loop_round_at(&root_fd, root, &plan.driver_dir, loop_uid)?;
-    let files = checkpoint["files"]
-        .as_array()
-        .ok_or_else(|| LaneError::input("import-record", "checkpoint file list is malformed"))?;
-    checkpoint::verify_preserved_copy(
+    let mut evidence = checkpoint.clone();
+    checkpoint::clean_indexes(&run_fd, &checkpoints, loop_uid, &plan.driver_dir)?;
+    checkpoint::verify_preserved_copy_state(
         &run_fd,
         &plan.driver_dir,
         index,
-        files,
+        &mut checkpoint::ProofPass::new(&mut evidence, checkpoint::ProofUse::Publish),
         repo,
         &request.run,
-        &request.object,
+        Some(request.object.as_str()),
         loop_uid,
-    )?;
+    )
+    .map_err(|error| checkpoint::removal_recovery(error, !record["collection"].is_null()))?;
+    checkpoint::stage_proof(&mut record, &evidence)?;
     let instant = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|error| LaneError::operation("import-clock", error.to_string()))?

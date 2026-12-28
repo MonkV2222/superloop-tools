@@ -823,13 +823,14 @@ fn git(mut command: Command, directory: &OwnedFd, step: &str) -> Result<Vec<u8>,
         .env_clear()
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_ATTR_NOSYSTEM", "1")
         .env("GIT_TERMINAL_PROMPT", "0");
     bind_git(&mut command, directory)?;
     let output = command
         .output()
         .map_err(|error| LaneError::operation("checkout-git", format!("{step}: {error}")))?;
     if !output.status.success() {
-        let detail = String::from_utf8_lossy(&output.stderr);
+        let detail = superloop_cli_common::foreign_git::diagnostic(&output.stderr);
         return Err(LaneError::input(
             "checkout-git",
             format!("{step}: {}", detail.chars().take(512).collect::<String>()),
@@ -852,18 +853,9 @@ fn pack_stderr_tail(file: &File) -> String {
         Ok(tail)
     })();
     match read {
-        Ok(bytes) => bytes
-            .iter()
-            .map(|byte| {
-                if byte.is_ascii_graphic() || *byte == b' ' {
-                    char::from(*byte)
-                } else {
-                    ' '
-                }
-            })
-            .collect::<String>()
-            .trim()
-            .to_owned(),
+        Ok(bytes) => {
+            superloop_cli_common::foreign_git::diagnostic(&bytes[bytes.len().saturating_sub(512)..])
+        }
         Err(error) => format!("stderr read failed: {error}"),
     }
 }
@@ -928,20 +920,29 @@ fn copy_pack_stream(
     }
 }
 
-fn transfer_pack(mut pack: Command, mut index: Command) -> Result<(), LaneError> {
+#[cfg(test)]
+fn transfer_pack(mut pack: Command, index: Command) -> Result<(), LaneError> {
+    transfer_from(|stderr| pack.stderr(stderr).spawn(), index)
+}
+
+fn transfer_from(
+    spawn: impl FnOnce(Stdio) -> std::io::Result<std::process::Child>,
+    mut index: Command,
+) -> Result<(), LaneError> {
     let source_stderr = memfd_create("checkout-pack-stderr", MFdFlags::MFD_CLOEXEC)
         .map(File::from)
         .map_err(|error| LaneError::operation("checkout-git", format!("pack stderr: {error}")))?;
     let receiver_stderr = memfd_create("checkout-index-stderr", MFdFlags::MFD_CLOEXEC)
         .map(File::from)
         .map_err(|error| LaneError::operation("checkout-git", format!("index stderr: {error}")))?;
-    pack.stderr(Stdio::from(source_stderr.try_clone().map_err(|error| {
-        LaneError::operation("checkout-git", format!("pack stderr: {error}"))
-    })?));
+    let source_log =
+        Stdio::from(source_stderr.try_clone().map_err(|error| {
+            LaneError::operation("checkout-git", format!("pack stderr: {error}"))
+        })?);
     index.stderr(Stdio::from(receiver_stderr.try_clone().map_err(
         |error| LaneError::operation("checkout-git", format!("index stderr: {error}")),
     )?));
-    let mut source = pack.spawn().map_err(|error| {
+    let mut source = spawn(source_log).map_err(|error| {
         LaneError::operation(
             "checkout-git",
             pack_transfer_detail(
@@ -1029,47 +1030,62 @@ fn transfer_pack(mut pack: Command, mut index: Command) -> Result<(), LaneError>
     Err(LaneError::input("checkout-git", detail))
 }
 
+fn set_review_attributes(target: &OwnedFd) -> Result<(), LaneError> {
+    let metadata = openat2(
+        target,
+        ".git",
+        OpenHow::new()
+            .flags(OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC)
+            .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS),
+    )
+    .map_err(|error| LaneError::operation("checkout-attributes", error.to_string()))?;
+    nix::sys::stat::mkdirat(&metadata, "info", nix::sys::stat::Mode::S_IRWXU)
+        .map_err(|error| LaneError::operation("checkout-attributes", error.to_string()))?;
+    let attributes = openat2(
+        &metadata,
+        "info/attributes",
+        OpenHow::new()
+            .flags(OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_CLOEXEC)
+            .mode(nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR)
+            .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS),
+    )
+    .map_err(|error| LaneError::operation("checkout-attributes", error.to_string()))?;
+    std::io::Write::write_all(
+        &mut File::from(attributes),
+        b"* !text !eol -ident -filter !working-tree-encoding !diff !merge !crlf\n",
+    )
+    .map_err(|error| LaneError::operation("checkout-attributes", error.to_string()))?;
+    Ok(())
+}
+
 #[allow(clippy::too_many_lines)]
 fn clone_checkout(
-    bare: &OwnedFd,
+    repository: &superloop_cli_common::foreign_git::ForeignGit,
     target: &OwnedFd,
     run: &str,
     expected: &str,
-) -> Result<(), LaneError> {
+) -> Result<Vec<Value>, LaneError> {
     let mut init = Command::new("/usr/bin/git");
-    init.args(["init", "-q"]);
+    init.args(["init", "-q", "--template="]);
+    if expected.len() == 64 {
+        init.arg("--object-format=sha256");
+    }
     git(init, target, "initialize external checkout")?;
-    let mut pack = Command::new("/usr/bin/git");
-    pack.args([
-        "-c",
-        "safe.directory=*",
-        "--git-dir=.",
-        "pack-objects",
-        "--stdout",
-        "--all",
-    ])
-    .env_clear()
-    .env("GIT_CONFIG_NOSYSTEM", "1")
-    .env("GIT_CONFIG_GLOBAL", "/dev/null")
-    .stdout(Stdio::piped());
-    bind_git(&mut pack, bare)?;
+
     let mut index = Command::new("/usr/bin/git");
     index
-        .args(["index-pack", "--stdin"])
+        .args(["index-pack", "--strict", "--stdin"])
         .env_clear()
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_ATTR_NOSYSTEM", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::null());
     bind_git(&mut index, target)?;
-    transfer_pack(pack, index)?;
-    let mut checkout = Command::new("/usr/bin/git");
-    checkout
-        .args(["checkout", "-q", "-B"])
-        .arg(format!("lane/{run}"))
-        .arg(expected);
-    git(checkout, target, "check out recorded object")?;
+    transfer_from(|stderr| repository.pack(stderr), index)?;
     for (key, value) in [
+        ("core.symlinks", "false"),
+        ("core.attributesFile", "/dev/null"),
         ("user.name", LANE_GIT_NAME),
         ("user.email", LANE_GIT_EMAIL),
         ("commit.gpgsign", "false"),
@@ -1077,8 +1093,15 @@ fn clone_checkout(
     ] {
         let mut config = Command::new("/usr/bin/git");
         config.args(["config", "--local", key, value]);
-        git(config, target, "set lane identity")?;
+        git(config, target, "configure external checkout")?;
     }
+    set_review_attributes(target)?;
+    let mut checkout = Command::new("/usr/bin/git");
+    checkout
+        .args(["checkout", "-q", "-B"])
+        .arg(format!("lane/{run}"))
+        .arg(expected);
+    git(checkout, target, "check out recorded object")?;
     let mut rev = Command::new("/usr/bin/git");
     rev.args(["rev-parse", "HEAD"]);
     let actual = git(rev, target, "read checked-out object")?;
@@ -1109,7 +1132,36 @@ fn clone_checkout(
             "external checkout is not clean",
         ));
     }
-    Ok(())
+    let mut entries = Command::new("/usr/bin/git");
+    entries.args(["ls-files", "--stage", "-z"]);
+    let inventory = git(entries, target, "list review links")?;
+    let mut links = Vec::new();
+    for row in inventory
+        .split(|byte| *byte == 0)
+        .filter(|row| row.starts_with(b"120000 "))
+    {
+        let tab = row
+            .iter()
+            .position(|byte| *byte == b'\t')
+            .ok_or_else(|| LaneError::input("checkout-link", "index path is missing"))?;
+        let name = &row[tab + 1..];
+        let path = std::path::Path::new(
+            <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(name),
+        );
+        let opened = openat2(
+            target,
+            path,
+            OpenHow::new()
+                .flags(OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK)
+                .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS),
+        )
+        .map_err(|error| LaneError::operation("checkout-link", error.to_string()))?;
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut File::from(opened), &mut bytes)
+            .map_err(|error| LaneError::operation("checkout-link", error.to_string()))?;
+        links.push(json!({"path":std::str::from_utf8(name).ok(),"target":std::str::from_utf8(&bytes).ok(),"path_bytes":name,"target_bytes":bytes}));
+    }
+    Ok(links)
 }
 
 /// Enter the owner namespace with held home, runs-root, and destination descriptors.
@@ -1284,21 +1336,29 @@ pub(super) fn private_run_with_plan(
     let object = bare["object"]
         .as_str()
         .ok_or_else(|| LaneError::input("checkout-checkpoint", "recorded object is absent"))?;
-    let files = checkpoint["files"]
-        .as_array()
-        .ok_or_else(|| LaneError::input("checkout-checkpoint", "checkpoint file list is absent"))?;
+    let mut evidence = checkpoint.clone();
     let run_fd = home::pin_loop_round(root, &plan.driver_dir, owner, loop_uid)?;
-    let verified = checkpoint::verify_preserved_copy(
+    if !request.dry_run {
+        checkpoint::clean_indexes(&run_fd, &checkpoints, loop_uid, &plan.driver_dir)?;
+    }
+    let verified = checkpoint::verify_preserved_copy_state(
         &run_fd,
         &plan.driver_dir,
         index,
-        files,
+        &mut checkpoint::ProofPass::new(
+            &mut evidence,
+            if request.dry_run {
+                checkpoint::ProofUse::Preview
+            } else {
+                checkpoint::ProofUse::Publish
+            },
+        ),
         &request.repo,
         &request.run,
-        object,
+        Some(object),
         loop_uid,
     )
-    .map_err(|error| LaneError::input("checkout-checkpoint", error.line()))?;
+    .map_err(|error| checkpoint::checkout_recovery(error, &record, request.dry_run))?;
     let (checkouts, omitted, attempts, next) = checkout_fields(&record)?;
     if pending(&record)?.is_some() {
         return Err(LaneError::input(
@@ -1329,7 +1389,7 @@ pub(super) fn private_run_with_plan(
     let existing = target_at(&parent, &request.into, owner)?;
     if request.dry_run {
         return Ok(
-            json!({"schema":1,"command":"checkout","loop":request.loop_name,"run":request.run,"repo":request.repo,"dry_run":true,"checkpoint_index":index,"object":object,"preserved_bare":verified.path,"directory":request.into,"directory_exists":existing.is_some()}),
+            json!({"schema":1,"command":"checkout","loop":request.loop_name,"run":request.run,"repo":request.repo,"dry_run":true,"checkpoint_index":index,"object":object,"preserved_bare":verified.path,"directory":request.into,"directory_exists":existing.is_some(),"history":"advisory"}),
         );
     }
     let name = request.into.file_name().ok_or_else(|| {
@@ -1348,6 +1408,7 @@ pub(super) fn private_run_with_plan(
     let next_index = next
         .checked_add(1)
         .ok_or_else(|| LaneError::input("checkout-size", "checkout index overflow"))?;
+    checkpoint::stage_proof(&mut record, &evidence)?;
     record["checkouts"] = json!(checkouts);
     record["checkouts_omitted"] = json!(omitted);
     record["checkout_attempts"] = json!(attempts);
@@ -1358,6 +1419,7 @@ pub(super) fn private_run_with_plan(
     publish_record(&root_fd, &request.run, &record, token)?;
     let mut completed = record.clone();
     let mut created = false;
+    let mut review_links = Vec::new();
     let result = (|| -> Result<(), LaneError> {
         let target = if let Some(existing) = existing {
             existing
@@ -1377,7 +1439,15 @@ pub(super) fn private_run_with_plan(
         };
         let target_stat = fstat(&target)
             .map_err(|error| LaneError::input("checkout-destination", error.to_string()))?;
-        clone_checkout(&verified.fd, &target, &request.run, object)?;
+        review_links = clone_checkout(
+            verified
+                .view
+                .as_ref()
+                .ok_or_else(|| LaneError::input("checkout-object", "absent lane tip"))?,
+            &target,
+            &request.run,
+            object,
+        )?;
         let reopened = openat2(
             &parent,
             name,
@@ -1433,17 +1503,17 @@ pub(super) fn private_run_with_plan(
         return Err(error);
     }
     Ok(
-        json!({"schema":1,"command":"checkout","loop":request.loop_name,"run":request.run,"repo":request.repo,"dry_run":false,"checkpoint_index":index,"object":object,"preserved_bare":verified.path,"directory":request.into}),
+        json!({"schema":1,"command":"checkout","loop":request.loop_name,"run":request.run,"repo":request.repo,"dry_run":false,"checkpoint_index":index,"object":object,"preserved_bare":verified.path,"directory":request.into,"links":review_links}),
     )
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::checkpoint::{ProofPass, ProofUse};
     use super::{
         CheckoutRequest, clone_checkout, copy_pack_stream, destination_allowed, target_at,
         transfer_pack,
     };
-    use crate::launch::checkpoint::verify_preserved_copy;
     use serde_json::{Value, json};
     use std::fs;
     use std::os::unix::fs::{PermissionsExt as _, symlink};
@@ -1951,6 +2021,35 @@ os._exit(0)"
     #[test]
     #[allow(clippy::too_many_lines)]
     fn checkout_clones_only_verified_preserved_objects() {
+        const READER: &str = "SUPERLOOP_TEST_PRESERVED_READER";
+        if let Some(home) = std::env::var_os(READER) {
+            let driver = std::path::PathBuf::from(home);
+            let held =
+                std::os::fd::OwnedFd::from(std::fs::File::open(&driver).expect("held driver"));
+            let mut input: Value = serde_json::from_slice(
+                &fs::read(driver.join("reader.json")).expect("sealed request"),
+            )
+            .expect("fixture record");
+            let uid = nix::unistd::Uid::effective().as_raw();
+            let tip = input["bares"][0]["object"]
+                .as_str()
+                .expect("tip")
+                .to_owned();
+            let _reader = super::super::checkpoint::verify_preserved_copy_state(
+                &held,
+                &driver,
+                1,
+                &mut ProofPass::new(&mut input, ProofUse::Publish),
+                "tools",
+                "R",
+                Some(tip.as_str()),
+                uid,
+            )
+            .expect("concurrent checkout proof");
+            fs::write(driver.join("active"), b"ready").expect("held view");
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            return;
+        }
         let fixture = tempfile::TempDir::new_in("/tmp").expect("fixture");
         mode(fixture.path(), 0o700);
         let driver = fixture.path().join("driver");
@@ -1979,11 +2078,16 @@ os._exit(0)"
         let work = fixture.path().join("work");
         git(Command::new("/usr/bin/git").args(["init", "-q"]).arg(&work));
         disable_auto_maintenance(&work.join(".git/config"));
+        std::os::unix::fs::symlink("../outside", work.join("review-link")).expect("link fixture");
         fs::write(work.join("note"), b"preserved commit\n").expect("note");
-        git(Command::new("/usr/bin/git")
-            .arg("-C")
-            .arg(&work)
-            .args(["add", "note"]));
+        fs::write(work.join(".gitattributes"), b"note ident text eol=crlf\n")
+            .expect("attribute fixture");
+        git(Command::new("/usr/bin/git").arg("-C").arg(&work).args([
+            "add",
+            "note",
+            "review-link",
+            ".gitattributes",
+        ]));
         git(Command::new("/usr/bin/git").arg("-C").arg(&work).args([
             "-c",
             "user.name=Worker",
@@ -2002,6 +2106,10 @@ os._exit(0)"
             .arg("push")
             .arg(&bare)
             .arg("HEAD:refs/heads/lane/R"));
+        git(Command::new("/usr/bin/git")
+            .arg("-C")
+            .arg(&bare)
+            .args(["repack", "-ad"]));
         secure_tree(&bare);
         let object = String::from_utf8(git(Command::new("/usr/bin/git")
             .arg("-C")
@@ -2009,6 +2117,17 @@ os._exit(0)"
             .args(["rev-parse", "HEAD"])))
         .expect("object");
         let object = object.trim();
+        let config_path = bare.join("config");
+        let mut control = Command::new("/usr/bin/git");
+        control
+            .arg("-C")
+            .arg(&bare)
+            .args(["rev-parse", "--verify", "refs/heads/lane/R"]);
+        assert_eq!(git(&mut control), format!("{object}\n").as_bytes());
+        let mut evidence = fs::read(&config_path).expect("existing bare settings");
+        evidence.extend_from_slice(b"[core]\nrepositoryformatversion = 1000\n");
+        fs::write(&config_path, evidence).expect("legacy checkpoint settings");
+        assert!(!control.output().expect("metadata control").status.success());
         let mut files = Vec::new();
         manifest(&preserved, &preserved, &mut files);
         let driver_fd = nix::fcntl::open(
@@ -2020,10 +2139,237 @@ os._exit(0)"
         )
         .expect("driver descriptor");
         let uid = nix::unistd::Uid::effective().as_raw();
-        let source =
-            verify_preserved_copy(&driver_fd, &driver, 1, &files, "tools", "R", object, uid)
-                .expect("preserved source verified");
+        let mut row = json!({
+            "index":1, "files":files, "history":"unproven", "proofs":{},
+            "bares":[{"name":"tools","object":object,"seed":null}]
+        });
+        let inspect = |state: &mut Value| {
+            super::super::checkpoint::verify_preserved_copy_state(
+                &driver_fd,
+                &driver,
+                1,
+                &mut ProofPass::new(state, ProofUse::Publish),
+                "tools",
+                "R",
+                Some(object),
+                uid,
+            )
+        };
+        let advisory = super::super::checkpoint::verify_preserved_copy_state(
+            &driver_fd,
+            &driver,
+            1,
+            &mut ProofPass::new(&mut row, ProofUse::Preview),
+            "tools",
+            "R",
+            Some(object),
+            uid,
+        )
+        .expect("read-only preview");
+        assert!(advisory.view.is_none());
+        assert!(!driver.join("preserved/.inspect").exists());
+        assert_eq!(row["history"], "unproven");
+        let audit = super::super::checkpoint::verify_preserved_copy_state(
+            &driver_fd,
+            &driver,
+            1,
+            &mut ProofPass::new(&mut row, ProofUse::Audit),
+            "tools",
+            "R",
+            Some(object),
+            uid,
+        )
+        .expect("exercise without a cache");
+        assert!(audit.view.is_some());
+        drop(audit);
+        assert_eq!(
+            fs::read_dir(driver.join("preserved"))
+                .expect("copies")
+                .count(),
+            1
+        );
+        assert!(!driver.join("preserved/.inspect").exists());
+        assert_eq!(row["proofs"], json!({}));
+        let packed = bare.join("objects/pack");
+        let pack = fs::read_dir(&packed)
+            .expect("fixture pack")
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "pack"))
+            .expect("packed history");
+        let mut data = fs::read(&pack).expect("saved data");
+        data[0] ^= 1;
+        fs::write(&pack, &data).expect("broken pack before capture");
+        let mut measured = Vec::new();
+        manifest(&preserved, &preserved, &mut measured);
+        let mut broken = row.clone();
+        broken["files"] = json!(measured);
+        let rejection = inspect(&mut broken).expect_err("intact inventory with broken history");
+        assert_eq!(rejection.kind, "checkpoint-history");
+        assert!(rejection.detail.contains("\nGit detail: "));
+        assert!(rejection.detail.contains("leave the reservation"));
+        assert_eq!(broken["history"], "unproven");
+        assert_eq!(broken["proofs"], json!({}));
+        data[0] ^= 1;
+        fs::write(&pack, data).expect("restore fixture bytes");
+        let first = inspect(&mut row).expect("first strict read");
+        assert_eq!(row["history"], "proven");
+        assert_eq!(row["proofs"]["tools"]["tip"], object);
+        let resume = |state: &mut Value| {
+            super::super::checkpoint::verify_preserved_copy_state(
+                &driver_fd,
+                &driver,
+                1,
+                &mut ProofPass::new(state, ProofUse::Resume),
+                "tools",
+                "R",
+                Some(object),
+                uid,
+            )
+        };
+        {
+            // The first proof used the fixture Git. An interrupted removal
+            // can still reconcile with the same record under a newer Git.
+            let mut older = row.clone();
+            let version = "0.33.0";
+            older["proofs"]["tools"]["version"] = json!(version);
+            let former = "e".repeat(64);
+            older["proofs"]["tools"]["git_sha256"] = json!(former);
+            let key = super::super::checkpoint::history_binding(
+                &older,
+                "tools",
+                "R",
+                Some(object),
+                None,
+                version,
+                &former,
+            )
+            .expect("previous executable binding");
+            older["proofs"]["tools"]["binding"] = json!(key);
+            let finished = resume(&mut older).expect("reconcile from authorised proof without Git");
+            assert!(finished.view.is_none());
+            older["proofs"]["tools"]["version"] = json!("0.32.0");
+            let Err(error) = resume(&mut older) else {
+                panic!("another version cannot inherit the binding");
+            };
+            let refusal = super::super::checkpoint::removal_recovery(error, true);
+            assert!(refusal.detail.starts_with("The saved history proof"));
+            assert!(refusal.detail.contains("Proof detail:"));
+            assert!(!refusal.detail.contains("Git could not verify"));
+            assert!(refusal.detail.contains("Check the collection record"));
+            assert!(refusal.detail.contains("Pause this loop's dispatch"));
+            assert!(!refusal.detail.contains("Nothing has been deleted"));
+            let mut changed = row.clone();
+            changed["proofs"]["tools"]["git_sha256"] = json!("f".repeat(64));
+            assert!(
+                resume(&mut changed).is_err(),
+                "different grant cannot finish"
+            );
+            let mut changed = row.clone();
+            changed["bares"][0]["seed"] = json!("a".repeat(40));
+            assert!(
+                resume(&mut changed).is_err(),
+                "different seed cannot finish"
+            );
+        }
+        let private = driver.join("preserved/.inspect");
+        let index_file = fs::read_dir(&private)
+            .expect("history directory")
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|path| path.extension().is_some_and(|s| s == "idx"))
+            .expect("generated pack index");
+        let orphan = private.join(format!("{}-pack-{}.idx", "0".repeat(64), "a".repeat(40)));
+        fs::write(&orphan, b"unpublished").expect("orphan table");
+        let place = std::os::fd::OwnedFd::from(fs::File::open(&private).expect("held cache"));
+        super::super::checkpoint::sweep_tables(&place, &[row.clone()], &private)
+            .expect("sweep unnamed tables");
+        assert!(!orphan.exists());
+        assert!(index_file.exists());
+        let abandoned = driver.join("preserved/view-interrupted");
+        fs::create_dir(&abandoned).expect("abandoned exercise");
+        let parent = std::os::fd::OwnedFd::from(
+            fs::File::open(driver.join("preserved")).expect("copy parent"),
+        );
+        super::super::checkpoint::clean_views(&parent, std::slice::from_ref(&row), uid, &private)
+            .expect("sweep both parents");
+        assert!(!abandoned.exists());
+        assert!(index_file.exists());
+        let mut measured_once = row.clone();
+        let mut pass = ProofPass::new(&mut measured_once, ProofUse::Preview);
+        let mut observe = || {
+            super::super::checkpoint::verify_preserved_copy_state(
+                &driver_fd,
+                &driver,
+                1,
+                &mut pass,
+                "tools",
+                "R",
+                Some(object),
+                uid,
+            )
+        };
+        drop(observe().expect("initial inventory"));
+        let extra = preserved.join("extra");
+        fs::write(&extra, b"later").expect("inventory discriminator");
+        drop(observe().expect("reuse within the same locked pass"));
+        assert!(inspect(&mut row).is_err(), "new command must measure again");
+        fs::remove_file(extra).expect("restore fixture inventory");
+        let original = fs::read(&index_file).expect("table bytes");
+        let preview = super::super::checkpoint::verify_preserved_copy_state(
+            &driver_fd,
+            &driver,
+            1,
+            &mut ProofPass::new(&mut row, ProofUse::Preview),
+            "tools",
+            "R",
+            Some(object),
+            uid,
+        )
+        .expect("warm preview");
+        assert!(preview.view.is_none());
+        assert_eq!(fs::read(&index_file).expect("untouched table"), original);
+        fs::write(
+            driver.join("reader.json"),
+            serde_json::to_vec(&row).expect("record"),
+        )
+        .expect("reader input");
+        let mut reader = Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "launch::checkout::tests::checkout_clones_only_verified_preserved_objects",
+                "--test-threads=1",
+            ])
+            .env(READER, &driver)
+            .spawn()
+            .expect("start second reader");
+        let start = std::time::Instant::now();
+        while !driver.join("active").exists() {
+            if reader.try_wait().expect("child status").is_some()
+                || start.elapsed() > std::time::Duration::from_secs(30)
+            {
+                let stopped = reader.kill();
+                let reaped = reader.wait();
+                panic!("second reader did not hold a view: kill={stopped:?}, wait={reaped:?}");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let count = || {
+            fs::read_dir(&private)
+                .expect("views")
+                .filter_map(Result::ok)
+                .filter(|item| item.file_name().to_string_lossy().starts_with("view-"))
+                .count()
+        };
+        let held = count();
+        reader.kill().expect("kill reader");
+        let status = reader.wait().expect("reader status");
+        assert!(!status.success());
+        assert_eq!(held, 2);
+        let source = inspect(&mut row).expect("export after killed reader");
+        assert_eq!(count(), 2, "stale view replaced while first reader lives");
         assert_eq!(source.path, bare);
+        assert_eq!(first.path, bare);
         let external = fixture.path().join("external");
         fs::create_dir(&external).expect("external checkout directory");
         mode(&external, 0o700);
@@ -2033,7 +2379,21 @@ os._exit(0)"
             nix::sys::stat::Mode::empty(),
         )
         .expect("target descriptor");
-        clone_checkout(&source.fd, &target, "R", object).expect("external checkout");
+        let links = clone_checkout(
+            source.view.as_ref().expect("checked view"),
+            &target,
+            "R",
+            object,
+        )
+        .expect("external checkout");
+        assert_eq!(links[0]["target"], "../outside");
+        assert_eq!(
+            fs::read(external.join("note")).expect("review bytes"),
+            b"preserved commit\n"
+        );
+        let link = external.join("review-link");
+        assert!(fs::symlink_metadata(&link).expect("review file").is_file());
+        assert_eq!(fs::read(&link).expect("target text"), b"../outside");
         let checked = String::from_utf8(git(Command::new("/usr/bin/git")
             .arg("-C")
             .arg(&external)
@@ -2046,14 +2406,20 @@ os._exit(0)"
             .args(["config", "--local", "--get", "user.name"])))
         .expect("identity");
         assert_eq!(identity.trim(), "Lane Worker");
+        drop(first);
+        drop(source);
+        mode(&index_file, 0o600);
+        fs::write(&index_file, b"wrong index").expect("damage private cache");
+        drop(inspect(&mut row).expect("rebuild mismatched lookup table"));
+        assert_eq!(fs::read(&index_file).expect("rebuilt table"), original);
+        let before = row.clone();
         fs::write(bare.join("description"), b"changed after checkpoint\n")
             .expect("change preserved file");
         assert_eq!(
-            verify_preserved_copy(&driver_fd, &driver, 1, &files, "tools", "R", object, uid)
-                .expect_err("changed preservation")
-                .kind,
+            inspect(&mut row).expect_err("changed preservation").kind,
             "checkout-checkpoint"
         );
+        assert_eq!(before, row, "changed inventory earns no new proof");
     }
 
     /// ´test:unit:checkout-record-retains-two-source-checkouts´
@@ -2152,15 +2518,16 @@ os._exit(0)"
         let root_fd = crate::home::pin_parent(&root, owner).expect("runs descriptor");
         let parent = crate::home::pin_parent(&outside, owner).expect("outside descriptor");
         let source = crate::home::pin_parent(&bad_source, owner).expect("source descriptor");
-        let target = crate::home::pin_parent(&destination, owner).expect("target descriptor");
+        let _target = crate::home::pin_parent(&destination, owner).expect("target descriptor");
         let first = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         let mut record = json!({"schema":1,"worker_uid":3000,"checkouts":[],"checkouts_omitted":0,"checkout_attempts":[],"checkout_next_index":2,"checkout_pending":{"index":1,"token":first,"checkpoint_index":1,"repo":"tools","directory":destination,"object":"1".repeat(40),"preexisting":false,"attempt_instant_unix_ns":super::instant().expect("attempt instant")},
             "rounds":[{"step":"dispatch","reply_designation":{"state":"unmeasured"}}]});
         super::publish_record(&root_fd, "R", &record, first).expect("pending before clone");
-        let error = super::clone_checkout(&source, &target, "R", &"1".repeat(40))
-            .expect_err("bad source interrupts clone");
-        assert!(error.detail.contains("pack-objects stderr: fatal:"));
-        assert!(destination.join(".git").exists());
+        let error =
+            super::super::checkpoint::object_view(&source, &bad_source, owner, &"1".repeat(40))
+                .expect_err("bad source interrupts clone");
+        assert!(error.detail.contains("objects"), "{}", error.detail);
+        assert!(!destination.join(".git").exists());
         super::record_failure(
             &root_fd,
             "R",
@@ -2199,7 +2566,7 @@ os._exit(0)"
             saved["rounds"][0]["reply_designation"],
             json!({"state":"unmeasured"})
         );
-        assert!(destination.join(".git").exists());
+        assert!(!destination.join(".git").exists());
     }
 
     /// ´test:unit:checkout-clock-refusal-publishes-premeasured-attempt´

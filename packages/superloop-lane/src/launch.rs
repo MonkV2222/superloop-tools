@@ -2027,8 +2027,7 @@ pub(crate) fn record_hosts_with_lane_bin_from(
     table.insert("vendor_hosts".into(), toml::Value::Table(vendor_hosts));
     let updated = toml::to_string_pretty(&parsed)
         .map_err(|error| LaneError::operation("settings-write", error.to_string()))?;
-    let (validated_source, _, _) = crate::settings::split_local_policies(&updated)?;
-    loop_home::workers_settings::validate_workers_settings(&validated_source, &settings_path)
+    loop_home::workers_settings::validate_workers_settings(&updated, &settings_path)
         .map_err(|error| LaneError::input("host-list", error.message()))?;
     if !request.dry_run && changed {
         build::publish(&settings_path, updated.as_bytes())?;

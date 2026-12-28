@@ -182,6 +182,8 @@ def assert_shared_fidelity(source, published):
     expected = set(expected_sources) | generated
     actual = set(run(['git', 'ls-tree', '-r', '--name-only', 'HEAD'],
                      published).splitlines())
+    assert {'CONTRIBUTING.md', '.gitattributes'} <= actual
+    assert (published / '.gitattributes').read_bytes() == b'* text=auto eol=lf\n'
     assert actual == expected, {'missing': sorted(expected - actual),
                                 'unexpected': sorted(actual - expected)}
     for destination, source_path in sorted(expected_sources.items()):
@@ -358,6 +360,11 @@ def shared_acceptance(proof):
         assert run(['git', 'rev-parse', 'HEAD^{tree}'], first) == run(
             ['git', 'rev-parse', 'HEAD^{tree}'], second)
         assert_shared_fidelity(source, first)
+        checkout = proof / 'autocrlf'
+        run(['git', 'clone', '-q', '-c', 'core.autocrlf=true', first, checkout], proof)
+        for name in run(['git', 'ls-files', '-z'], first).split('\0'):
+            if name:
+                assert (checkout / name).read_bytes() == (first / name).read_bytes(), name
     with battery('shared-refusals'):
         shared_refusals(proof, source, tag, first)
     with battery('shared-emitted-linter'):

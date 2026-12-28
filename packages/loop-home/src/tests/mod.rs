@@ -3703,6 +3703,25 @@ fn ordinary_entry_fixture(settings_present: bool, words: &[&str]) -> (TestDir, c
     (directory, plan)
 }
 
+/// # Panics
+/// Panics if a configured keeper entry does not mark its private publication route for stop grace.
+/// ´claim:loophome:configured-codex-publication-entry-carries-stop-grace´
+/// ´test:crate:configured-codex-publication-entry-carries-stop-grace´
+#[test]
+fn configured_codex_publication_entry_carries_stop_grace() {
+    let (_directory, plan) = ordinary_entry_fixture(
+        true,
+        &[
+            "/fixture/driver",
+            "_codex-pool-publish-private",
+            "alpha",
+            "amber",
+            "due",
+        ],
+    );
+    assert!(plan.outer_script.contains(" --codex-renew-grace "));
+}
+
 fn host_settings_fixture() -> (TestDir, PathBuf) {
     let (directory, _) = ordinary_entry_fixture(true, &["true"]);
     let path = crate::driver_launch::host_settings_path(&directory.path);
@@ -4049,6 +4068,7 @@ fn entry_plan_carries_priority_chain() {
             "vt100",
             "C.UTF-8",
             IoMode::Inherit,
+            false,
         )
     };
     let direct = make(vec![String::from("podman")]);

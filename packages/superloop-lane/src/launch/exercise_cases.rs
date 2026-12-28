@@ -529,6 +529,8 @@ pub(super) fn audit_preserved(
             .as_deref()
             .ok_or_else(|| LaneError::input("exercise-harvest", "runs root is absent"))?;
         let round_fd = home::pin_loop_round_at(root_fd, root, &plan.driver_dir, loop_uid)?;
+        let mut evidence = checkpoint.clone();
+        let mut pass = checkpoint::ProofPass::new(&mut evidence, checkpoint::ProofUse::Audit);
         let mut ancestry_rows = Vec::new();
         for bare in bares {
             let name = bare["name"]
@@ -543,19 +545,19 @@ pub(super) fn audit_preserved(
             let object = bare["object"]
                 .as_str()
                 .ok_or_else(|| LaneError::input("exercise-harvest", "bare object is absent"))?;
-            let verified = checkpoint::verify_preserved_copy(
+            let verified = checkpoint::verify_preserved_copy_state(
                 &round_fd,
                 &plan.driver_dir,
                 index,
-                files,
+                &mut pass,
                 name,
                 run,
-                object,
+                Some(object),
                 loop_uid,
             )?;
             let seed = bare["seed"].as_str();
             if let Some(seed) = seed {
-                checkpoint::verify_seed_ref(&verified.fd, &verified.path, name, run, seed)?;
+                checkpoint::recheck_seed(&verified, name, run, seed)?;
             }
             let descends = seed
                 .map(|seed| checkpoint::seed_descends(&verified, seed, object))

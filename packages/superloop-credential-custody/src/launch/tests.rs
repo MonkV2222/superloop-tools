@@ -415,21 +415,7 @@ fn launch_measurement_uses_held_artifact_bytes() {
     let a = f.admit();
     let held = a.artifacts().iter().find(|a| a.id == "launcher").unwrap();
     let path = f.dir.path().join("launcher");
-    let path_bytes = CString::new(path.as_os_str().as_bytes()).unwrap();
-    let name = CString::new("user.custody-test").unwrap();
-    let value = b"changed";
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-    let result = unsafe {
-        nix::libc::setxattr(
-            path_bytes.as_ptr(),
-            name.as_ptr(),
-            value.as_ptr().cast(),
-            value.len(),
-            0,
-        )
-    };
-    assert_eq!(result, 0, "test filesystem must allow user xattrs");
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+    set_test_attribute(&path, b"changed");
     err(held.unchanged(), "launch-artifact-changed");
 
     let f = Fixture::new();
@@ -452,6 +438,75 @@ fn launch_measurement_uses_held_artifact_bytes() {
         measure::root_admission(std::path::Path::new("/nonexistent")),
         "launch-privilege-required",
     );
+}
+
+#[allow(unsafe_code)]
+fn set_test_attribute(path: &std::path::Path, value: &[u8]) {
+    let path_bytes = CString::new(path.as_os_str().as_bytes()).unwrap();
+    let name = c"user.measurement";
+    fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+    let result = unsafe {
+        nix::libc::setxattr(
+            path_bytes.as_ptr(),
+            name.as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+        )
+    };
+    assert_eq!(result, 0, "test filesystem must allow user xattrs");
+    fs::set_permissions(path, fs::Permissions::from_mode(0o444)).unwrap();
+}
+
+/// ´test:unit:launch-attribute-list-uses-returned-bytes´
+#[allow(unsafe_code)]
+#[test]
+fn launch_attribute_list_uses_returned_bytes() {
+    let _case = crate::launch::test_support::case_guard();
+    let f = Fixture::new();
+    let path = f.dir.path().join("launcher");
+    set_test_attribute(&path, b"first");
+    let a = f.admit();
+    let held = a.artifacts().iter().find(|a| a.id == "launcher").unwrap();
+    let attributes = measure::file_xattrs_with_list(&held.file, |names| {
+        assert_eq!(names.len(), 65_536);
+        names.fill(b'x');
+        names[..17].copy_from_slice(b"user.measurement\0");
+        17
+    })
+    .unwrap();
+    assert_eq!(attributes.len(), 1);
+    assert_eq!(attributes[b"user.measurement".as_slice()], b"first");
+    let empty = measure::file_xattrs_with_list(&held.file, |names| {
+        names.fill(b'x');
+        0
+    })
+    .unwrap();
+    assert!(empty.is_empty());
+    let full = measure::file_xattrs_with_list(&held.file, |names| {
+        names[65_519..].copy_from_slice(b"user.measurement\0");
+        65_536
+    })
+    .unwrap();
+    assert_eq!(full, attributes);
+    err(
+        measure::file_xattrs_with_list(&held.file, |_| 65_537),
+        "file-xattr",
+    );
+    for (read, length) in [(-1, 1), (1, 2), (2, 1), (1, 0)] {
+        err(measure::check_value_length(read, length), "file-xattr");
+    }
+    assert_eq!(measure::check_value_length(0, 0), Ok(()));
+    set_test_attribute(&path, b"other");
+    err(held.unchanged(), "launch-artifact-changed");
+    let a = f.admit();
+    let held = a.artifacts().iter().find(|a| a.id == "launcher").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    let target = CString::new(path.as_os_str().as_bytes()).unwrap();
+    let result = unsafe { nix::libc::removexattr(target.as_ptr(), c"user.measurement".as_ptr()) };
+    assert_eq!(result, 0);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+    err(held.unchanged(), "launch-artifact-changed");
 }
 
 #[allow(unsafe_code)]

@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily Codex member renewal and delivery for %i
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=15min
+Unit=superloop-codex-publish@%i.service
+
+[Install]
+WantedBy=timers.target

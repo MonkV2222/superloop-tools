@@ -38,6 +38,10 @@ exclude = [
   { name = "cargo-clean-service-unit", pattern = '%s"infra/cargo-clean/superloop-target-clean@.service"' },
   # This systemd timer suffix has no region reader.
   { name = "cargo-clean-timer-unit", pattern = '%s"infra/cargo-clean/superloop-target-clean@.timer"' },
+  # These systemd unit suffixes and the configured service template have no region reader.
+  { name = "codex-publish-notice-unit", pattern = '%s"infra/codex-publish/superloop-codex-publish-notice@.service.in"' },
+  { name = "codex-publish-service-template", pattern = '%s"infra/codex-publish/superloop-codex-publish@.service.in"' },
+  { name = "codex-publish-timer-unit", pattern = '%s"infra/codex-publish/superloop-codex-publish@.timer"' },
   # This extensionless kit script has no suffix or exact-name region reader.
   { name = "correspondence-scan-script", pattern = '%s"infra/correspondence-watch/correspondence-scan"' },
   # This systemd service suffix has no region reader.

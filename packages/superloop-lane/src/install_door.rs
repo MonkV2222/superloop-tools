@@ -451,10 +451,11 @@ fn private_run_with_handed_identity(
             .join("workers.toml"),
         owner_home,
     )?;
-    let (source, _, _) = crate::settings::split_local_policies(&settings.source)?;
-    let table =
-        loop_home::workers_settings::validate_workers_settings(&source, Path::new("workers.toml"))
-            .map_err(|error| LaneError::input("settings-grant", error.message()))?;
+    let table = loop_home::workers_settings::validate_workers_settings(
+        &settings.source,
+        Path::new("workers.toml"),
+    )
+    .map_err(|error| LaneError::input("settings-grant", error.message()))?;
     loop_home::workers_settings::validate_workers_grant(
         &table,
         &row,

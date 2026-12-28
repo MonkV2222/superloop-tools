@@ -941,6 +941,13 @@ pub(crate) fn ordinary_entry_plan(
     command: &[String],
     locale: (&str, &str),
 ) -> Result<crate::EntryPlan, LoopError> {
+    // Identify this internal route before settings add /usr/bin/env and its assignments.
+    let codex_renew = command.get(1).is_some_and(|word| {
+        matches!(
+            word.as_str(),
+            "_codex-pool-renew-private" | "_codex-pool-publish-private"
+        )
+    });
     let settings_path = crate::driver_launch::settings_path(caller_home, &record.name);
     let configured_command;
     let command = if settings_path.exists() {
@@ -970,6 +977,7 @@ pub(crate) fn ordinary_entry_plan(
         locale.0,
         locale.1,
         IoMode::Inherit,
+        codex_renew,
     ))
 }
 
@@ -1163,6 +1171,7 @@ fn execute<R: Runner, W: io::Write>(
                 term,
                 lang,
                 IoMode::Inherit,
+                false,
             );
             let (status, wall) = run_entry(runner, &plan)?;
             Ok((status, wall, report_file.read()?, None))

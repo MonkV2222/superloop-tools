@@ -1440,7 +1440,7 @@ fn settled_request(
 }
 
 /// # Panics
-/// Panics if a settled operation ignores either received executable or mutates on its refusal.
+/// Panics if an operation bypasses a required tool or a preview starts Git.
 fn assert_settled_tools(home: &Path, runs: &Path, operation: &str, object: &str) {
     let kind = match operation {
         "mark-imported" => "import",
@@ -1450,18 +1450,36 @@ fn assert_settled_tools(home: &Path, runs: &Path, operation: &str, object: &str)
     let path = runs.join(".reservation-R.json");
     let before = fs::read(&path).expect("before executable refusal");
     for slot in [3, 4] {
-        let mut request = settled_request(home, runs, operation, object, true);
+        // A preview hashes evidence but skips the Git history proof.
+        let preview = operation != "mark-imported";
+        let mut request = settled_request(home, runs, operation, object, preview);
         replace_tool(&mut request, home, runs, kind, slot, true);
         let output = runtime_preparation::run(&request);
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            !output.status.success(),
-            "{operation} ignored held tool {slot}"
+        let unused = preview && slot == 4;
+        assert_eq!(
+            output.status.success(),
+            unused,
+            "{operation} preview={preview} tool={slot}: {stderr}"
         );
         assert!(
             !stderr.contains("anchor-"),
             "tool refused before execution: {stderr}"
         );
         assert_eq!(fs::read(&path).expect("after executable refusal"), before);
+    }
+    if operation == "checkout" {
+        // The first export must use the held Git before publishing intent.
+        let mut request = settled_request(home, runs, operation, object, false);
+        replace_tool(&mut request, home, runs, kind, 4, true);
+        let output = runtime_preparation::run(&request);
+        let detail = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "checkout ignored pinned Git");
+        assert!(
+            !detail.contains("anchor-"),
+            "Git refused at entry: {detail}"
+        );
+        assert_eq!(fs::read(&path).expect("after failed proof"), before);
+        assert!(!checkout_parent(home).join("checkout").exists());
     }
 }

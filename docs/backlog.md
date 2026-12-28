@@ -52,6 +52,10 @@ Choose a chapter by the outcome and a group by what one change settles. Follow t
 
 We can stop a worker, upgrade and clear old records once we’ve shown that no sign-in leaks and no recoverable work disappears.
 
+**Open Question (Does the first history check need longer?)** · `open:lanes:first-history-time-limit` **OPEN.** Reading 0.35.0 on 2026-12-28, we saw that the first checkout, import mark or harvest can spend its 300 seconds proving saved history. A harvest can repeat the entire check if it times out before saving the removal plan. Done when measurements on large single repositories and runs with many repositories support a decision on the first-use limit and the guide gives a tested recovery procedure for each case.
+
+**Open Question (What if a file changes while we first read its attributes?)** · `open:lanes:first-attribute-measurement` **OPEN.** Reading 0.34.0 on 2026-12-28, we saw that a launch can miss a change if a program’s extended attributes change during the first measurement and return to their recorded values before the recheck. Refusing every difference in `ctime` across the first read would also stop a launch when a package update adds or removes a hard link to the same file. Done when tests exercise both changes during the first read, the launch guide explains which launches proceed and why, and the checks agree with it.
+
 **Protect credentials across all workers**
 
 **Problem (Workers can read other accounts’ credentials)** · `prob:lanes:codex-sandbox-masks-host-credential-directories` **OPEN.** A worker’s shell or file tool can read a neighbouring loop’s sign-in without effective exclusions. Claude file rules cover signing and forge stores but omit sibling loop homes. A blanket parent denial also hides the active home. A custom client path or a managed launch can avoid home preparation. Done when a single dispatch boundary protects other loops’ sign-ins, SSH material and custody, signing and forge stores for every launch, refuses a missing boundary and passes shell and file-tool probes with synthetic homes.
@@ -363,6 +367,8 @@ We can add loops when renewal, missed delivery and a safe return work on the hos
 **Exclude competing renewals**
 
 **Problem (A second renewal can log a Codex account out)** · `prob:homes:codex-renewal-has-one-owner` **OPEN.** A host client can renew beside the helper or door before enrolment. Until enrolment keep renewers apart and do not log in during a renewal. Done when the guide covers this interval, a login cannot race renewal, and a supervised rotation or revocation shows one renewal owner and a clear recovery route.
+
+**Problem (A door stop or time limit can lose an in-flight renewal answer)** · `prob:superlooplane:door-stop-can-cut-renewal` **OPEN.** In the 0.35.0 candidate on 2026-12-28, a stop or the call's time limit during the door's curl request can end curl after the vendor has spent the old token but before its answer arrives. Done when the door lets an entered renewal finish within its own bounded request time, saves a complete answer before honouring the stop of publication, and tests a stop while the request is open.
 
 **Finish an import across renewal**
 

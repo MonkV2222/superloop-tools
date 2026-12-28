@@ -876,6 +876,7 @@ fn driver_launch_forwards_argv_and_child_status() {
         path: root.join(".config/loops/alpha/workers.toml"),
         host_settings_path: None,
         runs_root: None,
+        codex_member_assigned: false,
     };
     assert!(recorded.ends_with(&format!(
         "\nsh\n/usr/bin/env\nLANE_BOXED_RUNTIME=1\nLANE_RUNS_ROOT={}\nLANE_RUN_DIR={}\n{}\n{}\n--backend\ncodex\n--fixed\nfixed argument\na b\n$(touch nope)\ndriver-launch\n",
@@ -1233,7 +1234,10 @@ fn driver_launch_with_configured_root_keeps_refusal_matrix() {
             }
             "malformed settings" => {
                 fs::write(&settings, "driver_argv = [\n").expect("malformed settings");
-                format!("settings-toml: {}: malformed TOML", settings.display())
+                format!(
+                    "settings-toml: {}:1: malformed TOML: unclosed array, expected `]`",
+                    settings.display()
+                )
             }
             "missing driver bin" => {
                 fs::write(&settings, "").expect("settings without driver");

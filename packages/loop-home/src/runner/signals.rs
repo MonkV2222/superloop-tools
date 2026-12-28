@@ -4,7 +4,7 @@ use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nix::sys::signal::{SigSet, SigmaskHow, Signal, killpg, pthread_sigmask};
 use nix::sys::signalfd::{SfdFlags, SignalFd};
@@ -21,6 +21,7 @@ pub(super) struct Signals {
     child_group: Option<Pid>,
     pub(super) stop_report: Option<PathBuf>,
     pub(super) relay: bool,
+    pub(super) renew_grace: bool,
 }
 
 // The directory is owner-only; the private UID cannot replace provenance.
@@ -114,6 +115,7 @@ impl Signals {
                 child_group: None,
                 stop_report: None,
                 relay: false,
+                renew_grace: false,
                 foreground: tcgetpgrp(io::stdin())
                     .ok()
                     .filter(|group| *group == getpgrp()),
@@ -198,20 +200,48 @@ impl Signals {
                 let number = i32::try_from(info.ssi_signo).map_err(io::Error::other)?;
                 let signal = Signal::try_from(number).map_err(io_error)?;
                 self.forwarded.get_or_insert(signal);
+                let held_for_renewal = self.renew_grace
+                    && matches!(
+                        signal,
+                        Signal::SIGTERM | Signal::SIGINT | Signal::SIGHUP | Signal::SIGQUIT
+                    );
                 // At the owner boundary this reaches the namespace-root relay.
                 // There the same operation has permission over the switched UID.
-                match killpg(group, signal) {
-                    Ok(()) | Err(nix::errno::Errno::ESRCH) => {}
-                    Err(error) => return Err(io_error(error)),
+                // A private renewal must finish its answer before the owner
+                // reports a stop to its caller.
+                if !held_for_renewal {
+                    match killpg(group, signal) {
+                        Ok(()) | Err(nix::errno::Errno::ESRCH) => {}
+                        Err(error) => return Err(io_error(error)),
+                    }
                 }
-                if signal == Signal::SIGTERM {
-                    // The driver can kill the entry's group at its deadline,
-                    // but the entered command has a separate group. Relay a
-                    // catchable stop, then end that group before the entry
-                    // itself can disappear under the driver's hard kill.
-                    // The inner relay must finish before the outer relay,
-                    // and both must finish before the driver's two-second stop.
-                    std::thread::sleep(Duration::from_millis(if self.relay { 500 } else { 1500 }));
+                if signal == Signal::SIGTERM || held_for_renewal {
+                    if held_for_renewal {
+                        // The entered renewal masks stops until its answer is
+                        // safely written. The member may wait 60 seconds for
+                        // its lock and 50 for the vendor; leave relay margin.
+                        let deadline = Instant::now() + Duration::from_secs(130);
+                        while Instant::now() < deadline {
+                            if child.try_wait()?.is_some() {
+                                return Ok(-(signal as i32));
+                            }
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                    } else {
+                        // The driver can kill the entry's group at its deadline,
+                        // but the entered command has a separate group. Relay a
+                        // catchable stop, then end that group before the entry
+                        // itself can disappear under the driver's hard kill.
+                        // The inner relay must finish before the outer relay,
+                        // and both must finish before the driver's two-second stop.
+                        std::thread::sleep(Duration::from_millis(if self.relay {
+                            500
+                        } else {
+                            1500
+                        }));
+                    }
+                    // This ends the entry relay's group. An entered renewal
+                    // has its own process group and request time limit.
                     match killpg(group, Signal::SIGKILL) {
                         Ok(()) | Err(nix::errno::Errno::ESRCH) => {}
                         Err(error) => return Err(io_error(error)),

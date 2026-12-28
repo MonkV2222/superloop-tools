@@ -986,3 +986,49 @@ fn check_registration_words() {
         Some(2)
     );
 }
+
+/// # Panics
+/// Panics if the real entry cuts off a renewing child before its guarded write ends.
+/// ´claim:loophome:codex-renew-entry-finishes-guarded-write´
+/// ´test:integration:codex-renew-entry-finishes-guarded-write-after-stop´
+#[test]
+fn codex_renew_entry_finishes_guarded_write_after_stop() {
+    let binary = std::env::var_os("SUPERLOOP_TEST_BINARY").expect("entry binary");
+    let root = std::env::temp_dir().join(format!(
+        "codex-renew-entry-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    fs::create_dir(&root).expect("fixture directory");
+    let ready = root.join("ready");
+    let complete = root.join("complete");
+    let stop = root.join("stop");
+    let mut child = Command::new(binary)
+        .args(["_supervise-command", "16391"])
+        .arg(&stop)
+        .args(["--codex-renew-grace", "/bin/sh", "-c"])
+        .arg("trap '' TERM HUP QUIT; printf ready > \"$1\"; sleep 2; printf complete > \"$2\"")
+        .arg("sh")
+        .arg(&ready)
+        .arg(&complete)
+        .spawn()
+        .expect("real entry");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !ready.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(ready.exists(), "renewal child did not enter");
+    let pid = i32::try_from(child.id()).expect("entry pid");
+    nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(pid),
+        nix::sys::signal::Signal::SIGTERM,
+    )
+    .expect("stop entry");
+    let status = child.wait().expect("entry exit");
+    assert_eq!(status.code(), Some(143));
+    assert!(complete.exists(), "guarded write was cut off");
+    fs::remove_dir_all(root).expect("fixture cleanup");
+}
