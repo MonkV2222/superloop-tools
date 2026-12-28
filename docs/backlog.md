@@ -368,6 +368,8 @@ We can add loops when renewal, missed delivery and a safe return work on the hos
 
 **Problem (A second renewal can log a Codex account out)** · `prob:homes:codex-renewal-has-one-owner` **OPEN.** A host client can renew beside the helper or door before enrolment. Until enrolment keep renewers apart and do not log in during a renewal. Done when the guide covers this interval, a login cannot race renewal, and a supervised rotation or revocation shows one renewal owner and a clear recovery route.
 
+**Problem (A door stop or time limit can lose an in-flight renewal answer)** · `prob:superlooplane:door-stop-can-cut-renewal` **OPEN.** In the 0.35.0 candidate on 2026-12-28, a stop or the call's time limit during the door's curl request can end curl after the vendor has spent the old token but before its answer arrives. Done when the door lets an entered renewal finish within its own bounded request time, saves a complete answer before honouring the stop of publication, and tests a stop while the request is open.
+
 **Finish an import across renewal**
 
 **Problem (A renewal can wedge import completion or a repeated return)** · `prob:superlooplane:import-completion-records-initialization` **OPEN.** The completion check compares the original stamp even after renewal. Done when initialization is recorded before activation and renewal between a stopped return and its retry cannot prevent safe completion.

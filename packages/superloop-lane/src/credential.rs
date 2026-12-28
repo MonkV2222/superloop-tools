@@ -332,6 +332,7 @@ fn credential_spawn_error(
 
 /// Drive an entered publication or refresh child through a bounded pipe.
 /// The caller owns the child until it is reaped, including on a selected stop.
+/// A bounded caller must wait for the process that writes its answer.
 pub(crate) fn bounded_pipe(
     command: &mut Command,
     input: &[u8],
@@ -339,18 +340,58 @@ pub(crate) fn bounded_pipe(
     stopped: &dyn Fn() -> bool,
     output_limit: usize,
 ) -> Result<std::process::Output, &'static str> {
+    bounded_pipe_after_spawn(command, input, deadline, stopped, output_limit, |_| {})
+}
+
+fn drain_bounded_pipe(
+    stdout: &mut impl std::io::Read,
+    bytes: &mut Vec<u8>,
+    output_limit: usize,
+) -> Result<bool, &'static str> {
+    loop {
+        let mut buffer = [0; 8192];
+        match stdout.read(&mut buffer) {
+            Ok(0) => return Ok(true),
+            Ok(count) => {
+                if bytes.len().saturating_add(count) > output_limit {
+                    return Err("output-limit");
+                }
+                bytes.extend_from_slice(&buffer[..count]);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(false),
+            Err(_) => return Err("stdout"),
+        }
+    }
+}
+
+fn bounded_pipe_after_spawn(
+    command: &mut Command,
+    input: &[u8],
+    deadline: Instant,
+    stopped: &dyn Fn() -> bool,
+    output_limit: usize,
+    after_spawn: impl FnOnce(&mut std::process::Child),
+) -> Result<std::process::Output, &'static str> {
     use nix::fcntl::{FcntlArg, fcntl};
     use nix::sys::signal::{Signal, killpg};
     use nix::unistd::Pid;
     use std::os::unix::process::CommandExt as _;
 
+    if stopped() {
+        return Err("cancelled");
+    }
+    if Instant::now() >= deadline {
+        return Err("deadline");
+    }
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .process_group(0);
     let mut child = crate::fixture_exec::spawn(command).map_err(|_| "spawn")?;
+    after_spawn(&mut child);
     let pid = i32::try_from(child.id()).unwrap_or(i32::MAX);
+    let mut group_stopped = false;
     let result = (|| {
         let stdin = child.stdin.take().ok_or("stdin")?;
         let mut stdout = child.stdout.take().ok_or("stdout")?;
@@ -368,12 +409,6 @@ pub(crate) fn bounded_pipe(
         let mut status = None;
         let mut eof = false;
         loop {
-            if stopped() {
-                return Err("cancelled");
-            }
-            if Instant::now() >= deadline {
-                return Err("deadline");
-            }
             if let Some(pipe) = stdin.as_mut() {
                 match pipe.write(&input[sent..]) {
                     Ok(0) => return Err("stdin"),
@@ -385,32 +420,55 @@ pub(crate) fn bounded_pipe(
             if sent == input.len() {
                 stdin = None;
             }
-            let mut buffer = [0; 8192];
-            match stdout.read(&mut buffer) {
-                Ok(0) => eof = true,
-                Ok(count) => {
-                    if bytes.len().saturating_add(count) > output_limit {
-                        return Err("output-limit");
-                    }
-                    bytes.extend_from_slice(&buffer[..count]);
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
-                Err(_) => return Err("stdout"),
-            }
             if status.is_none() {
                 status = child.try_wait().map_err(|_| "wait")?;
             }
-            if let Some(status) = status.filter(|_| eof && stdin.is_none()) {
+            if !eof {
+                eof = drain_bounded_pipe(&mut stdout, &mut bytes, output_limit)?;
+            }
+            if let Some(status) = status.filter(|_| stdin.is_none()) {
+                // The direct child has finished writing; another child may
+                // hold a copied descriptor, but cannot extend this answer.
+                if !eof {
+                    // A descendant holding the pipe keeps this group alive;
+                    // with none left, killpg only finds no such group.
+                    let _killed = killpg(Pid::from_raw(pid), Signal::SIGKILL);
+                }
                 return Ok(std::process::Output {
                     status,
                     stdout: bytes,
                     stderr: Vec::new(),
                 });
             }
+            let reason = if stopped() {
+                Some("cancelled")
+            } else if Instant::now() >= deadline {
+                Some("deadline")
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                let _killed = killpg(Pid::from_raw(pid), Signal::SIGKILL);
+                group_stopped = true;
+                let reaped = child.wait().map_err(|_| "wait")?;
+                if !eof {
+                    let _ended = drain_bounded_pipe(&mut stdout, &mut bytes, output_limit)?;
+                }
+                // If the child finished before the group stop, its bytes are
+                // complete even when another process still holds the pipe.
+                if reaped.code().is_some() && stdin.is_none() {
+                    return Ok(std::process::Output {
+                        status: reaped,
+                        stdout: bytes,
+                        stderr: Vec::new(),
+                    });
+                }
+                return Err(reason);
+            }
             std::thread::sleep(Duration::from_millis(10));
         }
     })();
-    if result.is_err() {
+    if result.is_err() && !group_stopped {
         let _killed = killpg(Pid::from_raw(pid), Signal::SIGKILL);
     }
     let _reaped = child.wait();
@@ -1302,12 +1360,24 @@ fn refresh_request(source: &Source, endpoint: &str) -> Result<Source, LaneError>
     refresh_request_bound(source, endpoint, None)
 }
 
+#[cfg(test)]
 fn refresh_request_bound(
     source: &Source,
     endpoint: &str,
     bound: Option<(Instant, &dyn Fn() -> bool)>,
 ) -> Result<Source, LaneError> {
+    refresh_request_bound_after_answer(source, endpoint, bound, || {})
+}
+
+fn refresh_request_bound_after_answer(
+    source: &Source,
+    endpoint: &str,
+    bound: Option<(Instant, &dyn Fn() -> bool)>,
+    after_answer: impl FnOnce(),
+) -> Result<Source, LaneError> {
+    let request_time = utc_timestamp_bound(bound)?;
     let output = refresh_request_output(source, endpoint, bound, 20)?;
+    after_answer();
     let Some((status, body)) = refresh_output_parts(&output) else {
         return Err(failure(
             "credential-refresh",
@@ -1328,7 +1398,7 @@ fn refresh_request_bound(
             next["tokens"][field] = json!(value);
         }
     }
-    next["last_refresh"] = json!(utc_timestamp_bound(bound)?);
+    next["last_refresh"] = json!(request_time);
     Source::parse(next)
 }
 
@@ -1388,6 +1458,9 @@ fn refresh_request_output(
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     crate::container_entry::configure(&mut command, program, &argv, &std::env::vars().collect())?;
+    // Curl can time out after the vendor spends a renewal token but before
+    // its answer reaches this pipe. With no complete answer the caller must
+    // retain the old file and report an uncertain result.
     let output = if let Some((deadline, stopped)) = bound {
         bounded_pipe(
             &mut command,
@@ -1469,6 +1542,8 @@ struct CodexOwnerProvider<'a> {
     loop_name: &'a str,
     endpoint: &'a str,
     bound: Option<(Instant, &'a dyn Fn() -> bool)>,
+    #[cfg(test)]
+    after_answer: Option<&'a dyn Fn()>,
 }
 
 impl OwnerProvider for CodexOwnerProvider<'_> {
@@ -1490,7 +1565,13 @@ impl OwnerProvider for CodexOwnerProvider<'_> {
     }
 
     fn refresh(&self, source: &Source) -> Result<Option<Source>, LaneError> {
-        refresh_request_bound(source, self.endpoint, self.bound).map(Some)
+        refresh_request_bound_after_answer(source, self.endpoint, self.bound, || {
+            #[cfg(test)]
+            if let Some(after_answer) = self.after_answer {
+                after_answer();
+            }
+        })
+        .map(Some)
     }
 
     fn publish(&self, next: &Source, expected: FileStamp) -> Result<bool, LaneError> {
@@ -4064,6 +4145,8 @@ fn refresh_if_due_with(
             loop_name,
             endpoint,
             bound: None,
+            #[cfg(test)]
+            after_answer: None,
         },
         now,
         before_publish,
@@ -4101,6 +4184,8 @@ pub(crate) fn door_authority_under_lock(
         loop_name,
         endpoint,
         bound: Some((deadline, stopped)),
+        #[cfg(test)]
+        after_answer: None,
     };
     let before = provider.read()?;
     let source = refresh_provider(&provider, now, || {})?;
@@ -4780,6 +4865,143 @@ mod tests {
         .expect("isolated endpoint policy");
     }
     use super::*;
+
+    struct PipeChurnGuard(
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        Option<std::thread::JoinHandle<()>>,
+    );
+
+    impl Drop for PipeChurnGuard {
+        fn drop(&mut self) {
+            self.0.store(false, std::sync::atomic::Ordering::Release);
+            if let Some(worker) = self.1.take() {
+                let _joined = worker.join();
+            }
+        }
+    }
+
+    /// # Panics
+    /// Panics if a completed child loses its output to a late clock or stop look,
+    /// a large output is truncated, or a live child survives its deadline.
+    /// ´claim:superlooplane:bounded-pipe-drains-completed-child-first´
+    /// ´test:unit:bounded-pipe-drains-completed-child-first´
+    #[test]
+    fn bounded_pipe_drains_completed_child_first() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let churn = std::sync::Arc::new(AtomicBool::new(true));
+        let churn_worker = std::sync::Arc::clone(&churn);
+        let other_starts = std::thread::spawn(move || {
+            while churn_worker.load(Ordering::Acquire) {
+                let _status = Command::new("/bin/sh").args(["-c", ":"]).status();
+            }
+        });
+        let guard = PipeChurnGuard(churn, Some(other_starts));
+        for stop_after_spawn in [false, true] {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let stopped = std::cell::Cell::new(false);
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", "printf complete"]);
+            let output = bounded_pipe_after_spawn(
+                &mut command,
+                b"",
+                deadline,
+                &|| stopped.get(),
+                128,
+                |child| {
+                    while child.try_wait().expect("fixture status").is_none() {
+                        std::thread::yield_now();
+                    }
+                    stopped.set(stop_after_spawn);
+                    if !stop_after_spawn {
+                        while Instant::now() < deadline {
+                            std::thread::yield_now();
+                        }
+                    }
+                },
+            )
+            .expect("finished answer precedes clock and stop");
+            assert_eq!(output.stdout, b"complete");
+            assert!(output.status.success());
+        }
+        drop(guard);
+
+        for (deadline, stopped, reason) in [
+            (Instant::now(), false, "deadline"),
+            (Instant::now() + Duration::from_secs(5), true, "cancelled"),
+        ] {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", "printf should-not-start"]);
+            assert_eq!(
+                bounded_pipe(&mut command, b"", deadline, &|| stopped, 128).err(),
+                Some(reason)
+            );
+        }
+
+        let mut command = Command::new("/usr/bin/python3");
+        command.args(["-c", "import sys; sys.stdout.buffer.write(b'x' * 20000)"]);
+        let output = bounded_pipe(
+            &mut command,
+            b"",
+            Instant::now() + Duration::from_secs(5),
+            &|| false,
+            20_000,
+        )
+        .expect("drain all buffers");
+        assert_eq!(output.stdout.len(), 20_000);
+
+        let pid = std::cell::Cell::new(0);
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "exec sleep 30"]);
+        let result = bounded_pipe_after_spawn(
+            &mut command,
+            b"",
+            Instant::now() + Duration::from_secs(1),
+            &|| false,
+            128,
+            |child| pid.set(i32::try_from(child.id()).expect("child PID")),
+        );
+        assert_eq!(result.err(), Some("deadline"));
+        assert_eq!(
+            nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid.get()), None),
+            Err(nix::errno::Errno::ESRCH),
+            "expired child group must be reaped"
+        );
+
+        for _ in 0..200 {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", "printf complete; sleep 30 &"]);
+            let result = bounded_pipe(
+                &mut command,
+                b"",
+                Instant::now() + Duration::from_secs(20),
+                &|| false,
+                128,
+            )
+            .expect("a finished direct writer certifies its answer");
+            assert_eq!(result.stdout, b"complete");
+        }
+    }
+
+    /// # Panics
+    /// Panics if a child ending by signal waits for its deadline or loses its status.
+    /// ´test:unit:bounded-pipe-reports-signalled-child-status´
+    #[test]
+    fn bounded_pipe_reports_signalled_child_status() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "kill -TERM $$"]);
+        let started = Instant::now();
+        let result = bounded_pipe(
+            &mut command,
+            b"",
+            Instant::now() + Duration::from_secs(20),
+            &|| false,
+            128,
+        )
+        .expect("a signalled child returns its status");
+        assert_eq!(result.status.signal(), Some(nix::libc::SIGTERM));
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
     use std::net::TcpListener;
     use std::os::unix::fs::{MetadataExt as _, symlink};
     use std::sync::{Arc, Mutex};
@@ -10282,6 +10504,50 @@ esac
             "fixture-next"
         );
         assert_eq!(box_source.worker_file(), selected.bytes);
+    }
+
+    /// # Panics
+    /// Panics if a completed bounded renewal is lost before its owner file is saved.
+    /// ´test:unit:door-renewal-saves-answer-before-late-stop-or-deadline´
+    #[test]
+    fn door_renewal_saves_answer_before_late_stop_or_deadline() {
+        for late_stop in [false, true] {
+            let home = fixture_root();
+            let now = now_seconds().expect("fixture clock");
+            fixture_sign_in(home.path(), &source(now + 300, "due"));
+            let (endpoint, server) = fixture_endpoint_with(
+                "200 OK",
+                json!({"access_token":token(now + 3600),"refresh_token":"fixture-next"}),
+                || {},
+            );
+            let stopped = std::cell::Cell::new(false);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let after_answer = || {
+                stopped.set(late_stop);
+                if !late_stop {
+                    while Instant::now() < deadline {
+                        std::thread::yield_now();
+                    }
+                }
+            };
+            let provider = CodexOwnerProvider {
+                owner_home: home.path(),
+                loop_name: "alpha",
+                endpoint: &endpoint,
+                bound: Some((deadline, &|| stopped.get())),
+                after_answer: Some(&after_answer),
+            };
+            let next = refresh_provider(&provider, now, || {})
+                .expect("finished answer survives elapsed bound");
+            assert_eq!(next.document["tokens"]["refresh_token"], "fixture-next");
+            assert_eq!(
+                read_source(home.path(), "alpha")
+                    .expect("saved sign-in")
+                    .document["tokens"]["refresh_token"],
+                "fixture-next"
+            );
+            server.join().expect("fixture endpoint joined");
+        }
     }
 
     /// # Panics

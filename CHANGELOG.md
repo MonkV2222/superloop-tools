@@ -34,12 +34,13 @@ If you have no saved runs and use individual sign-ins, resume here. Malformed se
 
 ### Fixed
 
+- On a busy host, a finished sign-in renewal could be thrown away at its time limit. The vendor may already have replaced the renewal token, so the sign-in could be lost. A finished answer is now kept; a program still running at the limit is ended. An answer lost on the network can still end in `renewal-uncertain`: follow the advice in that report. If a loop's own Codex sign-in stopped working without another cause, sign in again.
 - On image-based systems using composefs, launch checks could refuse a system program with `file-xattr` even when its extended attributes were unchanged. The file system could reserve more room for their names than it used. The check now reads only the bytes returned. Install the updated tools and retry the refused launch.
 - The shared release test now compares every tracked file after cloning with `core.autocrlf=true`. The checkout repair shipped in 0.34.1. Installed commands need no adjustment for this test.
 
 ### Backlog
 
-- Since 0.34.1, two questions arrived and none left. The backlog holds 314 items. See ``open:lanes:first-attribute-measurement`` and ``open:lanes:first-history-time-limit``.
+- Since 0.34.1, three questions arrived and none left. The backlog holds 315 items. See ``open:lanes:first-attribute-measurement`` and ``open:lanes:first-history-time-limit``.
 
 ## [0.34.1] - 2026-12-28
 
