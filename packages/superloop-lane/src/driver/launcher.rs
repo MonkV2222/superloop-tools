@@ -15,51 +15,53 @@ use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
 // Only fixed system tools run before the last exec. Pass arbitrary paths as
 // positional parameters, never as shell source. The channel closes before the
 // client runs, so a client exit code cannot impersonate a verifier refusal.
+// Separate exits identify the failed check in the control matrix. Production
+// trusts only the acknowledgement because clients can return the same codes.
 const CHECK: &str = r#"
 set -eu
 ready=$1
 for fd in /proc/self/fd/*; do
     case ${fd##*/} in
         0|1|2|"$ready") ;;
-        *) [[ ! -L $fd ]] || exit 125 ;;
+        *) [[ ! -L $fd ]] || exit 110 ;;
     esac
 done
 root=
 while read -r id _ _ _ point options _; do
     if [[ $point == / ]]; then
-        [[ ,$options, == *,ro,* ]] || exit 125
+        [[ ,$options, == *,ro,* ]] || exit 111
         root=$id
     fi
 done < /proc/self/mountinfo
-[[ -n $root ]] || exit 125
+[[ -n $root ]] || exit 112
 shift
 while [[ $1 == mount ]]; do
-    [[ $(/usr/bin/stat -Lc '%d:%i' -- "$2") == "$3" ]] || exit 125
+    [[ $(/usr/bin/stat -Lc '%d:%i' -- "$2") == "$3" ]] || exit 113
     shift 3
 done
-[[ $1 == resolver && -f /etc/resolv.conf && /etc/resolv.conf -ef $2 ]] || exit 125
+[[ $1 == resolver && -f /etc/resolv.conf && /etc/resolv.conf -ef $2 ]] || exit 114
 : < /etc/resolv.conf
 shift 2
 while [[ $1 == absent ]]; do
-    [[ ! -e $2 && ! -L $2 ]] || exit 125
+    [[ ! -e $2 && ! -L $2 ]] || exit 115
     shift 2
 done
 if [[ $1 == access ]]; then
-    [[ -L $2 && -f $3 && $2 -ef $3 ]] || exit 125
+    [[ -L $2 && -f $3 && $2 -ef $3 ]] || exit 116
     shopt -s dotglob nullglob
     files=("${3%/*}"/*)
-    [[ ${#files[@]} == 1 && ${files[0]} == "$3" ]] || exit 125
+    [[ ${#files[@]} == 1 && ${files[0]} == "$3" ]] || exit 117
     : < "$2"
     exec {parent}< "${3%/*}"
     mount=
     while read -r key value; do
         if [[ $key == mnt_id: ]]; then mount=$value; fi
     done < "/proc/self/fdinfo/$parent"
-    [[ $mount == "$root" ]] || exit 125
+    [[ $mount == "$root" ]] || exit 118
     exec {parent}<&-
     shift 3
 fi
-[[ $1 == client && -x $2 && /proc/self/root -ef /proc/1/root ]] || exit 125
+[[ $1 == client && -x $2 && /proc/self/root -ef /proc/1/root ]] || exit 119
 shift
 printf V >&"$ready"
 exec {ready}>&-
@@ -786,26 +788,29 @@ mod tests {
     fn inside_check_rejects_invalid_mounts_and_descriptors() {
         for (setup, options, expected) in [
             ("", "--remount-ro /", 0),
-            ("", "", 125),
-            ("exec 9</usr/bin/true", "--remount-ro /", 125),
-            ("", "--ro-bind /etc/hosts /access/extra --remount-ro /", 125),
+            ("", "", 111),
+            ("exec 9</usr/bin/true", "--remount-ro /", 110),
+            ("", "--ro-bind /etc/hosts /access/extra --remount-ro /", 117),
             (
                 "",
                 "--tmpfs /access --ro-bind /etc/hosts /access/file --remount-ro /",
-                125,
+                118,
             ),
         ] {
             // Keep the control independent of the host resolver's symlink layout.
             let check = super::CHECK.replace("/etc/resolv.conf", "/etc/hosts");
-            let status = super::empty_root()
+            let mut command = super::empty_root();
+            command
                 .args(["--ro-bind", "/etc/hosts", "/access/file"])
                 .args(["--symlink", "/access/file", "/link"])
                 .args(options.split_whitespace())
                 .args(["/usr/bin/bash", "-c", &format!("{setup}\n{check}")])
                 .args(["check", "1", "resolver", "/etc/hosts", "access", "/link"])
-                .args(["/access/file", "client", "/usr/bin/true"])
-                .status()
-                .expect("start verifier");
+                .args(["/access/file", "client", "/usr/bin/true"]);
+            loop_home::CommandDescriptors::default()
+                .configure(&mut command)
+                .expect("close unselected descriptors");
+            let status = command.status().expect("start verifier");
             assert_eq!(status.code(), Some(expected), "{setup} {options}");
         }
     }

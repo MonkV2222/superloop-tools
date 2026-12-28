@@ -841,15 +841,32 @@ fn verify(mut settings: Settings) -> Result<(u8, String)> {
         }
     }
     let folder = repair::SelectedHome::hold(&settings.home)?;
-    let current = folder.read("config.toml")?.unwrap_or_default();
-    check_grants(&mut settings, &current)?;
+    verify_config(&mut settings, &folder)?;
+    verify_ssh(&mut settings, &folder)?;
+    Ok(verification_report(&settings))
+}
+
+fn verify_config(settings: &mut Settings, folder: &repair::SelectedHome) -> Result<()> {
+    let current = match folder.read("config.toml") {
+        Ok(source) => source.unwrap_or_default(),
+        Err(reason) => {
+            let category = if reason.starts_with("bound-roots-config-") {
+                reason.as_str()
+            } else {
+                "bound-roots-config-mode"
+            };
+            refuse_list(settings, category);
+            return Ok(());
+        }
+    };
+    check_grants(settings, &current)?;
     if current
         .lines()
         .any(|line| line == "sandbox_mode = \"workspace-write\"")
     {
         settings.missing.push("config-sandbox-default".into());
     }
-    let expected = config(&settings);
+    let expected = config(settings);
     let labels = [
         "config-workspace-section",
         "config-network",
@@ -871,13 +888,24 @@ fn verify(mut settings: Settings) -> Result<(u8, String)> {
             }
         }
     }
-    verify_ssh(&mut settings, &folder)?;
-    Ok(verification_report(&settings))
+    Ok(())
+}
+
+fn refuse_list(settings: &mut Settings, category: &str) {
+    settings
+        .refused_roots
+        .push(json!({"path": null, "category": category}));
 }
 
 // A cleanup suggestion is never an instruction to remove a checkout.
 fn check_grants(settings: &mut Settings, current: &str) -> Result<()> {
-    let grants = session_roots(current)?;
+    let grants = match session_roots(current) {
+        Ok(grants) => grants,
+        Err(category) => {
+            refuse_list(settings, &category);
+            return Ok(());
+        }
+    };
     let mut candidates = BTreeSet::new();
     for (path, result) in
         crate::driver::codex::assess_grants(&settings.owner, &settings.home, None, grants)?

@@ -2,11 +2,11 @@
 
 **Before** · Enable unprivileged user namespaces. Select an absolute `agy` executable with no symbolic link in its path. Use physical paths for home, checkout and run. Keep the checkout outside the account’s `snap` directory and hidden folders except for the loop’s own lane checkouts. Run the Bubblewrap check below.
 
-**If refused** · For `agy-view-unavailable`, check user namespaces, path links and the resolver below. For `agy-pure-view-unavailable`, retire the run and start an ordinary turn only with explicit permission. Never retry a pure request with broader permissions automatically.
+**If refused** · For `agy-view-unavailable`, check user namespaces, path links and the resolver below. For `agy-pure-view-unavailable`, retire the run and start an ordinary turn only with the loop owner’s explicit permission. Never retry a pure request with broader permissions automatically.
 
 **Going back** · Pause dispatch and restore the matching 0.35.0 programs. Agy runs without the filesystem view and pure runs return. Inspect any interrupted pure home and saved stream before reuse.
 
-Private `/tmp` and `/run` are emptied at the end of each turn. The client may write its registered home, checkout and scratch. The settings, executable, charter, `/usr`, `/etc` and resolver are read-only. The view supplies private temporary storage, devices and process information. Nothing else from the host is present. Tools installed under the account home or `/opt` are absent. The root and synthetic parent directories are read-only.
+Private `/tmp` and `/run` are emptied at the end of each turn. The client may write its registered home, checkout and scratch. The settings, executable, charter, `/usr`, `/etc` and resolver are read-only. The view supplies devices and process information. Nothing else from the host is present. Tools installed under the account home or `/opt` are absent. The root and synthetic parent directories are read-only.
 
 Use Bubblewrap with ``--ro-bind-data``, ``--bind-fd``, ``--ro-bind-fd``, ``--perms`` and ``--remount-ro``, tested with 0.13.1. As the owner, run this check in Bash and expect exit 0.
 

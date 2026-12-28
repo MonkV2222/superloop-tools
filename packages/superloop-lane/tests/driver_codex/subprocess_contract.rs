@@ -1264,6 +1264,11 @@ fn stage_invalid_settings(harness: &Harness, case: &str, marker: &str) {
     let home = harness.home().join(".codex");
     let path = home.join("config.toml");
     match case {
+        "ordered" => fs::write(
+            &path,
+            "[sandbox_workspace_write]\nwritable_roots = [\"/usr\", \"relative\"]\n",
+        )
+        .expect("two refused grants"),
         "unsafe" => {
             fs::set_permissions(&home, fs::Permissions::from_mode(0o777)).expect("unsafe mode");
         }
@@ -1364,6 +1369,7 @@ fn ordinary_session_grants_match_the_home_check() {
 fn bound_roots_never_trust_worker_settings() {
     const MARKER: &str = "fictional-private-marker";
     for (case, rule) in [
+        ("ordered", "system"),
         ("foreign", "other-loop"),
         ("registered", "other-loop"),
         ("keys", "credentials"),
@@ -1400,6 +1406,11 @@ fn bound_roots_never_trust_worker_settings() {
             String::from_utf8_lossy(&result.stdout).contains(&reason),
             "{case}"
         );
+        if case == "ordered" {
+            assert!(
+                !String::from_utf8_lossy(&result.stdout).contains("bound-roots-config-relative")
+            );
+        }
         let run = harness.run_dir("roots");
         assert!(!run.join("bound-roots.json").exists(), "{case}");
         assert_eq!(harness.read("argv"), b"");

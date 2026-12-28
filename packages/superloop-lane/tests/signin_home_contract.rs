@@ -275,6 +275,17 @@ fn assert_cleanup_roots(fixture: &CodexHomeFixture, path: &std::path::Path, conf
     fs::create_dir_all(&live).expect("current checkout");
     let roots = serde_json::json!([old, missing, live, old]);
     let varied = config.replace("writable_roots = []", &format!("writable_roots = {roots}"));
+    for (value, rule) in [("[", "invalid"), ("true", "shape")] {
+        let broken = config.replace("writable_roots = []", &format!("writable_roots = {value}"));
+        fs::write(path, broken).expect("unreadable list");
+        let (code, report) = fixture.check();
+        assert_eq!(code, Some(1));
+        assert_eq!(report["ok"], false);
+        assert_eq!(
+            report["refused_roots"],
+            serde_json::json!([{"path": null, "category": format!("bound-roots-config-{rule}")}])
+        );
+    }
     let cases = grant_cases::cases(owner);
     let mut list = cases
         .iter()
@@ -472,6 +483,11 @@ fn assert_redirect_refusal(
     std::os::unix::fs::symlink(&sibling, config_path).expect("redirect");
     let refusal = fixture.invoke("check-signin-home", None, uid);
     assert!(!refusal.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&refusal.stdout).expect("link report");
+    assert_eq!(
+        report["refused_roots"][0]["category"],
+        "bound-roots-config-link"
+    );
     fs::remove_file(config_path).expect("release link");
 }
 
