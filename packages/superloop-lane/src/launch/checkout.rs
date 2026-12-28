@@ -2253,6 +2253,9 @@ os._exit(0)"
                 panic!("another version cannot inherit the binding");
             };
             let refusal = super::super::checkpoint::removal_recovery(error, true);
+            assert!(refusal.detail.starts_with("The saved history proof"));
+            assert!(refusal.detail.contains("Proof detail:"));
+            assert!(!refusal.detail.contains("Git could not verify"));
             assert!(refusal.detail.contains("Check the collection record"));
             assert!(refusal.detail.contains("Pause this loop's dispatch"));
             assert!(!refusal.detail.contains("Nothing has been deleted"));

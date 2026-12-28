@@ -1511,10 +1511,11 @@ fn main() -> std::process::ExitCode {
 
 fn refusal_line(error: &LaneError, wall_seconds: f64) -> String {
     let line = error.line();
-    if error.kind == "checkpoint-history"
-        && let Some((guidance, detail)) = line.split_once("\\nGit detail: ")
+    if let Some((guidance, detail)) = line.split_once("\\n")
+        && (detail.starts_with("Git detail: ") || detail.starts_with("Proof detail: "))
+        && guidance.contains("checkpoint-history: ")
     {
-        return format!("{guidance} wall_seconds={wall_seconds:.6}\nGit detail: {detail}");
+        return format!("{guidance} wall_seconds={wall_seconds:.6}\n{detail}");
     }
     format!("{line} wall_seconds={wall_seconds:.6}")
 }
@@ -2010,6 +2011,12 @@ mod tests {
             refusal_line(&broken, 1.0),
             "checkpoint-history: Keep evidence. wall_seconds=1.000000\nGit detail: bad\\npack"
         );
+        assert!(USAGE.contains("pool-publish-notice --backend codex --member NAME"));
+        for kind in ["checkout-private", "import-private", "harvest-private"] {
+            let outer = LaneError::input(kind, broken.line());
+            let rendered = refusal_line(&outer, 1.0);
+            assert!(rendered.ends_with("wall_seconds=1.000000\nGit detail: bad\\npack"));
+        }
         let error = LaneError::input("settings-grant", "missing Codex backend");
         assert_eq!(
             refusal_line(&error, 0.125),

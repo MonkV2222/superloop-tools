@@ -1492,7 +1492,8 @@ fn inspect_directory(
 }
 
 const PRESERVE: &str = "This checkpoint saved the bytes and refs, but Git could not verify the saved history. Nothing has been deleted.";
-const RECOVER: &str = "This checkpoint saved the bytes and refs, but Git could not verify the saved history. Do not retry removal or replace the checkpoint. Check the collection record for what remains.";
+const VERIFY_AGAIN: &str = "Git could not verify the saved history. Do not retry removal or replace the checkpoint. Check the collection record for what remains.";
+const RECOVER: &str = "The saved history proof is missing or does not match the recorded removal. Do not retry removal or replace the checkpoint. Check the collection record for what remains.";
 const PAUSE: &str = "Pause this loop's dispatch and leave the reservation, the worker home and the preserved files for the owner.";
 
 fn history_error(path: &Path, error: impl std::fmt::Display) -> LaneError {
@@ -1505,9 +1506,19 @@ fn history_error(path: &Path, error: impl std::fmt::Display) -> LaneError {
     )
 }
 
+fn proof_error(path: &Path, detail: &str) -> LaneError {
+    LaneError::input(
+        "checkpoint-history",
+        format!(
+            "{RECOVER} {PAUSE}\nProof detail: {}: {detail}",
+            path.display()
+        ),
+    )
+}
+
 pub(super) fn removal_recovery(mut error: LaneError, started: bool) -> LaneError {
     if started && error.kind == "checkpoint-history" {
-        error.detail = error.detail.replacen(PRESERVE, RECOVER, 1);
+        error.detail = error.detail.replacen(PRESERVE, VERIFY_AGAIN, 1);
     }
     error
 }
@@ -1675,14 +1686,14 @@ fn prove(
         proof["version"]
             .as_str()
             .filter(|v| !v.is_empty())
-            .ok_or_else(|| history_error(path, "removal has no recorded lane version"))?
+            .ok_or_else(|| proof_error(path, "removal has no recorded lane version"))?
     } else {
         env!("CARGO_PKG_VERSION")
     };
     let git = if usage == ProofUse::Resume {
         proof["git_sha256"]
             .as_str()
-            .ok_or_else(|| history_error(path, "removal has no recorded Git identity"))?
+            .ok_or_else(|| proof_error(path, "removal has no recorded Git identity"))?
             .to_owned()
     } else if expected.is_some() || seed.is_some() {
         crate::container_entry::held_git_digest()?
@@ -1700,7 +1711,7 @@ fn prove(
     if usage == ProofUse::Resume {
         // Only reconcile the existing removal plan. No saved index is opened.
         if row["history"] != "proven" || !matches_record {
-            return Err(history_error(
+            return Err(proof_error(
                 path,
                 "saved proof differs from the authorised removal",
             ));
@@ -2761,6 +2772,34 @@ mod tests {
         assert!(error.to_string().contains("anchor-declaration"));
         let error = digest(&data, &data_path).expect_err("ungranted hasher");
         assert_eq!(error.kind, "exercise-anchor");
+    }
+
+    fn check_verification_refusal(error: &crate::error::LaneError) {
+        assert!(error.detail.starts_with("Git could not verify"));
+        assert!(error.detail.contains("Check the collection record"));
+        assert!(
+            error
+                .detail
+                .contains("\nGit detail: tools.git: broken graph")
+        );
+        assert!(!error.detail.contains("Nothing has been deleted"));
+    }
+
+    /// The newest checkpoint may be the only copy after harvest.
+    /// ´test:unit:checkout-after-collection-reports-git-failure´
+    #[test]
+    fn checkout_after_collection_reports_git_failure() {
+        let error = super::history_error(Path::new("tools.git"), "broken graph");
+        let record = json!({"collection":{"state":"collected"}});
+        check_verification_refusal(&super::checkout_recovery(error, &record, false));
+    }
+
+    /// A fresh verification can fail after removal has begun.
+    /// ´test:unit:removal-recovery-retains-git-detail´
+    #[test]
+    fn removal_recovery_retains_git_detail() {
+        let error = super::history_error(Path::new("tools.git"), "broken graph");
+        check_verification_refusal(&super::removal_recovery(error, true));
     }
 
     fn check_recovery_advice(record: &Value) {
