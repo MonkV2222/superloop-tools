@@ -3,7 +3,11 @@
 # TMPDIR must be on the filesystem of the synthetic owner and private homes.
 set -eu
 bin="${SUPERLOOP_TEST_BINARY:?bind the built superloop-lane binary}"
-work="${TMPDIR:?use a private test directory}"
+case "$0" in
+  */*) . "${0%/*}/claude_pool_fixture.sh" ;;
+  *) . ./claude_pool_fixture.sh ;;
+esac
+pool_fixture import
 mapped_uid="${SUPERLOOP_TEST_POOL_UID:?bind the mapped loop uid}"
 entered_request() {
   exec 3< "$bin"
@@ -59,6 +63,7 @@ for stage in journal chown rename place-pending place init digest; do
   : > "$source/.pool-intent.lock"
   chmod 600 "$source/.refresh.lock" "$source/.pool-intent.lock"
   chown -R "$mapped_uid:$mapped_uid" "$private"
+  pool_stop_after_chown
   printf '{"schema":1,"active":"a","members":[{"member":"a","source_name":".credentials.json","former_host_path":"%s","prior_reading_member":"old-a"},{"member":"b","source_name":".credentials.json.pool-b","former_host_path":"%s","prior_reading_member":"old-b"}]}' "$host/.credentials.json" "$host/.credentials.json.pool-b" > "$owner/inventory.json"
   chmod 600 "$owner/inventory.json"
   digest=$($bin _pool-import-private "$owner" alpha "$owner/inventory.json" --dry-run | jq -r .digest)

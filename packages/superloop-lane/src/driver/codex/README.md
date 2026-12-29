@@ -1,8 +1,41 @@
 # `superloop-lane driver start --backend codex` · `guide:codexlane:codex-lane`
 
+**Before** · Keep the wrapper for normal work. Use a disposable standalone checkout and fictional access for a paused trial. Use Bubblewrap with ``--ro-bind-data``, ``--bind-fd``, ``--ro-bind-fd``, ``--perms`` and ``--remount-ro``, tested with 0.13.1. Run the owner check below.
+
+**If refused** · On an ordinary start or resume, `bound-roots-config-RULE` names the first unsafe grant. Run ``superloop-lane check-signin-home --backend codex LOOP`` and inspect `refused_roots`. In the loop’s Codex `config.toml`, edit `writable_roots` under `[sandbox_workspace_write]`. Remove each unsafe entry or replace it with an allowed physical checkout path. Fix malformed TOML first. Make `writable_roots` an array of path strings in a `[sandbox_workspace_write]` table. If the file itself is refused, make `config.toml` a regular UTF-8 file in the home, readable by its owner, with one hard link, at most 4 MiB. Replace any symbolic link with the file itself. A refusal sets `ok` to false even with an empty `missing` list. Check again before dispatch. For a trial, check namespaces and the pinned client and repeat the probes.
+
+**Going back** · Stop the trial and restore the 0.35.0 wrapper and vector. Shared admission continues with the live file. Retain the trial records and discard the synthetic home and checkout.
+
+As the owner in Bash, expect exit 0.
+
+```bash
+(
+  set -e
+  dir=$(mktemp -d)
+  trap 'rm -rf -- "$dir"' EXIT
+  /usr/bin/bwrap --unshare-user --unshare-pid --dev /dev --proc /proc --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
+    --bind-fd 3 /work --ro-bind-fd 4 /reference --perms 0600 --ro-bind-data 5 /access/file \
+    --remount-ro / /usr/bin/bash -c 'test -r /reference && test -r /access/file && touch /work/ok || exit 1
+      if touch /newdir 2>/dev/null || touch /access/other 2>/dev/null; then exit 1; fi
+      for fd in 3 4 5; do test ! -L /proc/self/fd/$fd || exit 1; done' \
+    3<"$dir" 4</etc/hosts 5</etc/hosts
+  test -f "$dir/ok"
+)
+```
+
 `superloop-lane driver start --backend codex` owns one fresh or resumed headless Codex lifecycle step. It is the Rust port of `reference/codex-lane.sh`; the ratified lane lifecycle and output specifications govern wherever the deployed reference differs.
 
 The backend-independent durable process lifecycle lives in `lane-lifecycle`; this package supplies only the Codex command, event interpretation and compatibility API.
+
+## Staged host view · `sec:codexlane:staged-host-view`
+
+For a paused, synthetic trial only, select the protected backend vector ``["/absolute/pinned/codex","--superloop-host-view"]``. Keep the wrapper installed for normal dispatch. The selector is consumed by the launcher. Extra arguments, a missing view or a failed inside acknowledgement refuse before input. Boxed calls retain their transport. The old host vector still uses session clearance below.
+
+In the staged view, for a shared host sign-in, every start, resume and retry checks access again and shows only a read-only copy of the exact access document admitted for that attempt at the target of ``CODEX_HOME/auth.json``, so a later publication can leave the running client on its old access until it exits. The legacy route checks again but reads the live file. To end shared access at once, stop the running turns. A copy that a tool took stays valid until it expires.
+
+The staged start and resume require a physical standalone clone. The driver labels a linked checkout, .git file, common store, alternate or nested mount before dispatch. It binds that checkout with its Git metadata, two private scratch directories, and one new final-message file. It sends the four dispatch paths as a TOML array. It passes ``-c projects={}`` to clear the home’s project trust list and uses ``--skip-git-repo-check`` for the untrusted checkout. The settings evidence and report spell the host route as ``codex_route=view`` or ``codex_route=legacy``. Before a retry the driver unlinks the previous output through the run descriptor. The client chooses its system certificate store. The record unions those paths with earlier evidence. Old home paths never supply a dispatch grant. The mount check compares device and inode inside, hides sibling controls and closes its acknowledgement descriptor before execution. Use ``driver start --backend codex --view-version`` and ``--view-signin-status`` with the same vector for exit-only probes in disposable work directories. A probe takes no prompt.
+
+Trial only: fictional sign-in and a disposable clone; not for deployment.
 
 ## Command line · `sec:codexlane:command-line`
 
@@ -27,7 +60,7 @@ A fresh host Codex step requires `-m MODEL` or `-m series:NAME` and records the 
 
 `-t` is a mandatory positive decimal reporting threshold in seconds. `-C` defaults to the caller's current directory. `-s` defaults to `workspace-write` and accepts `read-only`, `workspace-write`, and `danger-full-access`. `-m` and `-e` add model and reasoning-effort controls. `-n` defaults to `lane`; in fresh mode it names the run and in resume mode it uniquely names the step. A literal `-` reads its bytes from standard input; an argument prompt receives the reference's terminating LF.
 
-The host mapping passes `-s MODE` to Codex for each accepted mode, with `CODEX_HOME` and its `config.toml` as settings inputs; boxed runs also depend on the transported backend vector and outer box. Read these grants against (`[ORCHESTRATION-def:lanes:sandbox-modes]`) and their evidence requirement (`[ORCHESTRATION-req:lanes:sandbox-mode-mapping-evidence]`). Codex `read-only` is an admitted deviation: inspection commands may run, so it does not meet the generic no-command clause. The 2026-12-20 driver reading found no dated attempted-action measurement for this mapping; file-tool writes, command writes outside declared roots, read scope and network posture remain unmeasured here. For `workspace-write`, `sandbox_workspace_write.writable_roots` in `CODEX_HOME/config.toml` contributes roots; the mode argument alone does not establish their effective set. `danger-full-access` applies no backend confinement or approval blocks; account and box boundaries remain.
+The host mapping passes `-s MODE` to Codex for each accepted mode, with `CODEX_HOME` and its `config.toml` as settings inputs; boxed runs also depend on the transported backend vector and outer box. Read these grants against (`[ORCHESTRATION-def:lanes:sandbox-modes]`) and their evidence requirement (`[ORCHESTRATION-req:lanes:sandbox-mode-mapping-evidence]`). Codex `read-only` is an admitted deviation: inspection commands may run, so it does not meet the generic no-command clause. The 2026-12-20 driver reading found no dated attempted-action measurement for this mapping; file-tool writes, command writes outside declared roots, read scope and network posture remain unmeasured here. On each legacy host launch the record retains all earlier roots and adds the working directory and every absolute path in `sandbox_workspace_write.writable_roots`. Current and earlier lane entries count even when absent. The driver identifies the loop from its registered runs root. It refuses traversal, account-wide, system, credential and foreign loop grants by category. Classify the listed spelling and the physical spelling, resolving existing parents even for missing jobs. Either refusal stops the client. Retain both spellings. Registered places of other loops take precedence in both spellings. Current lanes count as lanes even when a job bears another loop’s name. The cache root, its immediate children and the registered loop partition outside its lane tree refuse as `cache`. The legacy client already grants listed paths, so the checker lists unclaimed paths below the account cache as retained for cleanup until dispatch replaces the list and this classification retires. Other top-level dot folders refuse. Desktop disks below /run/media are work locations. The driver opens the selected home once and checks its owner and write permissions. A single-link regular configuration up to 4 MiB can be group writable. A link inside the home refuses. `bound-roots-config-` identifies the failed rule without settings excerpts. Run ``superloop-lane check-signin-home --backend codex LOOP`` to see older or missing checkout entries in `cleanup_roots`. Check live runs before pruning. The vendor still opens its own settings independently and can see later changes. This record supplies no filesystem confinement. `danger-full-access` applies no backend confinement or approval blocks; account and box boundaries remain.
 
 Short options retain the reference's `getopts` forms: values may be separate or attached and retired `-P` requests, including clustered forms, refuse before vendor launch. Harness-level options are assembled before `resume SESSION`. `-d` without `-r` remains an ignored compatibility input.
 
@@ -63,7 +96,7 @@ The protocol constants are fixed at a strictly-more-than 120-second no-growth wi
 
 Budget expiry and its stall or runaway states do not signal the child. The driver keeps observing it, and `worker-monitor` publishes the expiry and state changes for the Sonnet watcher to relay and the loop to decide whether to assign continued watching, write to the worker, or stop it explicitly. New drivers never publish `STALLED-KILLED` or `RUNAWAY-KILLED` and never write `kill-evidence.txt`; historical reports with those verdicts remain readable.
 
-A finished child is classified by its result: a successful turn above budget reports `OVER-BUDGET` at status 0, and a failed turn reports `FAILED` at status 1. A `SIGTERM` or `SIGINT` sent explicitly to the driver stops its child; a durable terminal result still determines the verdict and last message, while an unfinished child publishes `FAILED` at status 1. A boxed round stopped cooperatively by a placed `Stop: yes` letter ends `by-report-after-stop` after a successful worker report.
+A finished child is classified by its result: a successful turn above budget reports `OVER-BUDGET` at status 0, and a failed turn reports `FAILED` at status 1. A `SIGTERM`, `SIGINT`, `SIGHUP` or `SIGQUIT` sent to the driver stops its child; a durable terminal result still determines the verdict and last message, while an unfinished child publishes `FAILED` at status 1. A boxed round stopped cooperatively by a placed `Stop: yes` letter ends `by-report-after-stop` after a successful worker report.
 
 Every terminal line has this byte-stable agent-text shape:
 

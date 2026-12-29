@@ -6,6 +6,7 @@
 
 ```text
 superloop-install --map PATH [--root PATH] [--build-root PATH] [--shape-root PATH] [--registry PATH] [--destdir PATH] [--release-tag TAG --release-commit COMMIT] [--dry-run]
+superloop-install pages --installed FILE --source-root SOURCE [--build-root BUILD] --directory DIR --output FILE --repository NAME --release TAG --commit COMMIT --state clean|dirty|unknown
 superloop-install inventory --stage PATH --prefix PATH --repository NAME --source-commit COMMIT --report PATH
 superloop-install retire --old-inventory PATH --new-inventory PATH --prefix PATH [--destdir PATH] --recovery PATH --report PATH [--destination RELATIVE_PATH]...
 superloop-install retained-list --retained-root PATH
@@ -25,6 +26,43 @@ RUN-REPORT exit=STATUS wall=SECONDS.MILLISs verdict=VERDICT
 ```
 
 Successful target lines use `unchanged`, `new`, or `changed`. A staged build whose record domain differs from the map reports `domain-mismatch` with its byte state, and the summary counts it. A changed line names whether its `.pre-deploy` backup was planned or written, whether an older backup was replaced, and the matching outgoing and verified-backup SHA-256 digests. Identity, mode, and nanosecond mtime evidence contains only numeric filesystem metadata; target paths are deliberately identified by their one-based plan index. A refusal line names a stable class and reason without echoing a caller-supplied path, except that a registry refusal names the loop and root path. A plan-wide error also prints its primary class and reason even when no target index was assigned; target lines marked `plan_refused` do not replace that diagnostic. The summary counts each byte outcome and skipped loop, records dry-run state, map SHA-256, release identity and total wall time, and names the last completed step. Standard error is reserved for a failure that prevents publication of the owned standard-output report.
+
+## Find a page in the installed copy · `sec:rulebookinstall:installed-pages`
+
+Open `INDEX.md` under the documentation directory. In the tools, use `superloop-tools/docs/INDEX.md` under the configured data directory. Follow a link to read the page or look in the Source column to find its original name. Run `sha256sum 'guide/start here.md'` beside the index, substituting the linked path, and compare the first field with the digest beside that page. Anyone able to change both files can make them agree.
+
+To supply an index, declare one Meson custom target per directory. Install its output `INDEX.md` there and run it on each build. The tools give the writer their project name, the configured release tag or `unreleased`, the full source commit and the tree state at configuration. Reconfigure after changing the checkout. Use `unknown` when the state was not measured.
+
+In a project that installs pages with `install_data`, use this target.
+
+```meson
+git = find_program('git')
+root = meson.project_source_root()
+release = 'unreleased'
+commit = run_command(git, '-C', root, 'rev-parse', 'HEAD', check: true).stdout().strip()
+state = run_command(git, '-C', root, 'status', '--porcelain', '--untracked-files=all', check: true).stdout() == '' ? 'clean' : 'dirty'
+installer = find_program('superloop-install')
+page_dir = get_option('datadir') / 'doc' / 'example'
+custom_target('installed-pages',
+  output: 'INDEX.md',
+  command: [installer, 'pages',
+    '--installed', meson.global_build_root() / 'meson-info' / 'intro-installed.json',
+    '--source-root', meson.project_source_root(),
+    '--directory', get_option('prefix') / page_dir,
+    '--output', meson.current_build_dir() / 'INDEX.md',
+    '--repository', meson.project_name(), '--release', release,
+    '--commit', commit, '--state', state],
+  build_always_stale: true,
+  install: true, install_dir: page_dir, install_mode: 'rw-r--r--')
+```
+
+Choose a directory of native file copies. A directory installed at or above the selected root can hide individual files, so the writer refuses it. If one source is installed to two places, Meson lists only one of them. The other page is missing from the index and nothing refuses. The same happens in `intro-install_plan.json`. Use a distinct input for each destination. Give each index its own build subdirectory.
+
+For generated pages add `'--build-root', meson.global_build_root(),` to the command and `depends: [rendered],` to the index target, where `rendered` stands for every target that writes a page here. Meson runs them before the index. If you omit one, a repeat build can silently index the old bytes while installing the new page. The Source column names the generated file and its input when the target has just one source file. Give each page its own target to see its source. A page written by `configure_file` exists before the build. It needs no `depends` and its row names no input.
+
+In a subproject, use the outer build directory for both Meson metadata and generated files. The example uses `meson.global_build_root()` for this reason.
+
+The writer reads every selected source under the selected roots, sorts by installed path and reports `pages=N`. A missing file, unsafe path, duplicate destination or another input claiming `INDEX.md` stops the write with `pages_refused` and exit 1. Correct the installation declarations and rebuild. The digest covers the input bytes before staging. Install scripts and maps have their own destinations.
 
 ## Reviewed retirement · `sec:rulebookinstall:reviewed-retirement`
 

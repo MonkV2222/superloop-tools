@@ -7,7 +7,10 @@ pub mod agy;
 pub mod claude;
 pub mod codex;
 pub mod follow;
+mod launcher;
 pub mod status;
+
+pub(crate) use launcher::{Outside, owner_call};
 
 use std::ffi::OsString;
 use std::io::{self, Write as _};

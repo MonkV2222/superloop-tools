@@ -1,5 +1,12 @@
 #!/bin/sh
 set -eu
+if [ -f stop-test ]; then
+  if (exec 3<>/dev/tty) 2>/dev/null; then touch attached; fi
+  touch running
+  sleep 4
+  touch leaked
+  exit 1
+fi
 
 : "$ORACLE_ARGV" "$ORACLE_STDIN" "$ORACLE_CWD" "$ORACLE_ENV" "$ORACLE_MODE"
 

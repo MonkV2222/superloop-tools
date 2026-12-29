@@ -42,35 +42,52 @@ struct Settings {
     missing: Vec<String>,
     varied: Vec<String>,
     varied_lines: Vec<VariedLine>,
+    cleanup_roots: Vec<PathBuf>,
+    refused_roots: Vec<serde_json::Value>,
     locations: Vec<PathBuf>,
 }
 
 struct VariedLine {
     label: String,
     expected: String,
-    actual: Option<String>,
 }
 
-/// The home's first line carrying the varied label's key: after leading whitespace,
-/// `writable_roots` or `trust_level` followed by optional whitespace and `=`, or the
-/// `[projects."` header prefix, kept whole as spelled; `None` when no line carries the key.
-fn varied_line(label: &str, expected: &str, current: &str) -> VariedLine {
-    let prefix = match label {
-        "config-roots" => "writable_roots",
-        "config-project" => "[projects.\"",
-        "config-trust" => "trust_level",
-        _ => "",
+fn session_roots(source: &str) -> Result<Vec<Option<PathBuf>>> {
+    let value: toml::Value = toml::from_str(source).map_err(|_| "bound-roots-config-invalid")?;
+    let Some(table) = value.get("sandbox_workspace_write") else {
+        return Ok(Vec::new());
     };
-    let actual = current.lines().find(|line| {
-        line.trim_start()
-            .strip_prefix(prefix)
-            .is_some_and(|suffix| label == "config-project" || suffix.trim_start().starts_with('='))
-    });
-    VariedLine {
-        label: label.into(),
-        expected: expected.into(),
-        actual: actual.map(str::to_owned),
-    }
+    let sandbox = table.as_table().ok_or("bound-roots-config-shape")?;
+    let Some(roots) = sandbox.get("writable_roots") else {
+        return Ok(Vec::new());
+    };
+    Ok(roots
+        .as_array()
+        .ok_or("bound-roots-config-shape")?
+        .iter()
+        .map(|item| item.as_str().map(PathBuf::from))
+        .collect())
+}
+
+pub(crate) fn host_client_mode(home: &Path) -> Result<()> {
+    repair::SelectedHome::hold(home)
+        .map(drop)
+        .map_err(|reason| reason.replace("bound-roots-config-", "codex-view-home-"))
+}
+
+pub(crate) fn reading_snapshot(home: &Path, name: &str) -> Result<String> {
+    repair::SelectedHome::hold(home)?.private_reading(name)
+}
+
+pub(crate) fn catalogue_snapshot(home: &Path) -> Result<String> {
+    repair::SelectedHome::hold(home)?
+        .read("models_cache.json")?
+        .ok_or_else(|| "codex-catalogue-absent".into())
+}
+
+pub(crate) fn codex_roots(home: &Path) -> Result<Vec<Option<PathBuf>>> {
+    let held = repair::SelectedHome::hold(home)?;
+    session_roots(&held.read("config.toml")?.unwrap_or_default())
 }
 
 struct Node {
@@ -442,6 +459,8 @@ fn settings(args: &[String], verify: bool) -> Result<Settings> {
         missing,
         varied: Vec::new(),
         varied_lines: Vec::new(),
+        cleanup_roots: Vec::new(),
+        refused_roots: Vec::new(),
         locations: Vec::new(),
     })
 }
@@ -821,14 +840,28 @@ fn verify(mut settings: Settings) -> Result<(u8, String)> {
             settings.missing.push(label);
         }
     }
-    let current = text(&settings.home.join("config.toml"));
+    let folder = repair::SelectedHome::hold(&settings.home)?;
+    verify_config(&mut settings, &folder)?;
+    verify_ssh(&mut settings, &folder)?;
+    Ok(verification_report(&settings))
+}
+
+fn verify_config(settings: &mut Settings, folder: &repair::SelectedHome) -> Result<()> {
+    let current = match folder.read("config.toml") {
+        Ok(source) => source.unwrap_or_default(),
+        Err(reason) => {
+            refuse_list(settings, &reason);
+            return Ok(());
+        }
+    };
+    check_grants(settings, &current)?;
     if current
         .lines()
         .any(|line| line == "sandbox_mode = \"workspace-write\"")
     {
         settings.missing.push("config-sandbox-default".into());
     }
-    let expected = config(&settings);
+    let expected = config(settings);
     let labels = [
         "config-workspace-section",
         "config-network",
@@ -841,20 +874,55 @@ fn verify(mut settings: Settings) -> Result<(u8, String)> {
         if !current.lines().any(|existing| existing == line) {
             if matches!(label, "config-roots" | "config-project" | "config-trust") {
                 settings.varied.push(label.into());
-                settings
-                    .varied_lines
-                    .push(varied_line(label, line, &current));
+                settings.varied_lines.push(VariedLine {
+                    label: label.to_owned(),
+                    expected: line.to_owned(),
+                });
             } else {
                 settings.missing.push(label.into());
             }
         }
     }
-    verify_ssh(&mut settings)?;
-    Ok(verification_report(&settings))
+    Ok(())
 }
 
-fn verify_ssh(settings: &mut Settings) -> Result<()> {
-    let current = text(&settings.home.join("ssh_config"));
+fn refuse_list(settings: &mut Settings, category: &str) {
+    settings
+        .refused_roots
+        .push(json!({"path": null, "category": category}));
+}
+
+// A cleanup suggestion is never an instruction to remove a checkout.
+fn check_grants(settings: &mut Settings, current: &str) -> Result<()> {
+    let grants = match session_roots(current) {
+        Ok(grants) => grants,
+        Err(category) => {
+            refuse_list(settings, &category);
+            return Ok(());
+        }
+    };
+    let mut candidates = BTreeSet::new();
+    for (path, result) in
+        crate::driver::codex::assess_grants(&settings.owner, &settings.home, None, grants)?
+    {
+        match result {
+            Ok((_, true)) => {
+                candidates.extend(path);
+            }
+            Ok(_) => {}
+            Err(category) => {
+                settings
+                    .refused_roots
+                    .push(json!({"path": path, "category": category}));
+            }
+        }
+    }
+    settings.cleanup_roots = candidates.into_iter().collect();
+    Ok(())
+}
+
+fn verify_ssh(settings: &mut Settings, folder: &repair::SelectedHome) -> Result<()> {
+    let current = folder.read("ssh_config")?.unwrap_or_default();
     if header(settings)
         .lines()
         .any(|line| !current.lines().any(|existing| existing == line))
@@ -866,7 +934,7 @@ fn verify_ssh(settings: &mut Settings) -> Result<()> {
         .join("known_hosts.routes")
         .to_string_lossy()
         .into_owned();
-    if text(&settings.home.join("known_hosts.routes"))
+    if folder.read("known_hosts.routes")?.unwrap_or_default()
         != crate::routes::known_hosts(&settings.routes)
     {
         settings.missing.push("known-hosts".into());
@@ -896,6 +964,11 @@ fn verify_ssh(settings: &mut Settings) -> Result<()> {
 }
 
 fn verification_report(settings: &Settings) -> (u8, String) {
+    let cleanup = if settings.cleanup_roots.is_empty() {
+        String::new()
+    } else {
+        format!(",\"cleanup_roots\":{}", json!(settings.cleanup_roots))
+    };
     let location = if settings.locations.is_empty() {
         String::new()
     } else {
@@ -918,14 +991,20 @@ fn verification_report(settings: &Settings) -> (u8, String) {
     } else {
         ""
     };
+    let refused = if settings.refused_roots.is_empty() {
+        String::new()
+    } else {
+        format!(",\"refused_roots\":{}", json!(settings.refused_roots))
+    };
+    let ok = settings.missing.is_empty() && settings.refused_roots.is_empty();
     (
-        u8::from(!settings.missing.is_empty()),
+        u8::from(!ok),
         format!(
-            "{{\"loop\":{},\"home\":{},\"charter\":{},\"ok\":{},\"missing\":{},\"varied\":{},\"varied_lines\":{}{location}{observation}}}",
+            "{{\"loop\":{},\"home\":{},\"charter\":{},\"ok\":{},\"missing\":{},\"varied\":{},\"varied_lines\":{}{location}{observation}{cleanup}{refused}}}",
             json!(settings.name),
             json!(settings.home),
             json!(settings.charter),
-            settings.missing.is_empty(),
+            ok,
             json!(settings.missing),
             json!(settings.varied),
             json!(
@@ -935,7 +1014,7 @@ fn verification_report(settings: &Settings) -> (u8, String) {
                     .map(|line| json!({
                         "label": line.label,
                         "expected": line.expected,
-                        "actual": line.actual,
+                        "actual": null,
                     }))
                     .collect::<Vec<_>>()
             )
@@ -1018,12 +1097,6 @@ fn stage_home(settings: &Settings) -> Result<StagedHome> {
     }
 }
 
-fn codex_probe_advice(home: &str, probe: &str) -> String {
-    format!(
-        "Owner: sign in once in the canonical mode-0700 root with CODEX_HOME={home} superloop-runtime exec -- login; prepare again to bind the lane home, then probe with the roster's explicit model and effort:\nCODEX_HOME={home} superloop-runtime exec -- exec -m MODEL --effort EFFORT -C {probe} --skip-git-repo-check -s read-only 'Reply with the single word OK.' < /dev/null"
-    )
-}
-
 fn create(settings: &Settings, enrolled: bool) -> Result<String> {
     let staged = stage_home(settings)?;
     nix::sys::stat::mkdirat(&staged.directory, "keys", nix::sys::stat::Mode::S_IRWXU)
@@ -1093,20 +1166,12 @@ fn create(settings: &Settings, enrolled: bool) -> Result<String> {
         nix::fcntl::RenameFlags::RENAME_NOREPLACE,
     )
     .map_err(|e| e.to_string())?;
-    let quoted_home = format!(
-        "'{}'",
-        crate::credential::sign_in_dir(&settings.owner, &settings.name)
-            .to_string_lossy()
-            .replace('\'', "'\\''")
-    );
-    let probe =
-        std::env::var_os("TMPDIR").map_or_else(|| settings.owner.join(".cache/tmp"), PathBuf::from);
-    let quoted_probe = format!("'{}'", probe.to_string_lossy().replace('\'', "'\\''"));
     if !enrolled {
         let _written = writeln!(
             std::io::stderr().lock(),
-            "{}",
-            codex_probe_advice(&quoted_home, &quoted_probe)
+            "Owner: run superloop-lane prepare-signin-home --backend codex {} --owner-call login, then prepare again to bind the lane home. Probe from the private owner workspace with the roster's explicit model and effort:\nsuperloop-lane prepare-signin-home --backend codex {} --owner-call probe MODEL EFFORT",
+            settings.name,
+            settings.name,
         );
     }
     Ok(format!(
@@ -1196,11 +1261,69 @@ fn claude_overview() -> Result<(u8, String)> {
     Ok((status, rows.join("\n")))
 }
 
+fn outside_call(name: &str, words: &[String]) -> Result<(u8, String)> {
+    loop_home::validate_name(name).map_err(|_| "codex-outside-name")?;
+    let owner = crate::caller_home().map_err(|_| "codex-outside-account")?;
+    let registry = loop_home::load_registry(&loop_home::registry_path(None, &owner))
+        .map_err(|_| "codex-outside-registry")?;
+    let _row = registry
+        .row(name, &owner)
+        .map_err(|_| "codex-outside-registration")?;
+    let custody = crate::credential::sign_in_dir(&owner, name);
+    let held =
+        claude_fs::Directory::open(&owner, &custody, false).map_err(|_| "codex-outside-custody")?;
+    held.check_home().map_err(|_| "codex-outside-mode")?;
+    for leaf in [
+        "config.toml",
+        "AGENTS.md",
+        "AGENTS.override.md",
+        ".codex",
+        "hooks.json",
+        "skills",
+        "rules",
+        "plugins",
+        "profiles",
+    ] {
+        if held.metadata(leaf)?.is_some() {
+            return Err("codex-outside-nonempty-settings".into());
+        }
+    }
+    if let Some(meta) = held.metadata("auth.json")?
+        && (meta["kind"] != nix::libc::S_IFREG
+            || meta["owner"] != nix::unistd::Uid::effective().as_raw()
+            || meta["mode"] != 0o600)
+    {
+        return Err("codex-outside-auth-custody".into());
+    }
+    crate::driver::owner_call(&owner, &custody, words)?;
+    Ok((0, String::new()))
+}
+
+fn refuse_override(home: &Path) -> Result<()> {
+    let override_path = home.join("AGENTS.override.md");
+    match fs::symlink_metadata(&override_path) {
+        Ok(_) => Err(format!(
+            "codex-charter-override: {}: remove before preparation",
+            override_path.display()
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("codex-charter-override: {error}")),
+    }
+}
+
 /// Dispatch the sign-in preparation and inspection forms from the built lane binary.
 #[must_use]
 #[allow(clippy::too_many_lines)] // Preparation and its reported outcome use one owned path.
 pub fn command(args: &[String], check: bool) -> u8 {
     let result = (|| {
+        if !check
+            && let [flag, backend, name, call, words @ ..] = args
+            && flag == "--backend"
+            && backend == "codex"
+            && call == "--owner-call"
+        {
+            return outside_call(name, words);
+        }
         if check && args == ["--backend", "claude", "--all"] {
             return claude_overview();
         }
@@ -1228,17 +1351,7 @@ pub fn command(args: &[String], check: bool) -> u8 {
                 Err(error) => return Err(error.message().to_owned()),
             };
         validate_charter(&settings.charter)?;
-        let override_path = settings.home.join("AGENTS.override.md");
-        match fs::symlink_metadata(&override_path) {
-            Ok(_) => {
-                return Err(format!(
-                    "codex-charter-override: {}: remove before preparation",
-                    override_path.display()
-                ));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("codex-charter-override: {error}")),
-        }
+        refuse_override(&settings.home)?;
         let expected = lane_home(&settings.owner, &settings.name);
         if settings.home != expected {
             return Err(format!(
@@ -1321,60 +1434,4 @@ pub(crate) fn claude_home(owner: &Path, name: &str) -> PathBuf {
 #[must_use]
 pub fn agy_home(owner: &Path, loop_name: &str) -> PathBuf {
     owner.join(".config/loops").join(loop_name).join("agy")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::varied_line;
-
-    /// The ordinary Codex probe retains the 0.34.0 effort flag.
-    /// ´test:unit:ordinary-codex-probe-keeps-effort-flag´
-    #[test]
-    fn ordinary_codex_probe_keeps_effort_flag() {
-        let line = super::codex_probe_advice("'/owner/codex'", "'/owner/tmp'");
-        assert!(line.contains("exec -m MODEL --effort EFFORT -C '/owner/tmp'"));
-        assert!(!line.contains("model_reasoning_effort"));
-    }
-
-    /// # Panics
-    /// Panics only if a varied line loses its original spelling or matches another key.
-    /// ´test:unit:varied-line-matches-the-key-and-preserves-the-whole-line´
-    #[test]
-    fn varied_line_matches_the_key_and_preserves_the_whole_line() {
-        let actual = "writable_roots = [\"/lane/clone\"] # owner roots";
-        let detail = varied_line("config-roots", "writable_roots = []", actual);
-        assert_eq!(detail.label, "config-roots");
-        assert_eq!(detail.expected, "writable_roots = []");
-        assert_eq!(detail.actual.as_deref(), Some(actual));
-        let indented = "  writable_roots = [\"/x\"]";
-        assert_eq!(
-            varied_line("config-roots", "writable_roots = []", indented)
-                .actual
-                .as_deref(),
-            Some(indented)
-        );
-        assert!(
-            varied_line(
-                "config-roots",
-                "writable_roots = []",
-                "writable_roots_extra = []"
-            )
-            .actual
-            .is_none()
-        );
-        let header = "[projects.\"/lane/clone\"] # owner project";
-        assert_eq!(
-            varied_line("config-project", "[projects.\"/project\"]", header)
-                .actual
-                .as_deref(),
-            Some(header)
-        );
-        let trust = "trust_level = \"untrusted\"";
-        assert_eq!(
-            varied_line("config-trust", "trust_level = \"trusted\"", trust)
-                .actual
-                .as_deref(),
-            Some(trust)
-        );
-    }
 }

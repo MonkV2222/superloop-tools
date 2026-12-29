@@ -3546,3 +3546,27 @@ fn claude_rollback_restores_completed_snapshot() {
         original
     );
 }
+
+#[path = "../support/client_stop.rs"]
+mod client_stop;
+
+/// # Panics
+/// Panics if closing the terminal or killing the driver leaves work executing.
+/// ´test:integration:claude-session-ends-with-driver´
+#[test]
+fn claude_session_ends_with_driver() {
+    for action in ["kill", "hangup", "nohup"] {
+        let fixture = support::Harness::new(action);
+        let mut launch = fixture.command();
+        launch.current_dir(fixture.worktree());
+        std::fs::write(
+            launch
+                .get_current_dir()
+                .expect("checkout")
+                .join("stop-test"),
+            b"",
+        )
+        .expect("arm client");
+        client_stop::exercise(&launch, action);
+    }
+}

@@ -492,6 +492,36 @@ fn copy_success_publishes_target_summary_and_terminal_report() {
     .expect("map bytes");
 
     let output = command()
+        .env_remove("HOME")
+        .current_dir(&repository)
+        .arg("--map")
+        .arg(&map)
+        .arg("--destdir")
+        .arg(&root)
+        .output()
+        .expect("stage absolute map without a home");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        std::fs::read(root.join("srv/example/example-user/harness/target.md")).unwrap(),
+        b"candidate\n"
+    );
+
+    let home_map = fixture.path().join("home.toml");
+    let absolute = std::fs::read_to_string(&map).expect("absolute map");
+    std::fs::write(&home_map, absolute.replace("/srv/example", "~/example")).expect("home map");
+    let refused = command()
+        .env_remove("HOME")
+        .current_dir(&repository)
+        .arg("--map")
+        .arg(&home_map)
+        .arg("--destdir")
+        .arg(&root)
+        .output()
+        .expect("try a home map without a home");
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stdout).contains("invalid_root"));
+
+    let output = command()
         .current_dir(&repository)
         .arg("--map")
         .arg(&map)

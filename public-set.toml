@@ -61,6 +61,9 @@ pattern = "SECURITY.md"
 pattern = "Cargo.toml"
 
 [[include.rows]]
+pattern = "clippy.toml"
+
+[[include.rows]]
 pattern = "LICENSE-CODE"
 
 [[include.rows]]
@@ -761,6 +764,9 @@ pattern = "packages/loop-home/src/verify.rs"
 
 [[include.rows]]
 pattern = "packages/loop-home/src/waits.rs"
+
+[[include.rows]]
+pattern = "packages/loop-home/src/worker_view.rs"
 
 [[include.rows]]
 pattern = "packages/loop-home/src/workers_settings.rs"
@@ -2275,6 +2281,9 @@ pattern = "packages/superloop-install/src/bin/superloop-install.rs"
 pattern = "packages/superloop-install/src/lib.rs"
 
 [[include.rows]]
+pattern = "packages/superloop-install/src/pages.rs"
+
+[[include.rows]]
 pattern = "packages/superloop-install/src/retirement.rs"
 
 [[include.rows]]
@@ -2494,6 +2503,9 @@ pattern = "packages/superloop-lane/src/driver/codex/entry.rs"
 pattern = "packages/superloop-lane/src/driver/codex/mod.rs"
 
 [[include.rows]]
+pattern = "packages/superloop-lane/src/driver/codex/view.rs"
+
+[[include.rows]]
 pattern = "packages/superloop-lane/src/driver/follow/README.md"
 
 [[include.rows]]
@@ -2504,6 +2516,9 @@ pattern = "packages/superloop-lane/src/driver/follow/mod.rs"
 
 [[include.rows]]
 pattern = "packages/superloop-lane/src/driver/follow/tests/mod.rs"
+
+[[include.rows]]
+pattern = "packages/superloop-lane/src/driver/launcher.rs"
 
 [[include.rows]]
 pattern = "packages/superloop-lane/src/driver/mod.rs"
@@ -2900,6 +2915,9 @@ pattern = "packages/superloop-lane/tests/bound_roots_contract.rs"
 
 [[include.rows]]
 pattern = "packages/superloop-lane/tests/census_entry.rs"
+
+[[include.rows]]
+pattern = "packages/superloop-lane/tests/claude_pool_fixture.sh"
 
 [[include.rows]]
 pattern = "packages/superloop-lane/tests/claude_pool_import_mapped.sh"
@@ -3425,6 +3443,12 @@ pattern = "packages/superloop-lane/tests/routes_contract.rs"
 
 [[include.rows]]
 pattern = "packages/superloop-lane/tests/signin_home_contract.rs"
+
+[[include.rows]]
+pattern = "packages/superloop-lane/tests/support/client_stop.rs"
+
+[[include.rows]]
+pattern = "packages/superloop-lane/tests/support/grant_cases.rs"
 
 [[include.rows]]
 pattern = "packages/superloop-lane/tests/support/entry.rs"

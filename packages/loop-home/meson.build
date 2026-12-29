@@ -82,6 +82,7 @@ pkg_loop_home_rust = files(
   'src/verify.rs',
   'src/waits.rs',
   'src/workers_settings.rs',
+  'src/worker_view.rs',
   'tests/door_entry.rs',
   'tests/driver_host.rs',
   'tests/reply_custody.rs',

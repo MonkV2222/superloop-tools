@@ -19,9 +19,13 @@ use lane_lifecycle::{
     top_level_string_value, top_level_u64_value, value_after_key,
 };
 
+mod view;
+
 /// Codex CLI command and event-stream backend.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct CodexBackend;
+#[derive(Debug, Default)]
+pub struct CodexBackend {
+    proof: std::sync::Mutex<Option<super::launcher::Proof>>,
+}
 
 fn admission_evidence(admission: &crate::credential::HostAccessAdmission) -> serde_json::Value {
     serde_json::json!({
@@ -94,12 +98,233 @@ fn provider_auth_error(events: &[u8]) -> bool {
     })
 }
 
-fn record_bound_roots(config: &Config, run_dir: &Path) -> Result<(), String> {
-    let mut roots = std::collections::BTreeSet::new();
+// This runs on every command construction, including capacity retries.
+fn host_projection(
+    codex_home: &Path,
+    run_dir: &Path,
+    budget: u64,
+) -> Result<Option<Vec<u8>>, String> {
+    let own_config = managed_codex_config(codex_home);
+    let registered_config = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .and_then(|owner| {
+            let runs = run_dir.parent()?;
+            super::registered_priority_loop(&owner, runs)
+                .ok()
+                .map(|name| owner.join(".config/loops").join(name))
+        });
+    let registered_shared = registered_config
+        .as_deref()
+        .map(shared_home_required)
+        .transpose()?
+        .unwrap_or(false);
+    let own_shared = own_config
+        .map(shared_home_required)
+        .transpose()?
+        .unwrap_or(false);
+    if registered_shared || own_shared {
+        let selected_config = registered_config.as_deref().or(own_config);
+        let owner = selected_config
+            .and_then(|config| config.ancestors().nth(3))
+            .ok_or("sign-in-unavailable: managed owner home is absent")?;
+        check_assigned_registry(codex_home, run_dir, owner)?;
+        let admission = crate::credential::admit_host_access(codex_home, budget)
+            .map_err(|error| error.line())?
+            .ok_or(
+                "sign-in-unavailable: assignment changed during admission; resume after repair",
+            )?;
+        let evidence = admission_evidence(&admission);
+        let bytes =
+            serde_json::to_vec(&evidence).map_err(|_| "codex-access-evidence: encoding failed")?;
+        // This replaces the last attempt. A per-attempt history would retain
+        // earlier admissions but needs matching resume rollback and archival.
+        fs::write(run_dir.join("codex-access-admission.json"), bytes)
+            .map_err(|_| "codex-access-evidence: record cannot be written")?;
+        if let Some(warning) = admission.warning {
+            writeln!(std::io::stderr().lock(), "codex-lane: {warning}")
+                .map_err(|_| "codex-access-warning: diagnostic cannot be written")?;
+        }
+        return Ok(Some(admission.projection));
+    }
+    Ok(None)
+}
+
+fn same_home(first: &Path, second: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    first == second
+        || fs::metadata(first).is_ok_and(|a| {
+            fs::metadata(second).is_ok_and(|b| (a.dev(), a.ino()) == (b.dev(), b.ino()))
+        })
+}
+
+pub(crate) fn loop_places(
+    owner: &Path,
+    runs: Option<&Path>,
+    home: &Path,
+) -> (Option<String>, Vec<PathBuf>) {
+    let source = std::env::var_os("ENTER_LOOP_REGISTRY");
+    let index = loop_home::registry_path(source.as_deref(), owner);
+    let Ok(table) = loop_home::load_registry(&index) else {
+        return (None, Vec::new());
+    };
+    let rows = table.rows(owner);
+    let name = runs
+        .and_then(|path| table.matching_runs_root(owner, path).ok())
+        .or_else(|| {
+            rows.iter()
+                .find(|row| same_home(&crate::signin_home::lane_home(owner, &row.name), home))
+                .map(|row| row.name.clone())
+        });
+    let mut foreign = Vec::new();
+    for row in rows {
+        if Some(row.name.as_str()) != name.as_deref() {
+            if let Some(custom) = table.runs_root(&row.name) {
+                foreign.push(custom.to_owned());
+            }
+            foreign.extend([
+                row.launch,
+                row.home,
+                owner.join(".config/loops").join(&row.name),
+                owner.join(".cache/loops").join(&row.name),
+            ]);
+        }
+    }
+    let physical = foreign
+        .iter()
+        .filter_map(|path| resolved_root(path).ok())
+        .collect::<Vec<_>>();
+    foreign.extend(physical);
+    (name, foreign)
+}
+
+pub(crate) fn classify(
+    owner: &Path,
+    home: &Path,
+    places: &(Option<String>, Vec<PathBuf>),
+    path: &Path,
+) -> Result<loop_home::worker_view::Grant, String> {
+    let (name, foreign) = places;
+    let kind = loop_home::worker_view::session_grant(owner, name.as_deref(), path, foreign);
+    if !owner.starts_with(path)
+        && (home.starts_with(path) || path.starts_with(home))
+        && !matches!(kind, Err("other-loop" | "traversal" | "relative"))
+    {
+        return Err("bound-roots-config-client".into());
+    }
+    kind.map_err(|reason| format!("bound-roots-config-{reason}"))
+}
+
+// A removed checkout can still have a redirected parent.
+pub(crate) fn resolved_root(path: &Path) -> Result<PathBuf, String> {
+    for parent in path.ancestors() {
+        match parent.canonicalize() {
+            Ok(base) if path == parent => return Ok(base),
+            Ok(base) => {
+                let tail = path
+                    .strip_prefix(parent)
+                    .map_err(|_| "bound-roots-config-resolve")?;
+                return Ok(base.join(tail));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if parent.symlink_metadata().is_ok() {
+                    return Err("bound-roots-config-dangling".into());
+                }
+            }
+            Err(_) => return Err("bound-roots-config-resolve".into()),
+        }
+    }
+    Err("bound-roots-config-resolve".into())
+}
+
+// Dispatch selects the loop. A session can retain many earlier lane grants.
+fn session_grants(
+    home: &Path,
+    run_dir: &Path,
+    roots: &mut std::collections::BTreeSet<String>,
+) -> Result<(), String> {
+    let grants = crate::signin_home::codex_roots(home)?;
+    if grants.is_empty() {
+        return Ok(());
+    }
+    let owner = crate::caller_home().map_err(|_| "bound-roots-config-account")?;
+    let runs = run_dir.parent().ok_or("bound-roots-config-runs")?;
+    for (path, result) in assess_grants(&owner, home, Some(runs), grants)? {
+        let (target, _) = result?;
+        for entry in [target, path.ok_or("bound-roots-config-shape")?] {
+            roots.insert(
+                entry
+                    .into_os_string()
+                    .into_string()
+                    .map_err(|_| "bound-roots-config-encoding")?,
+            );
+        }
+    }
+    Ok(())
+}
+
+type Assessment = (Option<PathBuf>, Result<(PathBuf, bool), String>);
+
+pub(crate) fn assess_grants(
+    owner: &Path,
+    home: &Path,
+    runs: Option<&Path>,
+    grants: Vec<Option<PathBuf>>,
+) -> Result<Vec<Assessment>, String> {
+    use loop_home::worker_view::Grant;
+
+    let places = loop_places(owner, runs, home);
+    let account = owner
+        .canonicalize()
+        .map_err(|_| "bound-roots-config-account")?;
+    let client = home
+        .canonicalize()
+        .map_err(|_| "bound-roots-config-client")?;
+    let assess = |path: &Path| -> Result<(PathBuf, bool), String> {
+        let kind = classify(owner, home, &places, path)?;
+        let target = resolved_root(path)?;
+        let physical = classify(&account, &client, &places, &target)?;
+        target.to_str().ok_or("bound-roots-config-encoding")?;
+        let cleanup = kind == Grant::Retained
+            || physical == Grant::Retained
+            || !target
+                .try_exists()
+                .map_err(|_| "bound-roots-config-resolve")?;
+        Ok((target, cleanup))
+    };
+    Ok(grants
+        .into_iter()
+        .map(|path| {
+            let result = path
+                .as_deref()
+                .map_or_else(|| Err("bound-roots-config-shape".into()), assess);
+            (path, result)
+        })
+        .collect())
+}
+
+fn record_bound_roots(
+    config: &Config,
+    run_dir: &Path,
+    home: &Path,
+    dispatch: Option<Vec<PathBuf>>,
+) -> Result<(), String> {
     let path = run_dir.join("bound-roots.json");
+    if let Some(dispatched) = dispatch {
+        return record_dispatch(run_dir, &path, dispatched);
+    }
+    let mut roots = std::collections::BTreeSet::new();
+    prior_roots(&path, &mut roots)?;
+    let checkout = std::path::absolute(config.workdir())
+        .map_err(|error| format!("bound-roots-workdir: {error}"))?;
+    session_grants(home, run_dir, &mut roots)?;
+    roots.insert(checkout.to_str().ok_or("bound-roots-workdir")?.to_owned());
+    write_record(run_dir, &path, &roots)
+}
+
+fn prior_roots(path: &Path, roots: &mut std::collections::BTreeSet<String>) -> Result<(), String> {
     if path.exists() {
         let prior: serde_json::Value = serde_json::from_slice(
-            &fs::read(&path).map_err(|error| format!("bound-roots-read: {error}"))?,
+            &fs::read(path).map_err(|error| format!("bound-roots-read: {error}"))?,
         )
         .map_err(|error| format!("bound-roots-read: {error}"))?;
         let object = prior.as_object().ok_or("bound-roots-shape")?;
@@ -114,34 +339,27 @@ fn record_bound_roots(config: &Config, run_dir: &Path) -> Result<(), String> {
             roots.insert(root.to_owned());
         }
     }
-    let home = CodexBackend.config_dir();
-    if let Some(home) = home {
-        let source = match fs::read_to_string(home.join("config.toml")) {
-            Ok(source) => source,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(error) => return Err(format!("bound-roots-config: {error}")),
-        };
-        let value: toml::Value =
-            toml::from_str(&source).map_err(|error| format!("bound-roots-config: {error}"))?;
-        if let Some(configured) = value
-            .get("sandbox_workspace_write")
-            .and_then(|table| table.get("writable_roots"))
-        {
-            for root in configured.as_array().ok_or("bound-roots-config-shape")? {
-                let root = root.as_str().ok_or("bound-roots-config-shape")?;
-                if !Path::new(root).is_absolute() {
-                    return Err("bound-roots-config-relative".into());
-                }
-                roots.insert(root.to_owned());
-            }
-        }
+    Ok(())
+}
+
+fn record_dispatch(run_dir: &Path, path: &Path, dispatch: Vec<PathBuf>) -> Result<(), String> {
+    let mut roots = std::collections::BTreeSet::new();
+    prior_roots(path, &mut roots)?;
+    for root in dispatch {
+        roots.insert(
+            root.into_os_string()
+                .into_string()
+                .map_err(|_| "bound-roots-workdir")?,
+        );
     }
-    roots.insert(
-        std::path::absolute(config.workdir())
-            .map_err(|error| format!("bound-roots-workdir: {error}"))?
-            .to_string_lossy()
-            .into_owned(),
-    );
+    write_record(run_dir, path, &roots)
+}
+
+fn write_record(
+    run_dir: &Path,
+    path: &Path,
+    roots: &std::collections::BTreeSet<String>,
+) -> Result<(), String> {
     let record = serde_json::json!({"schema":1,"roots":roots});
     let bytes =
         serde_json::to_vec(&record).map_err(|error| format!("bound-roots-write: {error}"))?;
@@ -195,6 +413,10 @@ fn runtime_environment(bytes: &[u8]) -> Result<Vec<(String, String)>, String> {
 }
 
 impl Backend for CodexBackend {
+    fn isolate_process_group(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> &'static str {
         "codex-lane"
     }
@@ -206,13 +428,20 @@ impl Backend for CodexBackend {
     }
 
     fn program(&self) -> Option<OsString> {
-        lane_lifecycle::execution_settings::command("codex")
-            .ok()
-            .map(|command| command.get_program().to_owned())
+        super::launcher::Client::Codex.program()
     }
 
     fn execution_evidence(&self) -> Result<Option<serde_json::Value>, String> {
-        lane_lifecycle::execution_settings::evidence("codex").map(Some)
+        let mut evidence = lane_lifecycle::execution_settings::evidence("codex")?;
+        if !self.boxed_runtime() {
+            let route = if super::launcher::codex()?.host_view() {
+                "view"
+            } else {
+                "legacy"
+            };
+            evidence["codex_route"] = serde_json::Value::from(route);
+        }
+        Ok(Some(evidence))
     }
 
     fn boxed_runtime(&self) -> bool {
@@ -244,7 +473,7 @@ impl Backend for CodexBackend {
         }
     }
 
-    fn command(&self, config: &Config, run_dir: &Path) -> Result<Command, String> {
+    fn command(&self, config: &Config, run_dir: &Path) -> Result<lane_lifecycle::Prepared, String> {
         if self.boxed_runtime() {
             let run_root = std::env::var_os("LANE_RUN_DIR")
                 .ok_or("LANE_RUN_DIR is absent for boxed runtime")?;
@@ -278,52 +507,19 @@ impl Backend for CodexBackend {
                 runtime_environment(&environment_bytes)
                     .map_err(|error| format!("{}: {error}", environment_path.display()))?,
             );
-            return Ok(command);
+            return Ok(super::launcher::prepare_transport(command));
         }
         let codex_home = self
             .config_dir()
             .ok_or("CODEX_HOME is required for a host Codex start or resume")?;
-        let own_config = managed_codex_config(&codex_home);
-        let registered_config = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .and_then(|owner| {
-                let runs = run_dir.parent()?;
-                super::registered_priority_loop(&owner, runs)
-                    .ok()
-                    .map(|name| owner.join(".config/loops").join(name))
-            });
-        let registered_shared = registered_config
-            .as_deref()
-            .map(shared_home_required)
-            .transpose()?
-            .unwrap_or(false);
-        let own_shared = own_config
-            .map(shared_home_required)
-            .transpose()?
-            .unwrap_or(false);
-        if registered_shared || own_shared {
-            let selected_config = registered_config.as_deref().or(own_config);
-            let owner = selected_config
-                .and_then(|config| config.ancestors().nth(3))
-                .ok_or("sign-in-unavailable: managed owner home is absent")?;
-            check_assigned_registry(&codex_home, run_dir, owner)?;
-            if let Some(admission) =
-                crate::credential::admit_host_access(&codex_home, config.budget())
-                    .map_err(|error| error.line())?
-            {
-                let evidence = admission_evidence(&admission);
-                let bytes = serde_json::to_vec(&evidence)
-                    .map_err(|_| "codex-access-evidence: encoding failed")?;
-                fs::write(run_dir.join("codex-access-admission.json"), bytes)
-                    .map_err(|_| "codex-access-evidence: record cannot be written")?;
-                if let Some(warning) = admission.warning {
-                    writeln!(std::io::stderr().lock(), "codex-lane: {warning}")
-                        .map_err(|_| "codex-access-warning: diagnostic cannot be written")?;
-                }
-            }
+        let projection = host_projection(&codex_home, run_dir, config.budget())?;
+        let mut command = super::launcher::codex()?;
+        if command.host_view() {
+            let (client, proof) = view::turn(config, run_dir, &codex_home, projection.as_deref())?;
+            *self.proof.lock().map_err(|_| "codex-view-lock")? = Some(proof);
+            return Ok(client);
         }
-        record_bound_roots(config, run_dir)?;
-        let mut command = lane_lifecycle::execution_settings::command("codex")?;
+        record_bound_roots(config, run_dir, &codex_home, None)?;
         command
             .args(["exec", "--json", "--skip-git-repo-check"])
             .arg("-C")
@@ -343,6 +539,14 @@ impl Backend for CodexBackend {
         }
         command.arg("-");
         Ok(command)
+    }
+
+    fn confirm_spawn(&self) -> Result<(), String> {
+        let proof = self.proof.lock().map_err(|_| "codex-view-lock")?.take();
+        if let Some(proof) = proof {
+            view::confirm(proof)?;
+        }
+        Ok(())
     }
 
     fn observe_usage(
@@ -572,14 +776,14 @@ where
     A: Into<OsString>,
 {
     let mut config = lane_lifecycle::parse_args(arguments)?;
-    lane_lifecycle::validate_resume(&CodexBackend, &mut config)?;
+    lane_lifecycle::validate_resume(&CodexBackend::default(), &mut config)?;
     Ok(config)
 }
 
 /// Execute one Codex lane step and settle its durable marker.
 #[must_use]
 pub fn execute(config: &Config, prompt: &[u8]) -> LaneResult {
-    lane_lifecycle::execute(&CodexBackend, config, prompt)
+    lane_lifecycle::execute(&CodexBackend::default(), config, prompt)
 }
 
 fn catalogue_error(reason: &str) -> (&'static str, String) {
@@ -624,33 +828,12 @@ pub(crate) fn resolve_series(
 }
 
 fn read_catalogue(home: &Path) -> Result<Catalogue, (&'static str, String)> {
-    use std::os::unix::fs::OpenOptionsExt as _;
-
-    const LIMIT: u64 = 4 * 1024 * 1024;
-    let path = home.join("models_cache.json");
-    let refusal = |reason: &str| catalogue_error(&format!("{}: {reason}", path.display()));
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
-        .open(&path)
-        .map_err(|error| refusal(&error.to_string()))?;
-    let metadata = file
-        .metadata()
-        .map_err(|error| refusal(&error.to_string()))?;
-    if !metadata.is_file() {
-        return Err(refusal("not a regular file"));
-    }
-    if metadata.len() > LIMIT {
-        return Err(refusal("file exceeds 4 MiB"));
-    }
-    let mut bytes = Vec::new();
-    file.take(LIMIT)
-        .read_to_end(&mut bytes)
-        .map_err(|error| refusal(&error.to_string()))?;
+    let source = crate::signin_home::catalogue_snapshot(home)
+        .map_err(|_| catalogue_error("codex-catalogue-read: selected cache unavailable"))?;
     let cache: Catalogue =
-        serde_json::from_slice(&bytes).map_err(|error| refusal(&error.to_string()))?;
+        serde_json::from_str(&source).map_err(|_| catalogue_error("codex-catalogue-invalid"))?;
     if lane_lifecycle::parse_utc_instant(&cache.fetched_at).is_none() {
-        return Err(refusal("invalid UTC fetched_at"));
+        return Err(catalogue_error("invalid UTC fetched_at"));
     }
     Ok(cache)
 }
@@ -724,25 +907,10 @@ fn publish_newer(home: &Path, reading: &Reading, bytes: &[u8]) {
 }
 
 fn snapshot(home: &Path) -> Reading {
-    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
-
-    let Ok(file) = File::options()
-        .read(true)
-        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
-        .open(home.join(READING))
-    else {
+    let Ok(data) = crate::signin_home::reading_snapshot(home, READING) else {
         return Reading::default();
     };
-    if !file.metadata().is_ok_and(|meta| {
-        meta.is_file()
-            && meta.uid() == nix::unistd::Uid::effective().as_raw()
-            && meta.mode() & 0o777 == 0o600
-            && meta.nlink() == 1
-            && meta.len() <= 65536
-    }) {
-        return Reading::default();
-    }
-    let mut reading: Reading = serde_json::from_reader(file.take(65536)).unwrap_or_default();
+    let mut reading: Reading = serde_json::from_str(&data).unwrap_or_default();
     let now = current_stamp();
     reading
         .windows
@@ -1071,11 +1239,12 @@ mod tests {
     /// ´test:unit:codex-provider-auth-refusal-has-its-own-cause´
     #[test]
     fn codex_provider_auth_refusal_has_its_own_cause() {
+        let backend = CodexBackend::default();
         assert_eq!(
-            CodexBackend.refusal_token("sign-in-unavailable: local access absent"),
+            backend.refusal_token("sign-in-unavailable: local access absent"),
             Some("sign-in-unavailable".into())
         );
-        let remedy = CodexBackend
+        let remedy = backend
             .sign_in_rejection_notice()
             .expect("enrolled provider remedy");
         assert!(remedy.contains("This attempt ended without a result. Work it did may stand."));
@@ -1091,13 +1260,13 @@ mod tests {
             br#"{"type":"item.completed","message":"sign in again"}"#
         ));
         let run = tempfile::tempdir().expect("run directory");
-        assert!(!CodexBackend.sign_in_rejected(
+        assert!(!backend.sign_in_rejected(
             br#"{"type":"turn.failed","error":{"message":"sign in again"}}"#,
             run.path(),
         ));
         std::fs::write(run.path().join("codex-access-admission.json"), b"{}")
             .expect("current step admission evidence");
-        assert!(CodexBackend.sign_in_rejected(
+        assert!(backend.sign_in_rejected(
             br#"{"type":"turn.failed","error":{"message":"sign in again"}}"#,
             run.path(),
         ));
@@ -1110,15 +1279,49 @@ mod tests {
     #[test]
     fn codex_admission_evidence_holds_only_member_and_dates() {
         let record = admission_evidence(&crate::credential::HostAccessAdmission {
+            projection: b"synthetic-client-only".to_vec(),
             member: "amber".into(),
             issue: 1_800_000_000,
             expires: 1_800_432_000,
             warning: None,
         });
+        assert!(!record.to_string().contains("synthetic-client-only"));
         assert_eq!(record["member"], "amber");
         assert_eq!(record["issued_unix"], 1_800_000_000);
         assert_eq!(record["expires_unix"], 1_800_432_000);
         assert_eq!(record.as_object().expect("object").len(), 6);
+    }
+
+    /// # Panics
+    /// Panics if a stale worker list changes a dispatched grant or erases prior evidence.
+    /// ´test:unit:codex-view-ledger-keeps-evidence-without-regranting´
+    #[test]
+    fn codex_view_ledger_keeps_evidence_without_regranting() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("private fixture");
+        let run = tmp.path().join("step");
+        let home = tmp.path().join("worker");
+        fs::create_dir(&run).expect("run");
+        fs::create_dir(&home).expect("home");
+        let settings = home.join("config.toml");
+        let marker = "[sandbox_workspace_write]\nwritable_roots = ['/planted']\n";
+        fs::write(&settings, marker).expect("synthetic grant");
+        let ledger = run.join("bound-roots.json");
+        let first = serde_json::json!({"schema":1,"roots":["/historical"]});
+        fs::write(&ledger, first.to_string()).expect("prior evidence");
+        super::record_dispatch(&run, &ledger, vec![std::path::PathBuf::from("/selected")])
+            .expect("record dispatch");
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(ledger).expect("record")).expect("JSON");
+        assert_eq!(
+            saved["roots"],
+            serde_json::json!(["/historical", "/selected"])
+        );
+        assert_eq!(
+            fs::read_to_string(settings).expect("preserved list"),
+            marker
+        );
     }
 
     /// ´test:unit:boxed-command-keeps-every-planned-argument-and-refuses-broken-records´
@@ -1168,7 +1371,7 @@ mod tests {
     /// ´test:unit:only-a-model-capacity-error-is-retryable´
     #[test]
     fn only_a_model_capacity_error_is_retryable() {
-        let backend = CodexBackend;
+        let backend = CodexBackend::default();
         assert!(backend.retryable_capacity(
             b"{\"type\":\"error\",\"message\":\"The selected model is at capacity\"}\n"
         ));
@@ -1194,7 +1397,7 @@ mod tests {
     /// ´test:unit:codex-exec-usage-never-claims-a-context-window´
     #[test]
     fn codex_exec_usage_never_claims_a_context_window() {
-        let backend = CodexBackend;
+        let backend = CodexBackend::default();
         for (event, reason) in [
             (TURN_COMPLETED, "window-unreported"),
             (r#"{"type":"turn.completed"}"#, "usage-absent"),
@@ -1230,17 +1433,17 @@ mod tests {
         let completed = format!("{message}\n{TURN_COMPLETED}\n");
         let failed = format!("{message}\n{TURN_FAILED}\n");
 
-        let terminal = CodexBackend
+        let terminal = CodexBackend::default()
             .terminal_result(completed.as_bytes())
             .expect("terminal result");
         assert!(!terminal.is_error());
         assert_eq!(terminal.duration_ms(), None);
         assert_eq!(
-            CodexBackend.last_message(completed.as_bytes()),
+            CodexBackend::default().last_message(completed.as_bytes()),
             Some(b"final answer".to_vec())
         );
 
-        let terminal = CodexBackend
+        let terminal = CodexBackend::default()
             .terminal_result(failed.as_bytes())
             .expect("terminal result");
         assert!(terminal.is_error());
@@ -1254,7 +1457,11 @@ mod tests {
             serde_json::json!({"type":"turn.failed","error":{"message":message}}).to_string() + "\n"
         };
         let stop = failed("You've hit your usage limit. Try again at 9:58 PM.");
-        assert!(CodexBackend.rate_limit_rejection(stop.as_bytes()).is_some());
+        assert!(
+            CodexBackend::default()
+                .rate_limit_rejection(stop.as_bytes())
+                .is_some()
+        );
         for events in [
             failed("You've hit your usage limit for MODEL."),
             failed("429 after retries"),
@@ -1266,7 +1473,7 @@ mod tests {
             serde_json::json!({"type":"item.completed","item":{"text":stop}}).to_string() + "\n",
         ] {
             assert!(
-                CodexBackend
+                CodexBackend::default()
                     .rate_limit_rejection(events.as_bytes())
                     .is_none()
             );
@@ -1380,12 +1587,15 @@ mod tests {
         );
 
         assert_eq!(
-            CodexBackend.last_message(events),
+            CodexBackend::default().last_message(events),
             Some(b"final answer".to_vec())
         );
-        assert_eq!(CodexBackend.terminal_result(events), None);
-        assert_eq!(CodexBackend.terminal_result(interrupted.as_bytes()), None);
-        assert_eq!(CodexBackend.terminal_result(b""), None);
+        assert_eq!(CodexBackend::default().terminal_result(events), None);
+        assert_eq!(
+            CodexBackend::default().terminal_result(interrupted.as_bytes()),
+            None
+        );
+        assert_eq!(CodexBackend::default().terminal_result(b""), None);
     }
 }
 

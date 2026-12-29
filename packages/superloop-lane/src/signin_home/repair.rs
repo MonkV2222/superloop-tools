@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{Read as _, Write as _};
-use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
 fn open(owner: &Path, path: &Path, create: bool) -> Result<Directory> {
@@ -61,8 +61,24 @@ pub(super) fn existing_key(home: &Path, owner: &Path, nodes: &[Node]) -> Result<
 }
 
 fn read(home: &Directory, name: &str) -> Result<Option<String>> {
+    read_beneath(&*home.file, name)
+}
+
+// Keep the administrator's edit policy separate from the launch policy.
+fn read_beneath(home: &impl std::os::fd::AsFd, name: &str) -> Result<Option<String>> {
+    let Some(file) = leaf(home, name)? else {
+        return Ok(None);
+    };
+    let metadata = file.metadata().map_err(|_| "bound-roots-config-stat")?;
+    if metadata.uid() != super::owner_uid() || metadata.mode() & 0o022 != 0 {
+        return Err(format!("codex-repair-file: {name}: owner or mode"));
+    }
+    bounded(file)
+}
+
+fn leaf(home: &impl std::os::fd::AsFd, name: &str) -> Result<Option<File>> {
     let fd = match openat2(
-        &*home.file,
+        home,
         name,
         OpenHow::new()
             .flags(OFlag::O_RDONLY | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC)
@@ -70,35 +86,89 @@ fn read(home: &Directory, name: &str) -> Result<Option<String>> {
     ) {
         Ok(fd) => fd,
         Err(nix::errno::Errno::ENOENT) => return Ok(None),
-        Err(error) => return Err(format!("codex-repair-file: {name}: {error}")),
+        Err(nix::errno::Errno::ELOOP) => return Err("bound-roots-config-link".into()),
+        Err(_) => return Err("bound-roots-config-open".into()),
     };
     let file = File::from(fd);
-    let metadata = file.metadata().map_err(|error| error.to_string())?;
-    if !metadata.is_file()
-        || metadata.nlink() != 1
-        || metadata.uid() != super::owner_uid()
-        || metadata.mode() & 0o022 != 0
-        || metadata.len() > 4_194_304
-    {
-        return Err(format!(
-            "codex-repair-file: {name}: owner, type, links, mode or size"
-        ));
+    let metadata = file.metadata().map_err(|_| "bound-roots-config-stat")?;
+    if !metadata.is_file() {
+        return Err("bound-roots-config-type".into());
     }
-    let mut result = String::new();
-    file.take(4_194_305)
-        .read_to_string(&mut result)
-        .map_err(|error| error.to_string())?;
-    if result.len() > 4_194_304 {
-        return Err(format!("codex-repair-file: {name}: size"));
+    if metadata.nlink() != 1 {
+        return Err("bound-roots-config-links".into());
     }
-    Ok(Some(result))
+    if metadata.len() > LIMIT {
+        return Err("bound-roots-config-size".into());
+    }
+    Ok(Some(file))
+}
+
+const LIMIT: u64 = 4_194_304;
+
+fn bounded(file: File) -> Result<Option<String>> {
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "bound-roots-config-read")?;
+    if bytes.len() as u64 > LIMIT {
+        return Err("bound-roots-config-size".into());
+    }
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| "bound-roots-config-encoding".into())
+}
+
+/// Follow the operator-selected directory once. All worker-controlled
+/// leaves are opened relative to the same descriptor without following links.
+pub(super) struct SelectedHome(File);
+
+impl SelectedHome {
+    pub(super) fn hold(path: &Path) -> Result<Self> {
+        let home = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(nix::libc::O_DIRECTORY | nix::libc::O_CLOEXEC)
+            .open(path)
+            .map_err(|_| "bound-roots-config-home")?;
+        let meta = home.metadata().map_err(|_| "bound-roots-config-stat")?;
+        if meta.uid() != super::owner_uid() {
+            return Err("bound-roots-config-owner".into());
+        }
+        if meta.mode() & 0o022 != 0 {
+            return Err("bound-roots-config-mode".into());
+        }
+        Ok(Self(home))
+    }
+
+    pub(super) fn private_reading(&self, name: &str) -> Result<String> {
+        let file = leaf(&self.0, name)?.ok_or("codex-reading-absent")?;
+        let meta = file.metadata().map_err(|_| "codex-reading-stat")?;
+        if meta.uid() != super::owner_uid() || meta.mode() & 0o777 != 0o600 || meta.len() > 65_536 {
+            return Err("codex-reading-custody".into());
+        }
+        let mut bytes = Vec::new();
+        file.take(65_537)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "codex-reading-read")?;
+        if bytes.len() > 65_536 {
+            return Err("codex-reading-size".into());
+        }
+        String::from_utf8(bytes).map_err(|_| "codex-reading-encoding".into())
+    }
+
+    pub(super) fn read(&self, name: &str) -> Result<Option<String>> {
+        let result = leaf(&self.0, name).and_then(|file| file.map_or(Ok(None), bounded));
+        result.map_err(|reason| match name {
+            "ssh_config" | "known_hosts.routes" => format!("{reason}: {name}"),
+            _ => reason,
+        })
+    }
 }
 
 // Append missing generated lines to their table, leaving every owner byte intact.
 // TOML tables cannot be reopened, so additions to an existing table precede the next table.
 fn config(current: &str, settings: &Settings) -> Result<(String, Value)> {
     let parsed: toml::Value =
-        toml::from_str(current).map_err(|error| format!("config-toml: {error}"))?;
+        toml::from_str(current).map_err(|_| "config-toml: invalid configuration")?;
     if parsed.get("sandbox_mode").and_then(toml::Value::as_str) == Some("workspace-write") {
         return Err(
             "config-sandbox-default: owner must resolve sandbox_mode = \"workspace-write\"".into(),
@@ -182,7 +252,7 @@ fn config(current: &str, settings: &Settings) -> Result<(String, Value)> {
         result.insert_str(end, &addition);
     }
     let _validated: toml::Value =
-        toml::from_str(&result).map_err(|error| format!("config-owner-conflict: {error}"))?;
+        toml::from_str(&result).map_err(|_| "config-owner-conflict: invalid result")?;
     Ok((
         result,
         json!({
@@ -225,9 +295,19 @@ impl FilePlan {
         self.before.as_deref() != Some(self.after.as_str())
     }
     fn report(&self, home: &Path) -> Value {
-        let mut report = json!({"path":home.join(self.name),"before":self.before,"after":self.after,
+        let mut report = json!({
+            "path":home.join(self.name),
             "before_sha256":self.before.as_ref().map(|s|digest(s.as_bytes())),
-            "after_sha256":digest(self.after.as_bytes()),"metadata":self.metadata});
+            "after_sha256":digest(self.after.as_bytes()),
+            "metadata":self.metadata
+        });
+        if self.name == "config.toml" {
+            report["before"] = Value::Null;
+            report["after"] = Value::Null;
+        } else {
+            report["before"] = json!(self.before);
+            report["after"] = json!(self.after);
+        }
         if let (Some(report), Some(details)) =
             (report.as_object_mut(), self.config_details.as_object())
         {
@@ -646,6 +726,8 @@ pub(super) mod tests {
             missing: Vec::new(),
             varied: Vec::new(),
             varied_lines: Vec::new(),
+            cleanup_roots: Vec::new(),
+            refused_roots: Vec::new(),
             locations: Vec::new(),
         }
     }
@@ -746,6 +828,10 @@ pub(super) mod tests {
     #[test]
     fn codex_repair_config_refuses_owner_conflicts() {
         let settings = fixture(Path::new("/owner"));
+        let marker = "fictional-worker-line";
+        let refusal = config(&format!("{marker} = ["), &settings).expect_err("bad syntax");
+        assert!(refusal.starts_with("config-toml:"));
+        assert!(!refusal.contains(marker));
         assert!(
             config("sandbox_mode = \"workspace-write\"\n", &settings)
                 .unwrap_err()

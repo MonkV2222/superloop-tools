@@ -24,6 +24,7 @@ use nix::libc;
 use nix::sys::signal::{SigSet, Signal};
 
 pub mod execution_settings;
+pub use execution_settings::Prepared;
 mod model_selection;
 pub use model_selection::{ModelSource, ResolvedSeries};
 mod observation;
@@ -196,8 +197,12 @@ fn monitor_file(run_dir: &Path) -> PathBuf {
 }
 
 /// Signals that ask the driver to stop, with the word the evidence records.
-const FORWARDED_SIGNALS: [(Signal, &str); 2] =
-    [(Signal::SIGTERM, "SIGTERM"), (Signal::SIGINT, "SIGINT")];
+const FORWARDED_SIGNALS: [(Signal, &str); 4] = [
+    (Signal::SIGTERM, "SIGTERM"),
+    (Signal::SIGINT, "SIGINT"),
+    (Signal::SIGHUP, "SIGHUP"),
+    (Signal::SIGQUIT, "SIGQUIT"),
+];
 
 static FORWARDED_SIGNAL: AtomicI32 = AtomicI32::new(0);
 static SIGNAL_WATCH: OnceLock<bool> = OnceLock::new();
@@ -269,7 +274,15 @@ pub trait Backend {
     /// # Errors
     ///
     /// Names the program or backend-specific configuration that refused.
-    fn command(&self, config: &Config, run_dir: &Path) -> Result<Command, String>;
+    fn command(&self, config: &Config, run_dir: &Path) -> Result<Prepared, String>;
+
+    /// Wait for a mandatory inside check while group cleanup is armed.
+    ///
+    /// # Errors
+    /// Names a launch boundary that could not be established.
+    fn confirm_spawn(&self) -> Result<(), String> {
+        Ok(())
+    }
 
     /// True when authority selection must precede the host pool reading.
     fn pool_selection_required(&self) -> bool {
@@ -2909,7 +2922,6 @@ fn execute_with_clock(
         start,
         starting_size,
         clock,
-        false,
     );
     let mut attempts = 1_u8;
     let mut attempt_start = starting_size;
@@ -2952,7 +2964,6 @@ fn execute_with_clock(
                             start,
                             attempt_start,
                             clock,
-                            true,
                         )
                     });
                 let outcome = suspend_attempt_outcome(&child_result);
@@ -3075,7 +3086,6 @@ fn execute_with_clock(
                 start,
                 attempt_start,
                 clock,
-                false,
             );
             continue;
         }
@@ -4331,7 +4341,7 @@ fn epoch_millis() -> Option<u64> {
 /// running and unsupervised: nothing else knows that process, so the step goes
 /// on producing with no monitor, no budget, and no report (measured: a
 /// `SIGTERM` to a lane driver ended the driver and left its `codex exec` child
-/// alive). Blocking the two signals and reading them from a thread that does
+/// alive). Blocking the stop signals and reading them from a thread that does
 /// nothing but record the arrival keeps the monitor loop the single place that
 /// stops a child, and it needs no signal handler, whose only safe act would be
 /// this same store. `std::process::Command` restores an empty mask in each
@@ -4343,10 +4353,23 @@ fn epoch_millis() -> Option<u64> {
 /// to run the step at all.
 fn install_termination_watch() -> bool {
     let mut watched = SigSet::empty();
+    let mut active = false;
     for (signal, _name) in FORWARDED_SIGNALS {
-        watched.add(signal);
+        // Linux sigwait can consume a blocked ignored signal. Preserve
+        // dispositions inherited from nohup and background shells.
+        #[allow(unsafe_code)]
+        let ignored = unsafe {
+            let mut action = std::mem::MaybeUninit::<libc::sigaction>::uninit();
+            // SAFETY: null requests a read only. Success initializes the output.
+            libc::sigaction(signal as i32, std::ptr::null(), action.as_mut_ptr()) == 0
+                && action.assume_init().sa_sigaction == libc::SIG_IGN
+        };
+        if !ignored {
+            watched.add(signal);
+            active = true;
+        }
     }
-    if watched.thread_block().is_err() {
+    if !active || watched.thread_block().is_err() {
         return false;
     }
     *SIGNAL_WATCH.get_or_init(|| {
@@ -4938,6 +4961,31 @@ fn context_record_line(context: ContextUse, turn: u64, event_end: u64, at: &str)
     )
 }
 
+/// Place a new driver child in a session without the owner's controlling tty.
+/// The session leader also leads the process group used by cancellation.
+#[allow(unsafe_code)]
+pub fn private_session(command: &mut Command) {
+    use std::os::unix::process::CommandExt as _;
+    // Both launch sites spawn synchronously on the supervising thread.
+    // Linux ties the death notification to that thread, even before exec.
+    let parent = nix::unistd::getpid();
+    // SAFETY: only async-signal-safe session, process and error operations
+    // and a direct Linux prctl with integer arguments run between fork and exec.
+    unsafe {
+        command.pre_exec(move || {
+            nix::unistd::setsid()?;
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // A death before registration has already reparented this child.
+            if nix::unistd::getppid() != parent {
+                return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+            }
+            Ok(())
+        });
+    }
+}
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn run_child(
     backend: &dyn Backend,
@@ -4947,7 +4995,6 @@ fn run_child(
     start: ClockSample,
     starting_size: u64,
     clock: &mut Clock,
-    stop_before_spawn: bool,
 ) -> Result<ChildResult, String> {
     let events_path = run_dir.join("events.jsonl");
     let events = OpenOptions::new()
@@ -4967,9 +5014,13 @@ fn run_child(
     let input_path = backend.child_input(config, run_dir, &input_path)?;
     let input = File::open(&input_path)
         .map_err(|error| format!("input {}: {error}", input_path.display()))?;
-    let mut command = backend
-        .command(config, run_dir)
-        .map_err(|error| format!("command build: {error}"))?;
+    let _watched = install_termination_watch();
+    let prepared = backend.command(config, run_dir);
+    // A stop during preflight takes precedence even over a failed probe.
+    if let Some(signal) = forwarded_signal() {
+        return Ok(ChildResult::NotStarted(signal));
+    }
+    let Prepared(mut command) = prepared.map_err(|error| format!("command build: {error}"))?;
     if backend.pool_selection_required()
         && let Some(diagnostic) = pool_refusal(backend, config)
     {
@@ -4983,8 +5034,7 @@ fn run_child(
             .map_err(|error| format!("step subreaper: {error}"))?;
     }
     if backend.isolate_process_group() {
-        use std::os::unix::process::CommandExt as _;
-        command.process_group(0);
+        private_session(&mut command);
     }
     if backend.boxed_runtime() {
         let attempt_end = run_dir.join(".attempt-end");
@@ -4998,8 +5048,7 @@ fn run_child(
         command.env_remove("LANE_ATTEMPT_END");
     }
     let program = command.get_program().to_string_lossy().into_owned();
-    let _watched = install_termination_watch();
-    if stop_before_spawn && let Some(signal) = forwarded_signal() {
+    if let Some(signal) = forwarded_signal() {
         return Ok(ChildResult::NotStarted(signal));
     }
     let _observation_write = record_charter_observation(backend, config, run_dir);
@@ -5016,6 +5065,7 @@ fn run_child(
         ))
         .spawn()
         .map_err(|error| format!("spawn {program}: {error}"))?;
+    drop(command);
     let mut group = ChildGroupGuard {
         diagnostics: &diagnostics,
         lock,
@@ -5032,6 +5082,7 @@ fn run_child(
     // one-line lock every earlier run wrote and recovery reads it as it always
     // did.
     let _ignored = lock.record_child(child.id());
+    backend.confirm_spawn()?;
     let mut monitor = BudgetMonitor::new(config.budget, start.monotonic, starting_size);
     let monitor_file = monitor_file(run_dir);
     let mut gateway_watch = config.gateway_lane().and_then(|lane| {
@@ -6933,6 +6984,7 @@ fn boottime_seconds() -> io::Result<u64> {
 
 #[cfg(test)]
 mod tests {
+    use super::Prepared;
     use crate::dead_pid::DEAD_LOCK_PID;
     use std::ffi::{OsStr, OsString};
     use std::fs;
@@ -7311,7 +7363,7 @@ mod tests {
             None
         }
 
-        fn command(&self, _config: &Config, _run_dir: &Path) -> Result<Command, String> {
+        fn command(&self, _config: &Config, _run_dir: &Path) -> Result<Prepared, String> {
             Err("test backend has no command".into())
         }
 
@@ -7391,8 +7443,8 @@ mod tests {
             fn program(&self) -> Option<OsString> {
                 Some(OsString::from("/usr/bin/true"))
             }
-            fn command(&self, _config: &Config, _run_dir: &Path) -> Result<Command, String> {
-                Ok(Command::new("/usr/bin/true"))
+            fn command(&self, _config: &Config, _run_dir: &Path) -> Result<Prepared, String> {
+                Ok(Prepared(Command::new("/usr/bin/true")))
             }
             fn pool_selection_required(&self) -> bool {
                 true
@@ -7512,7 +7564,7 @@ mod tests {
             fn program(&self) -> Option<OsString> {
                 None
             }
-            fn command(&self, _config: &Config, _run_dir: &Path) -> Result<Command, String> {
+            fn command(&self, _config: &Config, _run_dir: &Path) -> Result<Prepared, String> {
                 panic!("command must not be constructed after child-input refusal")
             }
             fn child_input(
@@ -8994,7 +9046,7 @@ mod tests {
             fn program(&self) -> Option<OsString> {
                 None
             }
-            fn command(&self, _config: &Config, run_dir: &Path) -> Result<Command, String> {
+            fn command(&self, _config: &Config, run_dir: &Path) -> Result<Prepared, String> {
                 let attempt_end = run_dir.join(".attempt-end");
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_millis(100));
@@ -9006,7 +9058,7 @@ mod tests {
                 });
                 let mut command = Command::new("/usr/bin/sleep");
                 command.arg("1");
-                Ok(command)
+                Ok(Prepared(command))
             }
             fn thread_id(&self, _events: &[u8]) -> Option<String> {
                 None
@@ -9101,7 +9153,7 @@ mod tests {
             fn program(&self) -> Option<OsString> {
                 None
             }
-            fn command(&self, _config: &Config, _run_dir: &Path) -> Result<Command, String> {
+            fn command(&self, _config: &Config, _run_dir: &Path) -> Result<Prepared, String> {
                 Err("synthetic command refusal".into())
             }
             fn thread_id(&self, _events: &[u8]) -> Option<String> {
@@ -9222,7 +9274,7 @@ mod tests {
             fn program(&self) -> Option<OsString> {
                 None
             }
-            fn command(&self, _config: &Config, run_dir: &Path) -> Result<Command, String> {
+            fn command(&self, _config: &Config, run_dir: &Path) -> Result<Prepared, String> {
                 let mut command = Command::new("/bin/sh");
                 if self.hard {
                     command
@@ -9230,10 +9282,10 @@ mod tests {
                         .arg("printf '%s\\n' \"$$\" > \"$1\"; exec sleep 30")
                         .arg("sh")
                         .arg(run_dir.join("client-pid"));
-                    return Ok(command);
+                    return Ok(Prepared(command));
                 }
                 command.arg("-c").arg("group=$1; marker=$2; child_group=$3; wait_for_child=$4; read -r stat < /proc/self/stat; set -- $stat; printf '%s\\n' \"$5\" > \"$group\"; (read -r stat < /proc/self/stat; set -- $stat; printf '%s\\n' \"$5\" > \"$child_group.tmp\" && mv \"$child_group.tmp\" \"$child_group\"; sleep 3; printf marker > \"$marker\") & if [ \"$wait_for_child\" = yes ]; then wait; fi").arg("sh").arg(run_dir.join("group")).arg(run_dir.join("marker")).arg(run_dir.join("child-group")).arg(if self.wait { "yes" } else { "no" });
-                Ok(command)
+                Ok(Prepared(command))
             }
             fn thread_id(&self, _events: &[u8]) -> Option<String> {
                 None
@@ -9366,7 +9418,7 @@ mod tests {
             wait: true,
             hard: false,
         };
-        let mut command = backend
+        let Prepared(mut command) = backend
             .command(&group_config.expect("group config"), &fixture.0)
             .expect("group command");
         command.process_group(0);

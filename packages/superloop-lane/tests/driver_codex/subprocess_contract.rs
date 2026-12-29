@@ -3,6 +3,9 @@
 
 mod support;
 
+#[path = "../support/grant_cases.rs"]
+mod grant_cases;
+
 use support::SerializedCommand as _;
 
 use std::ffi::OsStr;
@@ -382,7 +385,10 @@ fn unenrolled_codex_command_keeps_ordinary_vector() {
             command.env_remove("HOME");
         }
         if matches!(case, "unnamed-home" | "unnamed-unreadable") {
-            command.env("CODEX_HOME", "/codex");
+            let unnamed = harness.root().join("unregistered");
+            fs::create_dir(&unnamed).expect("physical unnamed home");
+            fs::set_permissions(&unnamed, fs::Permissions::from_mode(0o700)).expect("private home");
+            command.env("CODEX_HOME", unnamed);
         }
         if matches!(case, "unassigned-managed" | "unassigned-settings") {
             let managed = harness.home().join(".config/loops/alpha/codex");
@@ -448,7 +454,9 @@ fn unenrolled_codex_command_keeps_ordinary_vector() {
         let run = harness.run_dir("probe");
         assert_eq!(normalize(&harness, &run, &harness.read("argv")), b"exec\n--json\n--skip-git-repo-check\n-C\n$REPO\n-s\nworkspace-write\n-o\n$RUN_DIR/last-message.txt\n-m\nfixture-model\n-\n", "{case}");
         let expected_home = match case {
-            "unnamed-home" | "unnamed-unreadable" => "/codex".to_owned(),
+            "unnamed-home" | "unnamed-unreadable" => {
+                harness.root().join("unregistered").display().to_string()
+            }
             "unassigned-managed" | "unassigned-settings" => harness
                 .home()
                 .join(".config/loops/alpha/codex")
@@ -1041,7 +1049,9 @@ fn configured_backend_preserves_arguments_and_report_evidence() {
     .expect("JSON evidence");
     assert_eq!(saved["settings"], evidence);
     assert_eq!(saved["program"], evidence["backend_argv"]["codex"][0]);
+    assert_eq!(saved["codex_route"], "legacy");
     let report = String::from_utf8_lossy(&result.stdout);
+    assert!(report.contains(" codex_route=legacy "));
     assert!(report.contains(" backend_program="));
     assert!(report.contains(" settings="));
     assert!(report.contains(" settings_sha256="));
@@ -1150,7 +1160,7 @@ fn bound_roots_prior_shape_refuses_before_child() {
         ]);
         assert!(!result.status.success(), "{prior}: {result:?}");
         assert!(String::from_utf8_lossy(&result.stdout).contains("bound-roots-shape"));
-        assert_eq!(harness.read("argv"), [] as [u8; 0]);
+        assert_eq!(harness.read("argv"), b"");
         assert_eq!(
             fs::read_to_string(run.join("bound-roots.json")).expect("unchanged record"),
             prior.to_string()
@@ -1164,16 +1174,32 @@ fn bound_roots_prior_shape_refuses_before_child() {
 #[test]
 fn bound_roots_survive_config_removal_and_resume() {
     let harness = Harness::new("bound-roots");
-    let settings = harness.home().join(".codex/config.toml");
-    let sibling = harness.root().join("sibling/.git");
+    let home = harness.home().join(".codex");
+    let selected = harness.root().join("selected");
+    fs::rename(&home, &selected).expect("physical home");
+    std::os::unix::fs::symlink(&selected, &home).expect("operator alias");
+    fs::set_permissions(&selected, fs::Permissions::from_mode(0o700)).expect("private home");
+    let settings = home.join("config.toml");
+    let mut grants = vec![harness.root().join("sibling/.git")];
+    for index in 0..60 {
+        let tree = if index % 2 == 0 {
+            ".cache/loops/alpha/tmp/lanes"
+        } else {
+            ".cache/archive/alpha"
+        };
+        grants.push(harness.home().join(tree).join(format!("job-{index}/.git")));
+    }
+    fs::create_dir_all(&grants[2]).expect("live earlier checkout");
+    let alias = harness.root().join("checkout-link");
+    std::os::unix::fs::symlink(&grants[2], &alias).expect("checkout alias");
+    grants.push(alias);
+    let list = serde_json::to_string(&grants).expect("absolute paths");
     fs::write(
         &settings,
-        format!(
-            "[sandbox_workspace_write]\nwritable_roots = ['{}']\n",
-            sibling.display()
-        ),
+        format!("[sandbox_workspace_write]\nwritable_roots = {list}\n"),
     )
-    .expect("root configuration");
+    .expect("session settings");
+    fs::set_permissions(&settings, fs::Permissions::from_mode(0o664)).expect("shared group");
     let result = harness.run(&[
         OsStr::new("-t60"),
         OsStr::new("-nroots"),
@@ -1187,13 +1213,11 @@ fn bound_roots_survive_config_removal_and_resume() {
         serde_json::from_slice(&fs::read(run.join("bound-roots.json")).expect("root record"))
             .expect("root JSON")
     };
-    let expected = serde_json::json!({"schema":1,"roots":[harness.worktree(), sibling]});
-    assert_eq!(read(), expected);
-    fs::write(
-        &settings,
-        "[sandbox_workspace_write]\nwritable_roots = []\n",
-    )
-    .expect("remove root from later configuration");
+    grants.push(harness.worktree().to_owned());
+    grants.sort();
+    let prior = serde_json::json!({"schema":1,"roots":grants});
+    assert_eq!(read(), prior);
+    fs::remove_file(settings).expect("remove settings");
     let result = harness.run(&[
         OsStr::new("-t60"),
         OsStr::new("-nnext"),
@@ -1206,7 +1230,7 @@ fn bound_roots_survive_config_removal_and_resume() {
         OsStr::new("continue"),
     ]);
     assert_eq!(result.status.code(), Some(0), "{result:?}");
-    assert_eq!(read(), expected);
+    assert_eq!(read(), prior);
 }
 
 /// # Panics
@@ -1233,7 +1257,172 @@ fn bound_roots_invalid_config_refuses_before_child() {
             .expect("retained refusal")
             .contains("bound-roots-config-relative")
     );
-    assert_eq!(harness.read("argv"), [] as [u8; 0]);
+    assert_eq!(harness.read("argv"), b"");
+}
+
+fn stage_invalid_settings(harness: &Harness, case: &str, marker: &str) {
+    let home = harness.home().join(".codex");
+    let path = home.join("config.toml");
+    match case {
+        "ordered" => fs::write(
+            &path,
+            "[sandbox_workspace_write]\nwritable_roots = [\"/usr\", \"relative\"]\n",
+        )
+        .expect("two refused grants"),
+        "unsafe" => {
+            fs::set_permissions(&home, fs::Permissions::from_mode(0o777)).expect("unsafe mode");
+        }
+        "malformed" => fs::write(&path, format!("{marker} = [")).expect("parse failure"),
+        "linked" => {
+            let outside = harness.root().join("other");
+            fs::write(&outside, "writable_roots = []").expect("synthetic sibling");
+            std::os::unix::fs::symlink(outside, &path).expect("redirect");
+        }
+        "links" => {
+            let other = harness.root().join("held");
+            fs::write(&other, marker).expect("held bytes");
+            fs::hard_link(other, &path).expect("second name");
+        }
+        "encoding" => fs::write(&path, [0xff]).expect("invalid UTF-8"),
+        "directory" => fs::create_dir(&path).expect("directory"),
+        "shape" => fs::write(
+            &path,
+            format!("[sandbox_workspace_write]\nwritable_roots = '{marker}'\n"),
+        )
+        .expect("wrong list type"),
+        "large" => fs::write(&path, vec![b' '; 4_194_305]).expect("oversized settings"),
+        "fifo" => nix::unistd::mkfifo(&path, nix::sys::stat::Mode::S_IRWXU).expect("pipe"),
+        _ => {
+            let root = match case {
+                "registered" | "registration" | "foreign" => {
+                    let registry = harness.home().join(".config/loops/registry.toml");
+                    let data = fs::read_to_string(&registry).expect("registry");
+                    let row = r#"{ name = "beta", uid = 41002, launch = "dev/neighbour" }"#;
+                    fs::write(registry, data.replace("}]", &format!("}}, {row}]")))
+                        .expect("second registration");
+                    let place = match case {
+                        "registration" => ".config/loops/beta",
+                        "foreign" => ".cache/loops/beta/tmp/lanes",
+                        _ => "dev/neighbour",
+                    };
+                    harness.home().join(place).join(marker)
+                }
+                "hidden" => harness.home().join(".private").join(marker),
+                "cache" => harness.home().join(".cache"),
+                "cache-child" => harness.home().join(".cache/shared"),
+                "private-session" => harness.home().join(".cache/loops/alpha/tmp/session"),
+                "redirect" => {
+                    let keys = harness.home().join(".ssh");
+                    fs::create_dir_all(&keys).expect("fake keys");
+                    let alias = harness.root().join("redirect");
+                    std::os::unix::fs::symlink(keys, &alias).expect("redirected grant");
+                    alias
+                }
+                "keys" => harness.home().join(".gnupg").join(marker),
+                "credentials" => harness.home().join(".ssh").join(marker),
+                "client" => home.join(marker),
+                "system" => Path::new("/etc").join(marker),
+                _ => harness.home().to_owned(),
+            };
+            let roots = serde_json::json!([root]);
+            fs::write(
+                &path,
+                format!("[sandbox_workspace_write]\nwritable_roots = {roots}\n"),
+            )
+            .expect("protected root");
+        }
+    }
+}
+
+/// # Panics
+/// Panics on a mismatched root decision.
+/// ´test:integration:ordinary-session-grants-match-the-home-check´
+#[test]
+fn ordinary_session_grants_match_the_home_check() {
+    let harness = Harness::new("paths");
+    for (index, (path, refusal)) in grant_cases::cases(harness.home()).into_iter().enumerate() {
+        let config = harness.home().join(".codex/config.toml");
+        let roots = serde_json::json!([path]);
+        fs::write(
+            config,
+            format!("[sandbox_workspace_write]\nwritable_roots = {roots}\n"),
+        )
+        .expect("grant list");
+        let label = format!("-ncase{index}");
+        let result = harness.run(&[OsStr::new("-t60"), OsStr::new(&label), OsStr::new("hello")]);
+        if let Some(reason) = refusal {
+            assert!(!result.status.success());
+            assert!(
+                String::from_utf8_lossy(&result.stdout)
+                    .contains(&format!("bound-roots-config-{reason}"))
+            );
+        } else {
+            assert!(result.status.success(), "{result:?}");
+        }
+    }
+}
+
+/// # Panics
+/// Panics if unsafe settings reach the vendor.
+/// ´test:integration:bound-roots-never-trust-worker-settings´
+#[test]
+fn bound_roots_never_trust_worker_settings() {
+    const MARKER: &str = "fictional-private-marker";
+    for (case, rule) in [
+        ("ordered", "system"),
+        ("foreign", "other-loop"),
+        ("registered", "other-loop"),
+        ("keys", "credentials"),
+        ("registration", "other-loop"),
+        ("links", "links"),
+        ("encoding", "encoding"),
+        ("shape", "shape"),
+        ("directory", "type"),
+        ("credentials", "credentials"),
+        ("hidden", "hidden-folder"),
+        ("cache", "cache"),
+        ("cache-child", "cache"),
+        ("private-session", "cache"),
+        ("redirect", "credentials"),
+        ("client", "client"),
+        ("system", "system"),
+        ("account", "home"),
+        ("unsafe", "mode"),
+        ("malformed", "invalid"),
+        ("linked", "link"),
+        ("large", "size"),
+        ("fifo", "type"),
+    ] {
+        let harness = Harness::new(case);
+        stage_invalid_settings(&harness, case, MARKER);
+        let result = harness.run(&[
+            OsStr::new("-t60"),
+            OsStr::new("-nroots"),
+            OsStr::new("hello"),
+        ]);
+        assert!(!result.status.success(), "{case}");
+        let reason = format!("bound-roots-config-{rule}");
+        assert!(
+            String::from_utf8_lossy(&result.stdout).contains(&reason),
+            "{case}"
+        );
+        if case == "ordered" {
+            assert!(
+                !String::from_utf8_lossy(&result.stdout).contains("bound-roots-config-relative")
+            );
+        }
+        let run = harness.run_dir("roots");
+        assert!(!run.join("bound-roots.json").exists(), "{case}");
+        assert_eq!(harness.read("argv"), b"");
+        for bytes in [
+            result.stdout,
+            result.stderr,
+            fs::read(run.join("stderr.txt")).expect("refusal"),
+            fs::read(run.join("run-report.txt")).expect("report"),
+        ] {
+            assert!(!String::from_utf8_lossy(&bytes).contains(MARKER), "{case}");
+        }
+    }
 }
 
 /// # Panics
@@ -1374,7 +1563,14 @@ fn without_settings(bytes: &[u8]) -> Vec<u8> {
             + fields.find(" settings_sha256=").expect("digest field")
             + " settings_sha256=".len()
             + digest.len();
-        result.drain(start..settings_end);
+        // The shell oracle predates the host route. Keep boxed reports route-free.
+        let route = b" codex_route=legacy";
+        let evidence_start = if result[..start].ends_with(route) {
+            start - route.len()
+        } else {
+            start
+        };
+        result.drain(evidence_start..settings_end);
     }
     result
 }
@@ -1541,10 +1737,10 @@ fn codex_fresh_launch_uses_lane_runs_root_and_reports_its_directory() {
     );
     assert_eq!(result.status.code(), Some(0));
     assert!(run_dir.is_dir());
-    assert!(
-        String::from_utf8_lossy(&result.stdout)
-            .contains(&format!(" dir={} backend_program=", run_dir.display()))
-    );
+    assert!(String::from_utf8_lossy(&result.stdout).contains(&format!(
+        " dir={} codex_route=legacy backend_program=",
+        run_dir.display()
+    )));
 }
 
 /// ´test:integration:copied-codex-driver-keeps-configured-root-and-selected-run-separate´
@@ -2966,7 +3162,7 @@ fn model_capacity_stops_at_the_fourth_attempt() {
     assert_eq!(
         report,
         format!(
-            "RUN-REPORT lane=lane exit=1 wall=420s budget=600s verdict=FAILED dir={} capacity_attempts=4 capacity_waits=60,120,240s cause=model-at-capacity backend_program={} settings={} settings_sha256={digest} model=fixture-model\n",
+            "RUN-REPORT lane=lane exit=1 wall=420s budget=600s verdict=FAILED dir={} capacity_attempts=4 capacity_waits=60,120,240s cause=model-at-capacity codex_route=legacy backend_program={} settings={} settings_sha256={digest} model=fixture-model\n",
             run_dir.display(),
             evidence["program"].as_str().expect("program"),
             evidence["settings"]["path"].as_str().expect("path")
@@ -4060,19 +4256,19 @@ fn two_codex_fresh_launches_in_one_second_own_separate_runs() {
     let first = harness.run(&[OsStr::new("-t"), OsStr::new("60"), OsStr::new("first")]);
     assert_eq!(first.status.code(), Some(0));
     assert!(first_dir.is_dir());
-    assert!(
-        String::from_utf8_lossy(&first.stdout)
-            .contains(&format!(" dir={} backend_program=", first_dir.display()))
-    );
+    assert!(String::from_utf8_lossy(&first.stdout).contains(&format!(
+        " dir={} codex_route=legacy backend_program=",
+        first_dir.display()
+    )));
     let prior = fs::read(first_dir.join("brief.txt")).expect("read first brief");
     assert_eq!(prior, b"first\n");
     let second = harness.run(&[OsStr::new("-t"), OsStr::new("60"), OsStr::new("second")]);
     assert_eq!(second.status.code(), Some(0));
     assert!(second_dir.is_dir());
-    assert!(
-        String::from_utf8_lossy(&second.stdout)
-            .contains(&format!(" dir={} backend_program=", second_dir.display()))
-    );
+    assert!(String::from_utf8_lossy(&second.stdout).contains(&format!(
+        " dir={} codex_route=legacy backend_program=",
+        second_dir.display()
+    )));
     assert_eq!(
         fs::read(first_dir.join("brief.txt")).expect("reread first brief"),
         prior
@@ -4457,5 +4653,29 @@ fn relative_resume_directory_refusal_names_option_value_and_form() {
         } else {
             "run-name"
         }));
+    }
+}
+
+#[path = "../support/client_stop.rs"]
+mod client_stop;
+
+/// # Panics
+/// Panics if closing the terminal or killing the driver leaves work executing.
+/// ´test:integration:codex-session-ends-with-driver´
+#[test]
+fn codex_session_ends_with_driver() {
+    for action in ["kill", "hangup", "nohup"] {
+        let fixture = support::Harness::new(action);
+        let mut launch = fixture.command();
+        launch.current_dir(fixture.worktree());
+        std::fs::write(
+            launch
+                .get_current_dir()
+                .expect("checkout")
+                .join("stop-test"),
+            b"",
+        )
+        .expect("arm client");
+        client_stop::exercise(&launch, action);
     }
 }

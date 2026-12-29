@@ -121,7 +121,7 @@ An unchanged outcome performs no copy, rename, permission operation, touch, back
 
 **Invariant (Unchanged mtime)** · `inv:deployment:unchanged-mtime`
 
-When source and target bytes are equal, installation preserves the target's exact observed modification stamp. It does so by performing no target operation, then re-statting the target and proving that its file identity, bytes, mode, and nanosecond modification stamp equal the preflight values. A source timestamp is irrelevant and must not be copied onto an unchanged target.
+When source and target bytes are equal, the install primitive (`superloop-install`) keeps the exact modification stamp of a rendered rulebook and of every other file it installs below a home directory. It does so by performing no target operation, then re-statting the target and proving that its file identity, bytes, mode, and nanosecond modification stamp equal the preflight values. A source timestamp is irrelevant and must not be copied onto an unchanged target. Files that Meson's own install rules place are not covered, even below a home directory: Meson may rewrite them with equal bytes.
 
 For a changed watched rulebook, the installed stamp must differ from the outgoing stamp; equal stamps after a byte change fail installation. Modification time is only the hook's fast-path trigger, never proof of content identity. The digest decision and notice behavior remain owned by (`[ORCHESTRATION-proto:hooks:rulebook-change-notice]`).
 
@@ -214,7 +214,7 @@ Live installation is blocked until the reviewing orchestrator proves all of the 
 2. All required package, integration, external-contract, and release checks passed over the recorded source and build outputs. Server-green evidence is retained but remains advisory as required by (`[ORCHESTRATION-rule:server:server-green-is-advisory]`).
 3. Every build was correctly classified as server development, tagged host installation, or the narrow vendored-checker exception; every executable was built in its execution domain; and no unreviewed returned artifact is an input.
 4. Minimum priority, disk-backed temporary and cache placement, current toolchain selection, free-space preflight, cache namespace, elapsed time, and any host-ceiling exception are present and satisfy the tool build contracts and the generic execution rules (`[ORCHESTRATION-rule:deployment:minimum-build-priority]`), (`[ORCHESTRATION-conv:deployment:routine-toolchain]`).
-5. A staging `meson install --destdir` used the exact live target maps and demonstrated independent copies, normalized destinations, exact content decisions, outgoing-byte backups, declared modes, unchanged mtimes, and one detectable rulebook change event with no shell helper or symlink target.
+5. A staging `meson install --destdir` used the exact live target maps and demonstrated independent copies, normalized destinations, exact content decisions, outgoing-byte backups, declared modes, unchanged mtimes for the files that (`inv:deployment:unchanged-mtime`) covers, and one detectable rulebook change event with no shell helper or symlink target.
 6. Install-idempotence and tag-provenance verification passed, and the planned live add, change, unchanged, backup, and refusal sets match the reviewed staging report.
 7. The final trusted-host verdict covers the exact tagged state under (`[ORCHESTRATION-inv:architecture:trusted-final-gate]`), and no source, tag, toolchain, registry, build output, test result, or target observation changed after that verdict.
 

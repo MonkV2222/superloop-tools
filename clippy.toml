@@ -1,0 +1,7 @@
+# A backend supplies protocol arguments. Only the launcher may select a client vector.
+disallowed-methods = [
+    "lane_lifecycle::execution_settings::Prepared::wrap",
+    "lane_lifecycle::execution_settings::prepare",
+    "lane_lifecycle::execution_settings::Prepared::spawn_probe",
+    "lane_lifecycle::execution_settings::Prepared::append_entry_arguments",
+]

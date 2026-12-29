@@ -6,6 +6,54 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-29
+
+### Upgrading from 0.35.0
+
+**Compatibility.** Pause dispatch at idle. Stage the verified release and check each host backend you use before replacing the programs. Keep `superloop-lint` at 0.34.0 for building and checking this release.
+
+1. **Host Codex.** Keep your present `backend_argv.codex` for normal starts and resumes. Set `STAGE` to the staged installation’s absolute path. Run ``"$STAGE/bin/superloop-lane" check-signin-home --backend codex LOOP`` for each loop that uses host Codex.
+
+   Inspect `refused_roots`. For a file refusal, make `config.toml` a regular UTF-8 file in the home, readable by its owner, with one hard link and at most 4 MiB. Otherwise fix malformed TOML, or remove each refused entry from `writable_roots` under `[sandbox_workspace_write]` or replace it with an allowed physical path.
+
+   Clear `missing` too: some entries end the check before it reads the roots. The lane guide explains the sign-in and location entries under **Sign-in source preparation**. Repeat the check until `ok` is true.
+
+2. **Host Agy.** As the owner, follow **Before** in the new release’s Agy guide, ``packages/superloop-lane/src/driver/agy/README.md`` in the source, and run its Bubblewrap check.
+
+   Set `backend_argv.agy` in `host-workers.toml` to one word: the absolute path of a file named `agy`, without symbolic links or a wrapper. Use a standalone clone for the checkout. A linked worktree’s shared Git store lies outside the view. Make sure the isolated home contains a regular OAuth token file.
+
+   Do not resume pure runs. Keep their records. Ask the loop owner before starting an ordinary turn instead.
+
+3. Install `superloop-lane` and `superloop-runtime` together from the same release. Use the matching `superloop` entry. For each door loop, review the artifact digests and run `superloop-lane install-door LOOP --dry-run`. If bytes or protected inputs differ, follow the lane guide’s door rollout, including repinning retained runs, before resuming dispatch.
+
+Before downgrading, see **Going back** in the Agy and Codex guides under ``packages/superloop-lane/src/driver/`` in the new source.
+
+### Added
+
+- `superloop-install pages` builds a linked index of installed pages with source paths, release details and SHA-256 checksums. Open ``superloop-tools/docs/INDEX.md`` under the configured data directory. The installer guide shows how to add an index to another repository.
+- A documents-only repository using Meson’s own install rules can replace the installation census and its ledger rows with a destination list. Reject duplicate destinations, stage into an empty directory and check for missing and extra files.
+
+### Changed
+
+- Host Agy now sees only its home, the checkout, scratch folders, its executable and charter, and read-only system files. Tools under the account home or `/opt` are absent. Put them under `/usr` or in the checkout.
+- If the driver cannot verify the Agy view, the step refuses with `agy-view-unavailable`. Pure starts and resumes refuse with `agy-pure-view-unavailable`. Give Agy only trusted input because its tools can still read its own sign-in.
+- Host Codex starts now refuse writable roots that cover the account, system paths, hidden or protected stores, the client home or another loop, and broken links. A refused start names the rule as `bound-roots-config-…` in `stderr.txt`, without a `refusal=` field.
+- Host Codex reports `codex_route=legacy` for your normal `backend_argv.codex` command and `codex_route=view` for the staged trial. Use a disposable standalone clone and fictional credentials for the trial. See **Staged host view** in the Codex guide.
+- With shared sign-in, each trial attempt sees a read-only copy of the admitted access file. The legacy route reads the live file. Check the protected source with ``superloop-lane prepare-signin-home --backend codex LOOP --owner-call status``.
+- Codex home checks return null in `varied_lines[].actual` and may include advisory `cleanup_roots`. In repair previews, `before` and `after` are null for `config.toml`. Treat paths in `cleanup_roots` and `refused_roots` as private.
+- Stops can now report `cause=driver-signal-SIGHUP` or `cause=driver-signal-SIGQUIT`. If the driver inherited an ignored `SIGINT`, send `SIGTERM` instead unless it too was ignored.
+- Only rely on unchanged modification times for files that `superloop-install` places under a home directory when the bytes match. Meson may rewrite identical files it installs itself.
+
+### Fixed
+
+- A stop during preparation could be reported as a failed check. If a watched signal arrives during preparation, all three host drivers now stop when preparation returns without starting the turn. Drivers preserve inherited signal ignores. On Linux, abrupt driver death kills the direct client. Check separately for surviving helpers.
+- `superloop-install` used to refuse an absolute map root with `invalid_root` when `HOME` was unset. Retry with the same map. A `~/` root or a registry still needs `HOME`.
+- The Claude sign-in pool tests left directories that ordinary `rm` could not remove. They now clean up even on failure or if the fixture shell dies. If the whole run dies, remove any leftover `claude-pool-import…` or `claude-pool-rollback…` directory with `podman unshare rm -rf -- PATH`. To inspect a failure, set `SUPERLOOP_KEEP_FAILED_POOL=1` and follow the path in the failure message. Installed commands are unchanged.
+
+### Backlog
+
+- Since 0.35.0, three items arrived and none left. The backlog holds 318 items.
+
 ## [0.35.0] - 2026-12-28
 
 **From 0.34.1.** Keep `superloop-lint` at 0.34.0. Stage the verified signed release. Pause dispatch at idle. Finish any interrupted harvest with the old programs and back up saved runs as in step 1 before installing the matching lane and entry together.
@@ -1832,7 +1880,8 @@ If you are upgrading from 0.31.0, follow the 0.34.0 procedure below with tools 0
 - `superloop-claude-hook` and `permission-triage-hook` for handling harness events and command permissions.
 - GPL-3.0-or-later code and CC0-1.0 documents, with no backwards compatibility before 1.0.
 
-[Unreleased]: https://github.com/coraxloop/superloop-tools/compare/v0.35.0...HEAD
+[Unreleased]: https://github.com/coraxloop/superloop-tools/compare/v0.36.0...HEAD
+[0.36.0]: https://github.com/coraxloop/superloop-tools/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/coraxloop/superloop-tools/compare/v0.34.1...v0.35.0
 [0.34.1]: https://github.com/coraxloop/superloop-tools/compare/v0.34.0...v0.34.1
 [0.34.0]: https://github.com/coraxloop/superloop-tools/compare/v0.31.0...v0.34.0
