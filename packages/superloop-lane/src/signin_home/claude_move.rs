@@ -99,7 +99,8 @@ fn rewrites(
             .unwrap_or_default();
         // Preview and replay must agree on the fully narrowed bytes.
         if name == "settings.json" && bytes.is_some() {
-            let rendered = crate::routes::render(&[], &options.owner, &options.name);
+            let names = crate::routes::registered_names(&options.owner)?;
+            let rendered = crate::routes::render(&[], &options.owner, &options.name, &names);
             if let Some(merged) = super::claude::narrowed_settings(
                 Some(&rewritten),
                 &rendered["claude.owner-settings.json"],

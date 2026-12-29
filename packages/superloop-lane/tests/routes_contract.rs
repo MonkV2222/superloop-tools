@@ -1204,16 +1204,7 @@ fn check_claude_overview(root: &tempfile::TempDir) {
     fs::write(&workers, "backend_argv = {codex = [\"/bin/codex\"]}\n").expect("settings");
     fs::set_permissions(&workers, fs::Permissions::from_mode(0o600)).expect("settings mode");
     let survey = || {
-        let output = Command::new(env!("CARGO_BIN_EXE_superloop-lane"))
-            .env("HOME", root.path())
-            .env("ENTER_LOOP_REGISTRY", &registry)
-            .env(
-                "SUPERLOOP_CLAUDE_MOVE_TEST_PROC",
-                root.path().join("processes"),
-            )
-            .args(["check-signin-home", "--backend", "claude", "--all"])
-            .output()
-            .expect("survey");
+        let output = survey_home(root.path(), &registry);
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         String::from_utf8(output.stdout).expect("rows")
     };
@@ -1228,7 +1219,7 @@ fn check_claude_overview(root: &tempfile::TempDir) {
     let rows = survey();
     assert!(
         rows.lines()
-            .any(|line| line == "alpha activity=idle signing=check box=no boxed-codex=yes host-claude=review exclusions-ready"),
+            .any(|line| line.starts_with("alpha activity=idle signing=check box=no boxed-codex=yes host-claude=review owner-settings-drift missing=1 ")),
         "{rows}"
     );
     assert!(
@@ -1253,12 +1244,75 @@ fn check_claude_overview(root: &tempfile::TempDir) {
     let rows = survey();
     assert!(
         rows.lines()
-            .any(|line| line == "alpha activity=busy signing=custody box=yes boxed-codex=yes host-claude=review exclusions-ready"),
+            .any(|line| line.starts_with("alpha activity=busy signing=custody box=yes boxed-codex=yes host-claude=review owner-settings-drift missing=1 ")),
         "{rows}"
     );
     fs::remove_file(alpha.join("install-generation.json")).expect("remove pilot record");
     fs::remove_file(process.join("environ")).expect("finished");
     fs::remove_dir(process).expect("finished process");
+}
+
+fn survey_home(root: &std::path::Path, registry: &std::path::Path) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_superloop-lane"))
+        .env("HOME", root)
+        .env("ENTER_LOOP_REGISTRY", registry)
+        .env("SUPERLOOP_CLAUDE_MOVE_TEST_PROC", root.join("processes"))
+        .args(["check-signin-home", "--backend", "claude", "--all"])
+        .output()
+        .expect("survey")
+}
+
+fn check_older_home(root: &std::path::Path, path: &std::path::Path) {
+    let registry = root.join("registry.toml");
+    let original = fs::read(&registry).expect("registry");
+    fs::write(&registry, "namespace = \"org.superloop-tools.loophome.registry\"\nversion = [1, 0, 0]\nloops = [{name=\"alpha\",uid=41001,launch=\"dev/alpha\"}]\n").expect("one loop");
+    let survey = || survey_home(root, &registry);
+    let bytes = fs::read(path).expect("settings");
+    let mut old: serde_json::Value = serde_json::from_slice(&bytes).expect("settings");
+    let deny = old["permissions"]["deny"].as_array_mut().expect("deny");
+    deny.truncate(4);
+    deny.push(serde_json::json!("Read(~/owner-secret/**)"));
+    fs::write(path, old.to_string()).expect("old settings");
+    let advice = survey();
+    assert_eq!(advice.status.code(), Some(0), "{advice:?}");
+    let rows = String::from_utf8(advice.stdout).expect("rows");
+    assert!(rows.contains("alpha activity="), "{rows}");
+    assert!(rows.contains("missing=1 "), "{rows}");
+    assert!(!rows.contains("Read("));
+    assert!(rows.contains("prepare-signin-home --backend claude alpha --reconcile --dry-run"));
+    let first = claude_apply(root, &["--reconcile"]);
+    assert_eq!(first["plan"]["rules"]["added"], 1);
+    let merged = fs::read_to_string(path).expect("merged");
+    assert!(merged.contains("owner-secret"));
+    assert_eq!(claude_apply(root, &["--reconcile"])["changed"], 0);
+    let ready = survey();
+    assert!(ready.status.success());
+    assert!(String::from_utf8_lossy(&ready.stdout).contains("exclusions-ready"));
+    let installed = root.join(".config/loops/registry.toml");
+    fs::write(&installed, &original).expect("register beta");
+    let later = survey_home(root, &installed);
+    assert_eq!(later.status.code(), Some(1), "beta has no home");
+    let table = String::from_utf8_lossy(&later.stdout);
+    let alpha = table
+        .lines()
+        .find(|line| line.starts_with("alpha "))
+        .expect("alpha");
+    assert!(alpha.contains("missing=1 "), "{alpha}");
+    assert!(!alpha.contains("Read("));
+    let preview = claude_call(root, &["--reconcile", "--dry-run"]);
+    assert!(preview.status.success(), "{preview:?}");
+    assert!(String::from_utf8_lossy(&preview.stdout).contains("Read(~/.config/loops/beta/**)"));
+    fs::remove_file(installed).expect("remove fixture registry");
+    old["permissions"]["deny"]
+        .as_array_mut()
+        .expect("rules")
+        .remove(0);
+    fs::write(path, old.to_string()).expect("missing mandatory rule");
+    let refusal = survey();
+    assert_eq!(refusal.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&refusal.stdout).contains("missing file exclusions"));
+    fs::write(path, bytes).expect("restore settings");
+    fs::write(registry, original).expect("restore registry");
 }
 
 fn check_owner_rules(root: &std::path::Path, path: &std::path::Path) {
@@ -1287,11 +1341,11 @@ fn check_owner_rules(root: &std::path::Path, path: &std::path::Path) {
     ]);
     fs::write(path, before.to_string()).expect("owner rules");
     let preview = claude_apply(root, &["--reconcile"]);
-    assert_eq!(preview["plan"]["rules"]["added"], 1);
+    assert_eq!(preview["plan"]["rules"]["added"], 2);
     assert_eq!(preview["plan"]["rules"]["removed"], 0);
     assert_eq!(
         preview["plan"]["rules"]["lists"]["/permissions/deny"]["added"],
-        1
+        2
     );
     let after: Value = serde_json::from_slice(&fs::read(path).expect("merged")).expect("json");
     assert!(
@@ -1324,6 +1378,7 @@ fn claude_home_preparation_retains_owner_settings_and_credential() {
     let home = root.path().join(".config/loops/alpha/claude");
     let plan = claude_apply(root.path(), &[]);
     check_claude_overview(&root);
+    check_older_home(root.path(), &home.join("settings.json"));
     check_owner_rules(root.path(), &home.join("settings.json"));
     assert_eq!(plan["report"]["sign_in"], "absent");
     assert!(plan["report"]["findings"].as_array().expect("findings").contains(&serde_json::json!({"name":"sandbox-disabled","field":"/sandbox/enabled","expected":true})));
@@ -1679,7 +1734,7 @@ fn registry_routes_render_two_nodes_idempotently() {
     .expect("json");
     assert_eq!(
         settings,
-        serde_json::json!({"permissions":{"allow":["Bash(/fixture/.config/loops/alpha/claude/node-ssh *)"],"deny":["Read(~/.config/gh-loops/**)","Read(~/.config/gpg-loops/**)","Read(~/.gnupg/**)","Read(~/.claude-pure/**)"]},"sandbox":{"enabled":true,"failIfUnavailable":true,"excludedCommands":["/fixture/.config/loops/alpha/claude/node-ssh *"],"filesystem":{"denyRead":["~/.config/loops","~/.config/gh-loops","~/.config/gpg-loops","~/.gnupg","~/.claude-pure"],"allowRead":["~/.config/loops/alpha/claude"]}}})
+        serde_json::json!({"permissions":{"allow":["Bash(/fixture/.config/loops/alpha/claude/node-ssh *)"],"deny":["Read(~/.config/gh-loops/**)","Read(~/.config/gpg-loops/**)","Read(~/.gnupg/**)","Read(~/.claude-pure/**)","Read(~/.config/loops/alpha/lanes/keys/**)"]},"sandbox":{"enabled":true,"failIfUnavailable":true,"excludedCommands":["/fixture/.config/loops/alpha/claude/node-ssh *"],"filesystem":{"denyRead":["~/.config/loops","~/.config/gh-loops","~/.config/gpg-loops","~/.gnupg","~/.claude-pure"],"allowRead":["~/.config/loops/alpha/claude"]}}})
     );
     let wrapper = root.path().join("out/claude.node-ssh");
     let script = fs::read_to_string(&wrapper).expect("one-route wrapper");
@@ -1750,7 +1805,7 @@ fn assert_empty_route_rendering(root: &std::path::Path) {
     .expect("settings JSON");
     assert_eq!(
         settings,
-        serde_json::json!({"permissions":{"allow":[],"deny":["Read(~/.config/gh-loops/**)","Read(~/.config/gpg-loops/**)","Read(~/.gnupg/**)","Read(~/.claude-pure/**)"]},"sandbox":{"enabled":true,"failIfUnavailable":true,"excludedCommands":[],"filesystem":{"denyRead":["~/.config/loops","~/.config/gh-loops","~/.config/gpg-loops","~/.gnupg","~/.claude-pure"],"allowRead":["~/.config/loops/alpha/claude"]}}})
+        serde_json::json!({"permissions":{"allow":[],"deny":["Read(~/.config/gh-loops/**)","Read(~/.config/gpg-loops/**)","Read(~/.gnupg/**)","Read(~/.claude-pure/**)","Read(~/.config/loops/alpha/lanes/keys/**)"]},"sandbox":{"enabled":true,"failIfUnavailable":true,"excludedCommands":[],"filesystem":{"denyRead":["~/.config/loops","~/.config/gh-loops","~/.config/gpg-loops","~/.gnupg","~/.claude-pure"],"allowRead":["~/.config/loops/alpha/claude"]}}})
     );
     let again = invoke(root);
     assert!(again.status.success(), "{again:?}");
@@ -1994,7 +2049,7 @@ fn assert_rendered_files(root: &std::path::Path) {
     .expect("json");
     assert_eq!(
         settings,
-        serde_json::json!({"permissions":{"allow":["Bash(/fixture/.config/loops/alpha/claude/node-ssh *)"],"deny":["Read(~/.config/gh-loops/**)","Read(~/.config/gpg-loops/**)","Read(~/.gnupg/**)","Read(~/.claude-pure/**)"]},"sandbox":{"enabled":true,"failIfUnavailable":true,"excludedCommands":["/fixture/.config/loops/alpha/claude/node-ssh *"],"filesystem":{"denyRead":["~/.config/loops","~/.config/gh-loops","~/.config/gpg-loops","~/.gnupg","~/.claude-pure"],"allowRead":["~/.config/loops/alpha/claude"]}}})
+        serde_json::json!({"permissions":{"allow":["Bash(/fixture/.config/loops/alpha/claude/node-ssh *)"],"deny":["Read(~/.config/gh-loops/**)","Read(~/.config/gpg-loops/**)","Read(~/.gnupg/**)","Read(~/.claude-pure/**)","Read(~/.config/loops/alpha/lanes/keys/**)"]},"sandbox":{"enabled":true,"failIfUnavailable":true,"excludedCommands":["/fixture/.config/loops/alpha/claude/node-ssh *"],"filesystem":{"denyRead":["~/.config/loops","~/.config/gh-loops","~/.config/gpg-loops","~/.gnupg","~/.claude-pure"],"allowRead":["~/.config/loops/alpha/claude"]}}})
     );
 }
 

@@ -1212,7 +1212,12 @@ fn claude_overview() -> Result<(u8, String)> {
     let (active, evidence) = claude_scan::overview();
     let mut rows = vec![format!("process-evidence={evidence}")];
     let mut status = 0;
-    for row in registry.rows(&owner) {
+    let records = registry.rows(&owner);
+    let names = records
+        .iter()
+        .map(|row| row.name.clone())
+        .collect::<Vec<_>>();
+    for row in records {
         let host = if loop_home::workers_settings::read_host_execution_settings(
             &owner, &row, None, "claude", None,
         )
@@ -1224,8 +1229,8 @@ fn claude_overview() -> Result<(u8, String)> {
         };
         let name = row.name;
         let home = claude_home(&owner, &name);
-        let result = match claude::require_exclusions(&home, &name) {
-            Ok(()) => "exclusions-ready".to_owned(),
+        let result = match claude::exclusion_report(&home, &name, &names) {
+            Ok(report) => report,
             Err(error) => {
                 status = 1;
                 let reason = error
