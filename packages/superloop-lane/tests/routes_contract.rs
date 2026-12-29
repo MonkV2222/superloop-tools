@@ -180,7 +180,20 @@ fn rendered_routes_pass_signin_check_and_reconcile() {
         assert_reconciled_render(home, kind, installed);
     }
     assert!(signin("check-signin-home", &[]).status.success());
-    reconcile_both_orders(home, signin);
+    reconcile_both_orders(home, &signin);
+    let keys = home.join("linked");
+    fs::create_dir(&keys).expect("key directory");
+    let link = keys.join("worker-key");
+    std::os::unix::fs::symlink(home.join("worker-key"), &link).expect("linked identity");
+    let registry_path = home.join("servers.md");
+    let original = fs::read_to_string(&registry_path).expect("routes");
+    let linked = original.replace("/worker-key", "/linked/worker-key");
+    fs::write(&registry_path, linked).expect("linked routes");
+    install_instance_registry(home);
+    reconcile_both_orders(home, &signin);
+    fs::write(registry_path, original).expect("restore routes");
+    install_instance_registry(home);
+    reconcile_both_orders(home, &signin);
     assert_registry_selection(home, &signin);
     assert_single_generated_header(home, &signin);
     assert_route_retirement(home, &signin);
@@ -561,14 +574,19 @@ fn install_instance_registry(home: &std::path::Path) {
 
 fn reconcile_both_orders(
     home: &std::path::Path,
-    signin: impl Fn(&str, &[&str]) -> std::process::Output,
+    signin: &impl Fn(&str, &[&str]) -> std::process::Output,
 ) {
-    for claude_first in [true, false] {
+    claude_apply(home, &["--reconcile"]);
+    for claude_first in [false, true] {
+        let path = home.join(".config/loops/alpha/claude/ssh_config");
+        let source = fs::read_to_string(&path).expect("Claude SSH config");
+        let stale = source.replace("/worker-key\n", "/old-key\n");
+        assert_ne!(source, stale);
+        fs::write(&path, stale).expect("stale key path");
         let codex = || {
             let preview = signin("prepare-signin-home", &["--reconcile", "--dry-run"]);
             assert!(preview.status.success(), "{preview:?}");
             let plan: serde_json::Value = serde_json::from_slice(&preview.stdout).expect("preview");
-            assert_eq!(plan["changed"], 0);
             assert!(
                 signin(
                     "prepare-signin-home",
@@ -604,7 +622,17 @@ fn reconcile_both_orders(
             codex();
         } else {
             codex();
+            let repaired = fs::read_to_string(&path).expect("repaired Claude SSH config");
+            assert_eq!(repaired, source, "Codex must restore the registered path");
             claude();
+        }
+        for preview in [
+            signin("prepare-signin-home", &["--reconcile", "--dry-run"]),
+            claude_call(home, &["--reconcile", "--dry-run"]),
+        ] {
+            assert!(preview.status.success(), "{preview:?}");
+            let plan: serde_json::Value = serde_json::from_slice(&preview.stdout).expect("preview");
+            assert_eq!(plan["changed"], 0, "Claude first: {claude_first}");
         }
     }
 }

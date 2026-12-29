@@ -540,16 +540,20 @@ fn registry_account(
 }
 
 fn worker_stanza(settings: &Settings, node: &Node) -> Result<String> {
-    route_stanza(settings, node, &home_key(settings)?, &settings.home)
+    route_stanza(settings, node, Some(&home_key(settings)?), &settings.home)
 }
 
-/// The Claude lane file's form of the shared stanza: the canonical worker key and the
-/// Claude home's own pinned `known_hosts.routes`, as `render-routes` writes it.
+/// Claude uses the registry path even when it names a symbolic link.
 fn claude_worker_stanza(settings: &Settings, node: &Node) -> Result<String> {
-    route_stanza(settings, node, &settings.key, &settings.claude_home)
+    route_stanza(settings, node, None, &settings.claude_home)
 }
 
-fn route_stanza(settings: &Settings, node: &Node, identity: &Path, home: &Path) -> Result<String> {
+fn route_stanza(
+    settings: &Settings,
+    node: &Node,
+    local_key: Option<&Path>,
+    home: &Path,
+) -> Result<String> {
     let mut row = settings
         .routes
         .iter()
@@ -561,7 +565,7 @@ fn route_stanza(settings: &Settings, node: &Node, identity: &Path, home: &Path) 
     Ok(crate::routes::stanza(
         &row,
         "worker_alias",
-        identity,
+        local_key.unwrap_or_else(|| Path::new(&row["worker_identity"])),
         &home.join("known_hosts.routes"),
         "yes",
     ))

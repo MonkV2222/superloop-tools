@@ -706,6 +706,7 @@ pub(super) mod tests {
                     ("port", "22"),
                     ("account", "worker"),
                     ("worker_alias", "node-worker"),
+                    ("worker_identity", "/owner/worker-key"),
                     ("host_key_algorithm", "ssh-ed25519"),
                     ("host_key", "AAAA"),
                 ]
