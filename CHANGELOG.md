@@ -28,6 +28,7 @@ If you have no saved runs and use individual sign-ins, resume here. Malformed se
 
 ### Added
 
+- `superloop-install pages` builds a linked index of installed pages with source paths, release details and SHA-256 checksums. Open ``superloop-tools/docs/INDEX.md`` under the configured data directory. The installer guide shows how to add an index to another repository.
 - A keeper can share Codex access with host loops. The person signs in once with `pool-login`. Operations runs `pool-publish`, checks each delivery and installs the daily timer and its failure notice. The notice service calls `pool-publish-notice`.
 
 ### Changed
@@ -42,6 +43,9 @@ If you have no saved runs and use individual sign-ins, resume here. Malformed se
 
 ### Fixed
 
+- `superloop-install` used to refuse an absolute map root with `invalid_root` when `HOME` was unset. Retry with the same map. A `~/` root or a registry still needs `HOME`.
+- The Claude sign-in pool tests left directories that ordinary `rm` could not remove. They now clean up even on failure or if the fixture shell dies. If the whole run dies, remove any leftover `claude-pool-import…` or `claude-pool-rollback…` directory with `podman unshare rm -rf -- PATH`. To inspect a failure, set `SUPERLOOP_KEEP_FAILED_POOL=1` and follow the path in the failure message. Installed commands are unchanged.
+- Only rely on unchanged modification times for files that `superloop-install` places under a home directory when the bytes match. Meson may rewrite identical files it installs itself.
 - On a busy host, a finished sign-in renewal could be thrown away at its time limit. The vendor may already have replaced the renewal token, so the sign-in could be lost. A finished answer is now kept; a program still running at the limit is ended. An answer lost on the network can still end in `renewal-uncertain`: follow the advice in that report. If a loop's own Codex sign-in stopped working without another cause, sign in again.
 - On image-based systems using composefs, launch checks could refuse a system program with `file-xattr` even when its extended attributes were unchanged. The file system could reserve more room for their names than it used. The check now reads only the bytes returned. Install the updated tools and retry the refused launch.
 - The shared release test now compares every tracked file after cloning with `core.autocrlf=true`. The checkout repair shipped in 0.34.1. Installed commands need no adjustment for this test.
