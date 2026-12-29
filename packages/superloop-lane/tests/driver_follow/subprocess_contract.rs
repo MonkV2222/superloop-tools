@@ -770,7 +770,8 @@ fn every_success_and_failure_case_has_nonempty_records() {
 #[test]
 fn unparseable_line_stays_between_parseable_neighbors() {
     let directory = TestDir::new("raw-order");
-    directory.write("events.jsonl", b"{\"n\":1}\nbroken\n{\"n\":3}\n");
+    let events = "{\"n\":1}\nbroken\u{9b}\n{\"n\":3}\n";
+    directory.write("events.jsonl", events.as_bytes());
 
     let output = run([
         directory.path().as_os_str().to_os_string(),
@@ -778,9 +779,10 @@ fn unparseable_line_stays_between_parseable_neighbors() {
     ]);
 
     assert_success(&output);
+    assert!(String::from_utf8_lossy(&output.stdout).contains(r"broken\u009b"));
     assert_eq!(
         only_record(&output)["events"],
-        json!([{ "n": 1 }, { "raw": "broken" }, { "n": 3 }])
+        json!([{ "n": 1 }, { "raw": "broken\u{9b}" }, { "n": 3 }])
     );
 }
 

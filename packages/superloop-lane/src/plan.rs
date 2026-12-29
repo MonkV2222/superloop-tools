@@ -2376,7 +2376,7 @@ impl Plan {
     ///
     /// Returns a serialization error if the document cannot be encoded.
     pub fn json(&self) -> Result<String, LaneError> {
-        serde_json::to_string(&self.document)
+        superloop_machine_output::encode_json(&self.document)
             .map_err(|error| LaneError::operation("plan-json", error.to_string()))
     }
 }

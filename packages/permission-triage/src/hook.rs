@@ -186,9 +186,9 @@ impl HookResponse {
     ///
     /// Returns an error if JSON string serialization or output assembly fails.
     pub fn to_json_bytes(&self) -> Result<Vec<u8>, serde_json::Error> {
-        let decision = serde_json::to_string(self.decision.as_str())?;
-        let reason = serde_json::to_string(&self.reason)?;
-        let context = serde_json::to_string(&self.additional_context)?;
+        let decision = superloop_machine_output::encode_json(self.decision.as_str())?;
+        let reason = superloop_machine_output::encode_json(&self.reason)?;
+        let context = superloop_machine_output::encode_json(&self.additional_context)?;
         let mut output = String::with_capacity(reason.len() + context.len() + 192);
         write!(
             output,

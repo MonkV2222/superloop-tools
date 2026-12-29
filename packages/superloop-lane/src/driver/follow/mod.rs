@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use lane_lifecycle::parse_utc_instant;
 use serde_json::{Value, json};
-use superloop_machine_output::{ControlPlaneRecord, EarlyExit, ExitClass};
+use superloop_machine_output::{ControlPlaneRecord, EarlyExit, ExitClass, encode_json};
 
 use super::monitor_lock;
 #[cfg(test)]
@@ -811,7 +811,10 @@ fn relay_records<W: Write>(
         if written {
             output.write_all(b",").map_err(|_error| FeedError::Relay)?;
         }
-        serde_json::to_writer(&mut *output, record).map_err(|_error| FeedError::Relay)?;
+        let line = encode_json(record).map_err(|_error| FeedError::Relay)?;
+        output
+            .write_all(line.as_bytes())
+            .map_err(|_error| FeedError::Relay)?;
         written = true;
     }
     let suffix = b"]}";
@@ -896,7 +899,7 @@ fn sample_state_cost(run_dir: &Path, offset: u64, cost: &Cost) -> String {
             monitor.boot,
             monitor.awake,
             json_option(monitor.awaiting.as_deref()),
-            serde_json::to_string(&monitor.context).expect("serializing context cannot fail"),
+            encode_json(&monitor.context).expect("serializing context cannot fail"),
         )
         .expect("writing to a String cannot fail");
         if let Some(budget) = &monitor.budget {
@@ -908,7 +911,7 @@ fn sample_state_cost(run_dir: &Path, offset: u64, cost: &Cost) -> String {
                 ",\"budget\":{},\"last_growth\":{},\"expiry\":{}",
                 budget.seconds,
                 budget.last_growth,
-                serde_json::to_string(&expiry).expect("serializing expiry cannot fail")
+                encode_json(&expiry).expect("serializing expiry cannot fail")
             )
             .expect("writing to a String cannot fail");
             if let Some(growth_state) = &budget.state {
@@ -970,11 +973,11 @@ fn event_age(
 }
 
 fn json_string(value: &str) -> String {
-    serde_json::to_string(value).expect("serializing a string cannot fail")
+    encode_json(value).expect("serializing a string cannot fail")
 }
 
 fn json_option(value: Option<&str>) -> String {
-    serde_json::to_string(&value).expect("serializing an optional string cannot fail")
+    encode_json(&value).expect("serializing an optional string cannot fail")
 }
 
 fn read_trimmed(path: &Path) -> Option<String> {

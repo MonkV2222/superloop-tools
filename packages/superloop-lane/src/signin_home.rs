@@ -964,17 +964,23 @@ fn verify_ssh(settings: &mut Settings, folder: &repair::SelectedHome) -> Result<
 }
 
 fn verification_report(settings: &Settings) -> (u8, String) {
+    let field = |value: serde_json::Value| {
+        superloop_machine_output::encode_json(&value).expect("verification field")
+    };
     let cleanup = if settings.cleanup_roots.is_empty() {
         String::new()
     } else {
-        format!(",\"cleanup_roots\":{}", json!(settings.cleanup_roots))
+        format!(
+            ",\"cleanup_roots\":{}",
+            field(json!(settings.cleanup_roots))
+        )
     };
     let location = if settings.locations.is_empty() {
         String::new()
     } else {
         format!(
             ",\"location\":{}",
-            json!(
+            field(json!(
                 settings
                     .locations
                     .iter()
@@ -983,7 +989,7 @@ fn verification_report(settings: &Settings) -> (u8, String) {
                         "expected": lane_home(&settings.owner, &settings.name),
                     }))
                     .collect::<Vec<_>>()
-            )
+            ))
         )
     };
     let observation = if settings.nodes.is_empty() && settings.route_refusal.is_none() {
@@ -994,20 +1000,23 @@ fn verification_report(settings: &Settings) -> (u8, String) {
     let refused = if settings.refused_roots.is_empty() {
         String::new()
     } else {
-        format!(",\"refused_roots\":{}", json!(settings.refused_roots))
+        format!(
+            ",\"refused_roots\":{}",
+            field(json!(settings.refused_roots))
+        )
     };
     let ok = settings.missing.is_empty() && settings.refused_roots.is_empty();
     (
         u8::from(!ok),
         format!(
             "{{\"loop\":{},\"home\":{},\"charter\":{},\"ok\":{},\"missing\":{},\"varied\":{},\"varied_lines\":{}{location}{observation}{cleanup}{refused}}}",
-            json!(settings.name),
-            json!(settings.home),
-            json!(settings.charter),
+            field(json!(settings.name)),
+            field(json!(settings.home)),
+            field(json!(settings.charter)),
             ok,
-            json!(settings.missing),
-            json!(settings.varied),
-            json!(
+            field(json!(settings.missing)),
+            field(json!(settings.varied)),
+            field(json!(
                 settings
                     .varied_lines
                     .iter()
@@ -1017,7 +1026,7 @@ fn verification_report(settings: &Settings) -> (u8, String) {
                         "actual": null,
                     }))
                     .collect::<Vec<_>>()
-            )
+            ))
         ),
     )
 }

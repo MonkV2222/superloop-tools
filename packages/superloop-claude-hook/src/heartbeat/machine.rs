@@ -272,7 +272,9 @@ fn block_result(state: State, reason: &str, path: Vec<State>, retry_count: u8) -
 }
 
 fn response_result(state: State, message: &str, path: Vec<State>, retry_count: u8) -> HookResult {
-    let stdout = serde_json::to_vec(&json!({"systemMessage": message})).unwrap_or_default();
+    let stdout = superloop_machine_output::encode_json(&json!({"systemMessage": message}))
+        .unwrap_or_default()
+        .into_bytes();
     HookResult {
         status: 0,
         stdout,
@@ -291,10 +293,11 @@ fn json_block_result(
     retry_count: u8,
 ) -> HookResult {
     let mut result = silent_result(state, path, retry_count);
-    result.stdout = serde_json::to_vec(
+    result.stdout = superloop_machine_output::encode_json(
         &json!({"decision": "block", "reason": reason, "systemMessage": feedback}),
     )
-    .unwrap_or_default();
+    .unwrap_or_default()
+    .into_bytes();
     result
 }
 

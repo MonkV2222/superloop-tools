@@ -275,7 +275,16 @@ fn heartbeat_decision(path: &Path) -> Result<Vec<u8>, String> {
         &observations,
         observations.0.listing(),
     );
-    serde_json::to_vec(&serde_json::json!({"schema":1,"terminal":format!("{:?}", result.state),"path":result.path.iter().map(|state| format!("{state:?}")).collect::<Vec<_>>(),"retry_count":result.retry_count,"feedback":result.feedback})).map_err(|e| e.to_string())
+    let report = serde_json::json!({
+        "schema": 1,
+        "terminal": format!("{:?}", result.state),
+        "path": result.path.iter().map(|state| format!("{state:?}")).collect::<Vec<_>>(),
+        "retry_count": result.retry_count,
+        "feedback": result.feedback
+    });
+    superloop_machine_output::encode_json(&report)
+        .map(String::into_bytes)
+        .map_err(|e| e.to_string())
 }
 
 #[derive(Deserialize)]
@@ -320,7 +329,8 @@ fn orchestrator_decision(path: &Path) -> Result<Vec<u8>, String> {
         refused_audience: false,
     };
     let injection = orchestrator::run(&input, witnessed_digest);
-    serde_json::to_vec(&serde_json::json!({"schema":1,"injection":injection}))
+    superloop_machine_output::encode_json(&serde_json::json!({"schema":1,"injection":injection}))
+        .map(String::into_bytes)
         .map_err(|e| e.to_string())
 }
 

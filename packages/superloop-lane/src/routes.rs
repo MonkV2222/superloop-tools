@@ -541,20 +541,16 @@ pub fn command(args: &[OsString]) -> std::process::ExitCode {
     let (status, report) = match result {
         Ok(fields) => (
             0,
-            writeln!(
-                std::io::stdout().lock(),
-                "{}",
-                serde_json::json!({"schema":1,"command":"superloop-lane render-routes","kind":"result","fields":fields,"wall_ms":started.elapsed().as_millis()})
+            superloop_machine_output::emit_result(
+                &serde_json::json!({"schema":1,"command":"superloop-lane render-routes","kind":"result","fields":fields,"wall_ms":started.elapsed().as_millis()}),
             ),
         ),
         Err(reason) => {
             let usage = reason.starts_with("arguments:");
             (
                 if usage { 2 } else { 1 },
-                writeln!(
-                    std::io::stderr().lock(),
-                    "{}",
-                    serde_json::json!({"schema":1,"command":"superloop-lane render-routes","kind":"refusal","class":if usage { "usage" } else { "failure" },"reason":reason})
+                superloop_machine_output::emit_stderr_json(
+                    &serde_json::json!({"schema":1,"command":"superloop-lane render-routes","kind":"refusal","class":if usage { "usage" } else { "failure" },"reason":reason}),
                 ),
             )
         }

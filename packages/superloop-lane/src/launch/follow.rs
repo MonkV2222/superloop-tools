@@ -368,7 +368,9 @@ fn run_from_record(
             .as_str()
             .ok_or_else(|| LaneError::input("follow-record", "round phase is absent"))?;
         let header = json!({"kind":"round","round":step,"driver_dir":directory,"phase":phase});
-        writeln!(writer, "{header}")
+        superloop_machine_output::encode_json(&header)
+            .map_err(std::io::Error::other)
+            .and_then(|line| writeln!(writer, "{line}"))
             .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
         writer
             .flush()
@@ -704,7 +706,7 @@ pub(super) fn read_regular(mut file: File, kind: &'static str) -> Result<Vec<u8>
 }
 
 fn append_private_line(output: &mut String, value: &Value) -> Result<(), LaneError> {
-    let line = serde_json::to_string(value)
+    let line = superloop_machine_output::encode_json(value)
         .map_err(|error| LaneError::operation("follow-output", error.to_string()))?;
     if output.len().saturating_add(line.len()).saturating_add(1) > MAX_PRIVATE_RESPONSE_BYTES {
         return Err(LaneError::input(
@@ -728,7 +730,7 @@ fn newest_events(region: &[u8], start: u64) -> Result<(u64, usize, usize, Vec<Va
         let added = if raw.is_empty() {
             0
         } else {
-            serde_json::to_vec(&event)
+            superloop_machine_output::encode_json(&event)
                 .map_err(|error| LaneError::operation("follow-output", error.to_string()))?
                 .len()
                 + usize::from(!newest.is_empty())

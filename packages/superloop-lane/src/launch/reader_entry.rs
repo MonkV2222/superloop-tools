@@ -420,7 +420,14 @@ pub fn serve(args: &[String]) -> Result<String, LaneError> {
     if matches!(mode, "follow" | "exercise-context") {
         return follow_output(&selection, body);
     }
-    dispatch(&selection, body).map(|report| format!("{report}\n"))
+    encode_report(&dispatch(&selection, body)?)
+}
+
+fn encode_report(report: &serde_json::Value) -> Result<String, LaneError> {
+    let mut line = superloop_machine_output::encode_json(report)
+        .map_err(|error| LaneError::operation("reader-output", error.to_string()))?;
+    line.push('\n');
+    Ok(line)
 }
 
 fn dispatch(selection: &Selection<'_>, body: &[String]) -> Result<serde_json::Value, LaneError> {
@@ -506,6 +513,6 @@ fn follow_output(selection: &Selection<'_>, body: &[String]) -> Result<String, L
             directory,
             selection.identity,
         )
-        .map(|report| format!("{report}\n"))
+        .and_then(|report| encode_report(&report))
     }
 }

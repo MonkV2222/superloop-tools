@@ -46,7 +46,10 @@ fn stamp() -> String {
 }
 
 fn emit(output: &mut impl io::Write, value: &Value) -> Result<(), LaneError> {
-    writeln!(output, "{value}").map_err(|error| LaneError::operation("stdout", error.to_string()))
+    superloop_machine_output::encode_json(value)
+        .map_err(io::Error::other)
+        .and_then(|line| writeln!(output, "{line}"))
+        .map_err(|error| LaneError::operation("stdout", error.to_string()))
 }
 
 fn judgement_response(store: &Store, row: &super::DoorRecord) -> Value {

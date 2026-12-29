@@ -3,7 +3,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::io::Write as _;
 use std::os::fd::{AsFd, AsRawFd as _, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -976,7 +975,7 @@ pub fn serve(args: &[String]) -> Result<i32, LaneError> {
         )?;
         let report =
             crate::container_helper::preflight_round(Path::new(run), record, step, budget)?;
-        writeln!(std::io::stdout().lock(), "{report}")
+        superloop_machine_output::emit_result(&report)
             .map_err(|error| LaneError::operation("helper-preflight", error.to_string()))?;
         return Ok(0);
     }

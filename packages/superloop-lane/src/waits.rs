@@ -862,7 +862,10 @@ pub fn run(args: &[String]) -> Result<(i32, String), LaneError> {
         .map_or_else(|| record.home.join("runs"), Path::to_owned);
     if command == "_wait-look" && tail.is_empty() {
         let view = scan(&record, &root, false)?;
-        return Ok((0, serde_json::to_string(&view).map_err(problem)?));
+        return Ok((
+            0,
+            superloop_machine_output::encode_json(&view).map_err(problem)?,
+        ));
     }
     if command == "wait" {
         return poll(&record, tail);

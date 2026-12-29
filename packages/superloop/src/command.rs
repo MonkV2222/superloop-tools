@@ -114,12 +114,10 @@ pub fn dispatch(args: &[OsString]) -> Option<u8> {
         return None;
     }
     Some(match run(&args[1..]) {
-        Ok(value) => u8::from(writeln!(std::io::stdout().lock(), "{value}").is_err()),
+        Ok(value) => u8::from(superloop_machine_output::emit_result(&value).is_err()),
         Err(error) => {
-            let _written = writeln!(
-                std::io::stderr().lock(),
-                "{}",
-                json!({"schema":1,"rule":error.rule,"detail":error.detail})
+            let _written = superloop_machine_output::emit_stderr_json(
+                &json!({"schema":1,"rule":error.rule,"detail":error.detail}),
             );
             2
         }

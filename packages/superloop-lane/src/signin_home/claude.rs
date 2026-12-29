@@ -938,7 +938,7 @@ pub(super) fn run(args: &[String], check: bool) -> Result<String> {
             &preview_digest,
         )?;
     }
-    Ok(json!({"charter":options.charter,"plan":plan,"digest":preview_digest,"changed":changes.len() + usize::from(!exists) + usize::from(charter_link_change),"report":report,"outcome":if options.dry_run {"preview"} else {"applied"}}).to_string())
+    superloop_machine_output::encode_json(&json!({"charter":options.charter,"plan":plan,"digest":preview_digest,"changed":changes.len() + usize::from(!exists) + usize::from(charter_link_change),"report":report,"outcome":if options.dry_run {"preview"} else {"applied"}})).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

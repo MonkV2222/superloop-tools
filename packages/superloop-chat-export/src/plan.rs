@@ -586,8 +586,7 @@ pub fn write_dump(
                 Spawn::Unattached => "unattached",
             }),
         };
-        serde_json::to_writer(&mut *out, &dump)?;
-        out.write_all(b"\n")?;
+        writeln!(out, "{}", superloop_machine_output::encode_json(&dump)?)?;
     }
     Ok(())
 }

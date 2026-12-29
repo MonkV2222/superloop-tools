@@ -92,13 +92,14 @@ fn decode(input: &[u8]) -> Option<SessionInput> {
 pub fn run(input: &[u8]) -> Option<Vec<u8>> {
     let input = decode(input)?;
     let context = session_core::orchestrator::run(&input, transcript_has_marker)?;
-    serde_json::to_vec(&HookResponse {
+    superloop_machine_output::encode_json(&HookResponse {
         hook_specific_output: HookSpecificOutput {
             hook_event_name: &input.event,
             additional_context: &context,
         },
     })
     .ok()
+    .map(String::into_bytes)
 }
 
 fn json_truthy(value: &Value) -> bool {

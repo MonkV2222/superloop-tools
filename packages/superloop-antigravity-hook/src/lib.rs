@@ -117,6 +117,12 @@ pub fn execute(arguments: &[OsString]) -> u8 {
     u8::from(io::stdout().lock().write_all(response.as_bytes()).is_err())
 }
 
+fn response_line(value: &Value) -> String {
+    let mut line = superloop_machine_output::encode_json(value).expect("JSON hook response");
+    line.push('\n');
+    line
+}
+
 fn allow(event: &str) -> String {
     if matches!(event, "Stop" | "SessionStart" | "PreInvocation") {
         "{}\n".into()
@@ -188,9 +194,8 @@ fn pre_invocation(
     if contexts.is_empty() {
         allow("PreInvocation")
     } else {
-        format!(
-            "{}\n",
-            json!({"injectSteps": [{"systemMessage": {"systemMessage": contexts.join("\n\n")}}]})
+        response_line(
+            &json!({"injectSteps": [{"systemMessage": {"systemMessage": contexts.join("\n\n")}}]}),
         )
     }
 }
@@ -337,9 +342,8 @@ fn render(state: State, feedback: &str) -> String {
         _ => None,
     };
     if let Some(reason) = reason {
-        return format!(
-            "{}\n",
-            json!({"decision":"continue", "reason":format!("Stop hook feedback: {reason}")})
+        return response_line(
+            &json!({"decision":"continue", "reason":format!("Stop hook feedback: {reason}")}),
         );
     }
     let visible = match state {
@@ -354,7 +358,7 @@ fn render(state: State, feedback: &str) -> String {
     };
     visible.map_or_else(
         || allow("Stop"),
-        |reason| format!("{}\n", json!({"decision":"stop", "reason":reason})),
+        |reason| response_line(&json!({"decision":"stop", "reason":reason})),
     )
 }
 
@@ -383,7 +387,7 @@ fn pre_tool(payload: &serde_json::Map<String, Value>, session: &str) -> String {
     };
     let state = session_core::Harness::Antigravity.state_dir(&home);
     if pre_tool::schedule_wakeup(&state, session, cwd, Some(&home)) == ScheduleDecision::Refuse {
-        format!("{}\n", json!({"decision":"deny", "reason":REFUSAL_REASON}))
+        response_line(&json!({"decision":"deny", "reason":REFUSAL_REASON}))
     } else {
         allow("PreToolUse")
     }
