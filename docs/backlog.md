@@ -668,9 +668,9 @@ We can leave operations in charge when every account reaches the intended server
 
 **Problem (Steering and submission name an unavailable mailbox differently)** · `prob:mail:loop-home-mail-follows-the-stated-record-bound-and-endpoint-refusal` **OPEN.** A steering letter to an unavailable worker mailbox is refused `invalid-directory: ... endpoint unavailable`, while submission names the same condition `io-failure`, the code the mail part reserves for it. Done when both paths name an unavailable endpoint alike, with a test.
 
-**Place a worker key**
+**Move server checks to the workers’ own identity**
 
-**Problem (For every new loop I copy a private key by hand)** · `prob:homes:worker-key-placement-tool` **OPEN.** `superloop account keygen` makes the worker key inside the loop, but the homes of the workers want it in the owner’s worker key directory, which belongs to me. No command brings it there, a session refuses to do it as a credential placement, and with a wrong place the repair stops at `codex-repair-key: … is a link to …`. Done when one command run by the owner creates or moves the key to that place with owner and mode 0600, prints the public part only, and a second run changes nothing.
+**Problem (How do I move server checks to the workers’ own account?)** · `prob:homes:host-worker-key-migration` **OPEN.** Host workers reach a server with their loop’s worker key, which the operator provisions for that route. Its place is the loop’s private tier under (`[ORCHESTRATION-rule:environment:private-credential-custody]`). I can leave the workers without a server key and run their checks from the loop when they hand in their work. Before moving a route, I need the loop’s distinct worker identity registered, a key home for each worker and a way to enrol its public key on the server under (`[ORCHESTRATION-def:lanes:host-worker]`). Done when I can verify a check from a fresh worker under that identity, retire the old server authorization, verify that the server refuses the old key and remove the desktop account’s copy and its links. Overtakes ``prob:homes:worker-key-placement-tool``.
 
 **Verify a bridged signature**
 
