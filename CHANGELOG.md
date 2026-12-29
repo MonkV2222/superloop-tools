@@ -6,6 +6,44 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Upgrading from 0.36.0
+
+**Compatibility.** Pause dispatch at idle. Stage the verified release and set `STAGE` to the staged installation’s absolute path. Keep `superloop-lint` at 0.34.0 for building and checking this release. JSON plans and receipts containing U+007F–U+009F change in bytes. Decode the JSON to compare text. Preview repairs again before applying them.
+
+1. **Survey Claude homes.** Run ``"$STAGE/bin/superloop-lane" check-signin-home --backend claude --all``. Stop on an incomplete list or exit 2. Resolve launch refusals before replacing the programs. Existing homes can still launch with `owner-settings-drift`. The `missing=` count tells you how many recommended Read rules they lack, even at exit 0.
+
+   For each existing home that needs rules, wait until it is idle. Then run ``"$STAGE/bin/superloop-lane" prepare-signin-home --backend claude LOOP --reconcile --dry-run``. Review the additions, then replace `--dry-run` with `--expect-digest HEX` using the preview digest.
+
+2. **Check the shell socket.** Give the driver a writable absolute `TMPDIR` whose resolved path is at most 68 bytes. If reservation fails, read the driver's warning. The client's `TMPDIR`, from the home's `env.TMPDIR` or else the caller, must then be at most 74 bytes. Over that the worker has no shell, though the step ends `ok`.
+
+3. **Check which lanes need the previous client defaults.** To restore them for one lane, pass `--client-offer` on every start and resume. To cover every lane of a loop, on both backends, add it to `driver_argv` in that loop’s `workers.toml`. Only `superloop driver-host` reads it from there. Client permissions still apply.
+
+4. Install `superloop-lane` and `superloop-runtime` together from the same release. Use the matching `superloop` entry. For each door loop, review the artifact digests and run `superloop-lane install-door LOOP --dry-run`. If bytes or protected inputs differ, follow the lane guide’s door rollout, including repinning retained runs, before resuming dispatch.
+
+5. **After rollout.** Repeat the survey with the installed program after registering another loop. Each ordinary host Claude run leaves a directory under the driver’s `TMPDIR` that no tool removes. After the run's last step, delete the one named in its ``claude-session-settings.json``.
+
+### Added
+
+- After returning, run `superloop-lane waits LOOP` to see which steps need attention. Both `waits LOOP` and `wait LOOP` show the first deadline beside completed steps and steps cut by a restart.
+- Claude’s `session-load.json` records requested and observed inventories. The report flags differences and identifies incomplete evidence with `offer=unknown` when a start record exists. Built-in plugins are excluded from report names and counts. A difference leaves the verdict intact.
+
+### Changed
+
+- Ordinary host Claude workers now start and resume with Read, Bash, Edit, Write and TaskStop. The driver disables slash commands and automatic memory and requests empty commit and pull request credit lines. Host Codex workers start and resume with apps switched off. Replacing the driver changes the next resume, including for older runs. If the previous step used `--client-offer` and the next one omits it, the driver prints a reminder and uses the new defaults.
+- Control records, tracing events, hook replies, sign-in repair previews and most JSON reports write U+007F–U+009F as `\u007f`–`\u009f` to keep terminals from acting on them. Bulk and run replies count the escaped bytes and final line feed against the limit. Environment verification, registry, cache migration and topology reports still pass these characters through, as does JSON quoted inside installation, release and request reports.
+- New Read rules deny Claude's file tools the configuration of other registered loops and this loop's key directory. Reconcile existing homes to add the rules.
+
+### Fixed
+
+- Fixed an Antigravity heartbeat guard failure that could let a turn end silently after a message cancelled its only timer. When Stop asks for a wakeup, use `schedule` with numeric `DurationSeconds` and `TimerCondition="never"`. The client defaults to `"never"` when you omit the condition. The guard recognizes both plain and JSON-quoted conditions in transcripts. Put delayed retries in their own background tasks.
+- When a route named a worker key through a symbolic link, Codex and Claude could undo each other’s SSH repairs. Preview and apply reconciliation for both homes in either order, then check that both previews show `changed` equal to zero. An explicit `--key` applies only to Codex.
+- A long socket path could leave Claude without a shell. Ordinary host runs now give the shell and file tools one private temporary directory per run. If reservation fails, the driver warns and starts with inherited settings.
+
+### Backlog
+
+- Since 0.36.0, four items arrived and one left. The backlog holds 321 items. The new work covers terminal controls in remaining reports (``prob:output:terminal-controls-in-remaining-reports``), cleanup after Claude runs (``prob:lanes:retire-claude-temporary-directories``), wakeup authorization across messages (``prob:hooks:wakeup-authorization-across-a-message``) and worker identities (``prob:homes:host-worker-key-migration``).
+- “For every new loop I copy a private key by hand” (``prob:homes:worker-key-placement-tool``), including ``codex-repair-key: … is a link to …``, now goes to ``prob:homes:host-worker-key-migration``.
+
 ## [0.36.0] - 2026-12-29
 
 ### Upgrading from 0.35.0

@@ -4,6 +4,14 @@ This records changes to the projected shared distribution. The tools repository'
 
 ## [Unreleased]
 
+### Added
+
+- `superloop-machine-output` adds `encode_json` for callers that need the published line without its line feed.
+
+### Changed
+
+- JSON writers and tracing events in `superloop-machine-output` escape U+007F–U+009F so terminals cannot interpret them. Escaped bytes count towards the observation limit. A record just below it may now be refused. Literal carriage returns and line feeds in raw JSON become spaces. The decoded text is the same. If you compare or hash raw lines, update the expected bytes.
+
 ## [0.35.0] - 2026-12-28
 
 ### Changed
