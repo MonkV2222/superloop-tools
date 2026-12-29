@@ -13,6 +13,8 @@
 |(`test:integration:claude-fresh-launch-uses-lane-runs-root-and-reports-its-directory`)|Subprocess|The override allocates and reports the selected run directory, while invalid values retain the usage envelope.|
 |(`test:integration:two-claude-fresh-launches-in-one-second-own-separate-runs`)|Subprocess|Two fresh launches under the pinned UTC stamp own separate evidence.|
 |(`test:integration:usage-error-diagnostic-uses-claude-lane-prefix`)|Subprocess|The usage error diagnostic uses the Claude lane prefix.|
+|(`test:integration:claude-counts-socket-bytes-before-launch`)|Subprocess|Only an absolute root with room for the measured socket receives a grant.|
+|(`test:integration:claude-temporary-grant-follows-the-run`)|Subprocess|A resume keeps temporary files and refuses a replacement link before spawn.|
 |(`test:integration:fresh-workspace-write-has-exact-argv-and-result`)|Subprocess|Fresh workspace write has exact arguments and result.|
 |(`test:integration:empty-result-recovers-assistant-text`)|Subprocess|An empty result recovers assistant text.|
 |(`test:integration:a-host-suspend-leaves-the-child-alive-and-names-its-gap`)|Subprocess|A host suspend leaves the child alive and names its gap.|

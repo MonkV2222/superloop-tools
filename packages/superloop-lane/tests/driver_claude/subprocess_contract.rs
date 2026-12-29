@@ -1056,6 +1056,150 @@ fn usage_error_diagnostic_uses_claude_lane_prefix() {
     assert_eq!(harness.read("argv"), Vec::<u8>::new());
 }
 
+/// At the socket limit the client gets one grant. Longer or absent roots inherit settings.
+/// # Panics
+/// Panics if setup fails or the handoff crosses the measured limit.
+/// ´test:integration:claude-counts-socket-bytes-before-launch´
+#[test]
+fn claude_counts_socket_bytes_before_launch() {
+    let harness = Harness::new("socket");
+    let parent = harness.home().parent().expect("fixture root");
+    for (name, length) in [
+        ("fits", 68_usize),
+        ("long", 69),
+        ("absent", 0),
+        ("missing", 1),
+        ("closed", 2),
+    ] {
+        let root = parent.join("x".repeat(length.saturating_sub(parent.as_os_str().len() + 1)));
+        let root = match name {
+            "missing" => parent.join("missing"),
+            "closed" => {
+                let file = parent.join("file");
+                fs::write(&file, "closed").expect("unusable root");
+                file
+            }
+            _ => {
+                fs::create_dir_all(&root).expect("fixture root");
+                root
+            }
+        };
+        let supplied = (length != 0).then_some(root.as_path());
+        let output = harness.run_with_root(
+            &[
+                OsStr::new("-t60"),
+                OsStr::new("-n"),
+                OsStr::new(name),
+                OsStr::new("prompt"),
+            ],
+            supplied,
+        );
+        assert!(output.status.success(), "{output:?}");
+        let settings = temporary_settings(&harness.run_dir(name));
+        if name == "fits" {
+            let path = settings["env"]["TMPDIR"].as_str().expect("scratch");
+            assert_eq!(path.len() + 34, 108);
+            let leaf = Path::new(path).file_name().expect("leaf");
+            assert!(leaf.as_encoded_bytes().starts_with(b"_"));
+            assert_eq!(Path::new(path).parent(), supplied);
+        } else {
+            assert!(settings.get("env").is_none());
+            assert!(settings.get("permissions").is_none());
+            let warning = String::from_utf8_lossy(&output.stderr);
+            if name == "long" {
+                assert!(warning.contains("109 bytes"), "{warning}");
+            }
+            assert!(
+                warning.contains("68") && warning.contains("108"),
+                "{warning}"
+            );
+        }
+    }
+}
+
+fn temporary_settings(run: &Path) -> serde_json::Value {
+    let bytes = fs::read(run.join("claude-session-settings.json")).expect("run settings");
+    serde_json::from_slice(&bytes).expect("settings JSON")
+}
+
+/// A resume keeps temporary files and refuses a replacement link before spawn.
+/// # Panics
+/// Panics if setup fails or the child sees a different grant on resume.
+/// ´test:integration:claude-temporary-grant-follows-the-run´
+#[test]
+fn claude_temporary_grant_follows_the_run() {
+    let harness = Harness::new("temporary");
+    let source = harness.config().join("settings.json");
+    let mut user: serde_json::Value =
+        serde_json::from_slice(&fs::read(&source).expect("home settings")).expect("JSON");
+    user["env"] = serde_json::json!({"TMPDIR": "/old-root"});
+    let original = user.to_string();
+    fs::write(&source, &original).expect("old home override");
+    let old = harness.home().join("old");
+    fs::create_dir(&old).expect("original root");
+    for name in ["one", "two"] {
+        let output = harness.run_with_root(
+            &[
+                OsStr::new("-t60"),
+                OsStr::new("-n"),
+                OsStr::new(name),
+                OsStr::new("prompt"),
+            ],
+            Some(&old),
+        );
+        assert!(output.status.success(), "{output:?}");
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("env.TMPDIR"));
+    }
+    assert_eq!(
+        fs::read_to_string(source).expect("owner settings"),
+        original
+    );
+    let run = harness.run_dir("one");
+    let first = temporary_settings(&run);
+    let other = temporary_settings(&harness.run_dir("two"));
+    assert_ne!(first["env"]["TMPDIR"], other["env"]["TMPDIR"]);
+    let path = Path::new(first["env"]["TMPDIR"].as_str().expect("scratch"));
+    assert_ne!(path, Path::new("/old-root"));
+    assert_eq!(path.parent(), Some(old.as_path()));
+    fs::write(path.join("keep"), "saved").expect("temporary file");
+    let thread = fs::read_to_string(run.join("thread-id.txt")).expect("thread id");
+    let resume = |step: &str| {
+        harness.run_with_root(
+            &[
+                OsStr::new("-t60"),
+                OsStr::new("-r"),
+                OsStr::new(thread.trim()),
+                OsStr::new("-d"),
+                argument(&run),
+                OsStr::new("-n"),
+                OsStr::new(step),
+                OsStr::new("prompt"),
+            ],
+            Some(harness.home()),
+        )
+    };
+    let resumed = resume("next");
+    assert!(resumed.status.success(), "{resumed:?}");
+    assert_eq!(temporary_settings(&run), first);
+    assert_eq!(fs::read(path.join("keep")).expect("retained"), b"saved");
+    fs::rename(&old, old.with_extension("gone")).expect("retire original root");
+    let moved = resume("move");
+    assert!(moved.status.success(), "{moved:?}");
+    let replacement = temporary_settings(&run);
+    let path = Path::new(replacement["env"]["TMPDIR"].as_str().expect("new grant"));
+    assert_eq!(path.parent(), Some(harness.home()));
+    assert!(path.is_dir());
+    let saved = path.with_extension("saved");
+    fs::rename(path, &saved).expect("move directory");
+    std::os::unix::fs::symlink(&saved, path).expect("replace with link");
+    let refused = resume("link");
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stdout).contains(path.to_str().expect("path")),
+        "{refused:?}"
+    );
+}
+
 /// Fresh workspace write has exact arguments and result.
 /// ´claim:claudelane:a-fresh-step-streams-durable-input-and-recovers-the-terminal-result´
 /// ´test:integration:fresh-workspace-write-has-exact-argv-and-result´
@@ -1090,16 +1234,32 @@ fn fresh_workspace_write_has_exact_argv_and_result() {
                 .display()
         )
     );
+    let run = harness.run_dir("normal");
+    let settings = temporary_settings(&run);
+    let scratch = Path::new(settings["env"]["TMPDIR"].as_str().expect("temporary path"));
+    let metadata = scratch.symlink_metadata().expect("private directory");
+    assert!(metadata.is_dir());
+    assert_eq!(metadata.mode() & 0o7777, 0o700);
+    assert_eq!(metadata.uid(), nix::unistd::geteuid().as_raw());
     assert_eq!(
-        fs::read(
-            harness
-                .run_dir("normal")
-                .join("claude-session-settings.json")
-        )
-        .expect("run-local settings"),
-        b"{\"syncClaudeAiPlugins\":false,\"disableClaudeAiConnectors\":true,\"sandbox\":{\"enabled\":true,\"failIfUnavailable\":true}}\n"
+        settings["env"]["CLAUDE_CODE_TMPDIR"],
+        settings["env"]["TMPDIR"]
     );
+    assert_eq!(
+        settings["permissions"],
+        serde_json::json!({"additionalDirectories": [scratch]})
+    );
+    assert_eq!(
+        settings["sandbox"],
+        serde_json::json!({"enabled": true, "failIfUnavailable": true})
+    );
+    assert_eq!(settings["syncClaudeAiPlugins"], false);
+    assert_eq!(settings["disableClaudeAiConnectors"], true);
     let environment = String::from_utf8(harness.read("environment")).expect("UTF-8 environment");
+    for key in ["TMPDIR", "CLAUDE_CODE_TMPDIR"] {
+        let expected = format!("{key}={}", scratch.display());
+        assert!(environment.lines().any(|line| line == expected));
+    }
     assert!(
         environment
             .lines()
@@ -3055,23 +3215,25 @@ fn environment_scrubs_markers_and_keeps_config_directory() {
     let result = harness.run(&[OsStr::new("-t60"), OsStr::new("prompt")]);
     assert_eq!(result.status.code(), Some(0));
     let environment = String::from_utf8(harness.read("environment")).expect("UTF-8 environment");
-    let temporary_root = format!(
-        "TMPDIR={}",
-        Path::new(&std::env::var_os("TMPDIR").expect("lane TMPDIR"))
-            .canonicalize()
-            .expect("resolved lane TMPDIR")
-            .display()
+    let temporary = environment
+        .lines()
+        .find_map(|line| line.strip_prefix("TMPDIR="))
+        .expect("child TMPDIR");
+    assert!(Path::new(temporary).is_dir());
+    assert!(
+        environment
+            .lines()
+            .any(|line| line == format!("CLAUDE_CODE_TMPDIR={temporary}"))
     );
-    assert!(environment.lines().any(|line| line == temporary_root));
     assert!(
         !environment
             .lines()
             .any(|line| line.starts_with("CLAUDECODE="))
     );
     assert!(
-        !environment
-            .lines()
-            .any(|line| line.starts_with("CLAUDE_CODE_"))
+        !environment.lines().any(
+            |line| line.starts_with("CLAUDE_CODE_") && !line.starts_with("CLAUDE_CODE_TMPDIR=")
+        )
     );
     assert!(
         environment
