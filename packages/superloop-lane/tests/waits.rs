@@ -239,7 +239,12 @@ fn pre_boot_cut_beside_a_broken_record() {
     fs::write(&host.log, []).expect("no terminal bytes at interruption");
     fs::write(host.record("broken"), b"{").expect("broken neighbour");
     let listing = host.list();
-    assert!(listing.contains("cut by a restart"), "{listing}");
+    assert!(
+        listing.lines().any(|line| {
+            line.contains("cut by a restart") && line.contains("first due 2001-01-01T00:01Z")
+        }),
+        "{listing}"
+    );
     assert!(listing.contains("unknown"), "{listing}");
     host.change("seen", "broken", false);
     assert!(
@@ -384,6 +389,7 @@ fn a_wait_groups_two_and_replays_after_loss() {
     .expect("morning");
     let replay = host.call(&["wait", "alpha", "--timeout", "1"]);
     assert_eq!(body.as_bytes(), replay.stdout);
+    assert_eq!(body.matches("first due ").count(), 2, "{body}");
     assert!(body.contains("seen alpha"));
     host.change("seen", "one", true);
     host.change("seen", "two", true);
