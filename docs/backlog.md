@@ -74,9 +74,11 @@ We can stop a worker, upgrade and clear old records once we’ve shown that no s
 
 **Protect the live installation**
 
+**Problem (Read the remaining JSON reports safely in a terminal)** · `prob:output:terminal-controls-in-remaining-reports` **OPEN.** When I check an environment, inspect a registry, migrate a cache or review a topology verdict, a path or captured program reply can send a control sequence to my terminal. The same can happen when an installation, release or request report quotes JSON inside prose. Done when those reports escape U+007F–U+009F, preserve the decoded text and existing indentation, and tests show that a terminal receives the escape spelling even for U+009B in outside text.
+
 **Problem (Can a failed install have replaced a file?)** · `prob:build:install-exit-effects` **OPEN.** Statuses 7 to 10 can follow a replacement. Done when the exit table says for each status whether any target may already have changed.
 
-**Problem (An absolute install root still needs HOME)** · `prob:build:installer-resolves-home-only-for-home-paths` **OPEN.** Without HOME the installer reports an invalid root even with an explicit --root. Done when absolute and substituted paths work without HOME and a path requiring home expansion names the missing input.
+**Problem (Tell me when an install path needs HOME)** · `prob:build:installer-resolves-home-only-for-home-paths` **OPEN.** An absolute map root works without `HOME` since `fix(install): accept absolute map roots without HOME`. A `~/` root or a registry lookup without `HOME` still gives me `invalid_root`. Done when the diagnostic names the missing `HOME` and tests show whether an explicit `--root` needs it.
 
 **Reconnect after a reboot**
 
@@ -118,6 +120,8 @@ We can stop a worker, upgrade and clear old records once we’ve shown that no s
 
 **Limit retired records** · waits for retention decision
 
+**Problem (Clear temporary directories after retiring Claude runs)** · `prob:lanes:retire-claude-temporary-directories` **OPEN.** Each ordinary host Claude run leaves a directory named `_` and four characters under its `TMPDIR`, and no tool removes it. Done when I can see which runs still need them and clear only retired runs’ directories without disturbing a resume.
+
 **Problem (Retired records keep lengthening the runs directory)** · `prob:lanes:retired-run-records-are-pruned` **OPEN.** Retirement records accumulate beside preparation locks without a pruning rule. A runs directory can grow past a thousand retired entries. The census lists and sorts every entry. Exercise an interrupted cleanup and a concurrent launch. Done when an agreed retention rule supports a preview and repeatable pruning of eligible records, protects evidence and pending recovery, keeps an occupied lock from being replaced, and measurements show ordinary lookups stay bounded as retirement history grows.
 
 ### Pick up interrupted work · `sec:toolsbacklog:pick-up-interrupted-work`
@@ -140,9 +144,9 @@ We stop here when a loop can find a wait or step by name and both readers can co
 
 **Remember waits** · waits for launch records
 
-**Problem (A watch says finished while the work runs)** · `prob:watchers:service-status-refusal-is-not-completion` **OPEN.** After a user-manager reload a transient unit's status query can be refused, and a watch that reads every nonzero `is-active` exit as finished reports completion while the step still runs; after a restart every watch is set up again by hand. Done when a watch tells a refused status from an inactive unit, survives a session restart during a wait and reports one completion once.
+**Problem (A watch says finished while the work runs)** · `prob:watchers:service-status-refusal-is-not-completion` **OPEN.** After a service-manager reload a refused status query can make a watch report completion while work continues. For named host steps, listing and rearming survive a fresh session and a changed boot identity. Done when each affected route distinguishes refusal from inactivity and reports completion once. Keep watcher coverage until wake-up and refused queries are proved.
 
-**Problem (My waits disappear when the application or host restarts)** · `prob:watchers:a-wait-outlives-its-session` **OPEN.** For named host steps the deadline survives a restart, but the session must start its wait again. Other launch forms lose both. Done when startup shows outstanding work, one background wait covers host steps, a reader can take a result or defer a live alert, and completion breaks through deferral. Prove rearming after timeout and restart, including recovery after a lost receipt. Keep independent inbox coverage and the existing watcher wherever wake-up is unproved.
+**Problem (My waits disappear when the application or host restarts)** · `prob:watchers:a-wait-outlives-its-session` **OPEN.** For named host steps, listing and rearming survive a fresh session and a changed boot identity. Other launches can still lose their waits. Done when startup shows outstanding work, one background wait covers host steps, a reader can take a result or defer a live alert, and completion breaks through deferral. Prove rearming after timeout and restart, including recovery after a lost receipt. Keep watcher coverage until wake-up and refused service queries have been proved on the routes that use them.
 
 **Problem (A worker awaiting its loop's answer is recorded as stalled)** · `prob:lanes:read-back-wait-is-credited-by-monitor` **OPEN.** Past budget and 120 seconds without new events the monitor records `stalled`, and past four budgets `runaway`; it credits an approved gateway run but not a delivered read-back awaiting its loop's reply, which the budget rule now credits. Done when a delivered read-back's wait counts as progress, recorded apart from the loop's later choice to stop.
 
@@ -188,7 +192,7 @@ We stop here when a loop can find a wait or step by name and both readers can co
 
 **Problem (An empty step can look successful)** · `prob:lanes:work-observed-in-run-report` **OPEN.** A refused command, an unwritable clone and an idle round can all end cleanly. Done when reports distinguish ‘work observed: none’ from observed effects and missing evidence, readers show the distinction and older reports remain readable.
 
-**Problem (A step whose every command was refused reads as ok)** · `prob:driver:command-refusals-have-countable-events` **OPEN.** A step in which the sandbox refused every command ended `verdict=ok`, because the worker reported the fault and exited 0. Agy reports carry `denied_actions=N` since 0.31.0; Codex events have no stable refusal event and the Claude fixture is synthetic. Try the common report field ‘work observed: none’. Done when real Codex and Claude streams with refused tools are captured and each report counts refusals beside the verdict, or states that its backend cannot, without reading worker prose.
+**Problem (A step whose every command was refused reads as ok)** · `prob:driver:command-refusals-have-countable-events` **OPEN.** A step in which the sandbox refused every command ended `verdict=ok`, because the worker reported the fault and exited 0. With Claude the message was “Sandbox is required but failed to initialize”. Agy reports carry `denied_actions=N` since 0.31.0; Codex events have no stable refusal event and the Claude fixture is synthetic. Try the common report field ‘work observed: none’. Done when real Codex and Claude streams with refused tools are captured and each report counts refusals beside the verdict, or states that its backend cannot, without reading worker prose.
 
 **Keep the selected effort**
 
