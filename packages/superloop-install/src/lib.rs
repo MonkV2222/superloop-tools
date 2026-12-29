@@ -1,5 +1,6 @@
 #![doc = include_str!("../README.md")]
 
+pub mod pages;
 pub mod retirement;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -873,15 +874,19 @@ fn resolve_roots(
             "map_parsed",
         )
     };
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .ok_or_else(|| refuse(RefusalReason::InvalidRoot))?;
+    let home = || {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .ok_or_else(|| refuse(RefusalReason::InvalidRoot))
+    };
     let mut roots = Vec::new();
     match (&map.root, &map.registry) {
         (Some(root), None) => {
-            let root = request
-                .root_override
-                .map_or_else(|| expand_home(root, &home), Path::to_path_buf);
+            let root = match request.root_override {
+                Some(path) => path.to_path_buf(),
+                None if root.is_absolute() => root.clone(),
+                None => expand_home(root, &home()?),
+            };
             roots.push((root, None));
         }
         (None, Some(registry_map)) => {
@@ -899,6 +904,7 @@ fn resolve_roots(
             {
                 return Err(refuse(RefusalReason::InvalidRoot));
             }
+            let home = home()?;
             let path = request
                 .registry_override
                 .map_or_else(|| expand_home(&registry_map.path, &home), Path::to_path_buf);
