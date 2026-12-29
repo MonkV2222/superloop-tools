@@ -737,10 +737,10 @@ pub fn annotate_model_and_session(
 ) {
     let refusal_len = refusal.map_or(0, |token| " refusal=".len() + token.len());
     let session_min = session.map_or(0, |evidence| {
-        let totals =
-            ["plugins", "mcp_servers"].map(|field| evidence[field].as_array().map_or(0, Vec::len));
+        let totals = super::session_lists(evidence).map(<[serde_json::Value]>::len);
         session_load_suffix(
             session_load_state(evidence, written),
+            evidence,
             &[Vec::new(), Vec::new()],
             totals,
         )

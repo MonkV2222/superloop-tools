@@ -1293,6 +1293,7 @@ fn client_offer_is_chosen_on_each_step() {
         OsStr::new("prompt"),
     ]);
     assert!(start.status.success(), "{start:?}");
+    assert!(String::from_utf8_lossy(&start.stdout).contains("offer=client"));
     let original = format!(
         "-p\n--output-format\nstream-json\n--verbose\n--strict-mcp-config\n--settings\n{}\n--permission-mode\nacceptEdits\n",
         path.display()
@@ -1313,6 +1314,7 @@ fn client_offer_is_chosen_on_each_step() {
     );
 
     let thread = fs::read_to_string(run.join("thread-id.txt")).expect("thread");
+    let thread = thread.trim();
     let resume = |step: &str, client: bool| {
         let mut args = vec![OsStr::new("-t60")];
         if client {
@@ -1320,7 +1322,7 @@ fn client_offer_is_chosen_on_each_step() {
         }
         args.extend([
             OsStr::new("-r"),
-            OsStr::new(thread.trim()),
+            OsStr::new(thread),
             OsStr::new("-d"),
             argument(&run),
             OsStr::new("-n"),
@@ -1329,10 +1331,7 @@ fn client_offer_is_chosen_on_each_step() {
         ]);
         harness.run(&args)
     };
-    let tail = format!(
-        "--model\\nclaude-haiku-4-5-20251001\\n--resume\\n{}\\n",
-        thread.trim()
-    );
+    let tail = format!("--model\nclaude-haiku-4-5-20251001\n--resume\n{thread}\n");
     let limited = resume("short", false);
     assert!(limited.status.success(), "{limited:?}");
     let warning = "the last step ran with --client-offer; this one does not";
@@ -1346,8 +1345,7 @@ fn client_offer_is_chosen_on_each_step() {
     assert_eq!(
         argv(&harness),
         format!(
-            "{original}--model\nclaude-haiku-4-5-20251001\n--tools\nRead,Bash,Edit,Write,TaskStop\n--disable-slash-commands\n--resume\n{}\n",
-            thread.trim()
+            "{original}--model\nclaude-haiku-4-5-20251001\n--tools\nRead,Bash,Edit,Write,TaskStop\n--disable-slash-commands\n--resume\n{thread}\n"
         )
     );
     let limited_settings = temporary_settings(&run);
@@ -1364,25 +1362,64 @@ fn client_offer_is_chosen_on_each_step() {
     assert_eq!(fs::read(path).expect("resumed settings"), bytes);
 }
 
+fn assert_worker_inventory() {
+    for (case, tools, skills, expected) in [
+        (
+            "exact",
+            r#"["Edit","Bash","Write","TaskStop","Read"]"#,
+            "[]",
+            "as-requested",
+        ),
+        (
+            "extra",
+            r#"["Read","Bash","Edit","Write","TaskStop","WebSearch"]"#,
+            "[]",
+            "differs",
+        ),
+        (
+            "missing",
+            r#"["Read","Bash","Edit","Write"]"#,
+            "[]",
+            "differs",
+        ),
+        (
+            "rename",
+            r#"["Read","Bash","Edit","Write","Stop"]"#,
+            "[]",
+            "differs",
+        ),
+        (
+            "skill",
+            r#"["Read","Bash","Edit","Write","TaskStop"]"#,
+            r#"["extra"]"#,
+            "differs",
+        ),
+        ("unknown", "null", "[]", "unknown"),
+        ("malformed", "[]", "[false]", "unknown"),
+    ] {
+        let harness = Harness::new(case);
+        let mut command = harness.command();
+        command.env("ORACLE_MODE", "session-load");
+        command.env("ORACLE_TOOLS", tools);
+        command.env("ORACLE_SKILLS", skills);
+        let result = output(&mut command, &[OsStr::new("-t60"), OsStr::new("prompt")]);
+        assert!(result.status.success(), "{case}");
+        let line = String::from_utf8_lossy(&result.stdout);
+        let offer = line
+            .split_whitespace()
+            .find_map(|word| word.strip_prefix("offer="));
+        assert_eq!(offer, Some(expected), "{case} {line}");
+        assert!(line.contains("verdict=ok"));
+    }
+}
+
 /// The first stream record names extensions, while an absent record remains unmeasured.
 /// # Panics
 /// Panics only if the fixture or its evidence cannot be read, or the driver loses a record.
 /// ´test:integration:session-start-names-extensions-and-absence´
 #[test]
 fn session_start_names_extensions_and_absence() {
-    let client = Harness::new("client-offer");
-    let result = client.run(&[
-        OsStr::new("--client-offer"),
-        OsStr::new("-t60"),
-        OsStr::new("-nclient"),
-        OsStr::new("prompt"),
-    ]);
-    assert!(result.status.success());
-    assert!(!argv(&client).contains("--tools"));
-    assert!(!argv(&client).contains("--disable-slash-commands"));
-    let settings = temporary_settings(&client.run_dir("client"));
-    assert!(settings.get("autoMemoryEnabled").is_none());
-    assert!(settings.get("attribution").is_none());
+    assert_worker_inventory();
 
     let loaded = Harness::new("session-load");
     let mut command = loaded.command();
@@ -1399,9 +1436,10 @@ fn session_start_names_extensions_and_absence() {
     let report = String::from_utf8_lossy(&result.stdout);
     assert!(report.contains("session_load=measured"), "{report}");
     assert!(
-        report.contains("loaded_plugins=bundled-one,other-one"),
+        report.contains("loaded_plugins=other-one,bundled-one"),
         "{report}"
     );
+    assert!(!report.contains("loaded_plugins_omitted"));
     assert!(report.contains("loaded_mcp_servers=remote-one"), "{report}");
     let evidence: serde_json::Value = serde_json::from_slice(
         &fs::read(loaded.run_dir("loaded").join("session-load.json")).expect("session load"),
@@ -1409,7 +1447,17 @@ fn session_start_names_extensions_and_absence() {
     .expect("JSON evidence");
     assert_eq!(
         evidence["plugins"],
-        serde_json::json!(["bundled-one", "other-one"])
+        serde_json::json!(["bundled-one", "other-one", "bundled-one"])
+    );
+    assert_eq!(
+        evidence["builtin_plugins"],
+        serde_json::json!(["bundled-one"])
+    );
+    assert_eq!(evidence["client_version"], "fixture");
+    assert_eq!(evidence["agents"], serde_json::json!(["Task"]));
+    assert_eq!(
+        evidence["requested_tools"].as_array().expect("tools").len(),
+        5
     );
     assert_eq!(evidence["mcp_servers"], serde_json::json!(["remote-one"]));
     assert_eq!(
@@ -1435,6 +1483,7 @@ fn session_start_names_extensions_and_absence() {
     )
     .expect("JSON evidence");
     assert_eq!(evidence["state"], "unmeasured");
+    assert!(evidence.get("offer").is_none());
     assert!(evidence.get("plugins").is_none());
     assert!(
         !absent
@@ -1526,7 +1575,7 @@ fn a_host_suspend_leaves_the_child_alive_and_names_its_gap() {
     .expect("JSON evidence");
     let report = String::from_utf8_lossy(&result.stdout);
     let expected = format!(
-        "RUN-REPORT lane=slept exit=0 wall=2s budget=60s verdict=ok suspend_gap=900s dir={} backend_program={} settings={} settings_sha256={} session_load=partial model=claude-haiku-4-5-20251001\n",
+        "RUN-REPORT lane=slept exit=0 wall=2s budget=60s verdict=ok suspend_gap=900s dir={} backend_program={} settings={} settings_sha256={} session_load=partial offer=unknown model=claude-haiku-4-5-20251001\n",
         run_dir.display(),
         evidence["program"].as_str().expect("program"),
         evidence["settings"]["path"].as_str().expect("path"),
@@ -1685,7 +1734,7 @@ fn a_rejected_dispatch_reports_rate_limited_with_its_reset_time() {
     assert_eq!(
         report_with_normalized_wall(report.as_bytes()),
         format!(
-            "RUN-REPORT lane=limited exit=1 wall=Ns budget=1800s verdict=RATE-LIMITED dir={} cause=rate-limit backend_program={} settings={} settings_sha256={digest} session_load=partial model=fixture-claude\n",
+            "RUN-REPORT lane=limited exit=1 wall=Ns budget=1800s verdict=RATE-LIMITED dir={} cause=rate-limit backend_program={} settings={} settings_sha256={digest} session_load=partial offer=unknown model=fixture-claude\n",
             harness.run_dir("limited").display(),
             evidence["program"].as_str().expect("program"),
             evidence["settings"]["path"].as_str().expect("path")
@@ -3553,10 +3602,12 @@ fn pure_mode_constructs_and_refuses_contaminated_homes() {
     fs::write(&lane_charter, "lane charter sentinel").expect("lane charter");
     let charter_before = fs::symlink_metadata(&lane_charter).expect("lane charter metadata");
     let result = harness.run(&[
+        OsStr::new("--client-offer"),
         OsStr::new("-Pt60"),
         OsStr::new("-npure"),
         OsStr::new("prompt"),
     ]);
+    assert!(!String::from_utf8_lossy(&result.stdout).contains("offer="));
     assert_eq!(result.status.code(), Some(0));
     assert_eq!(
         fs::symlink_metadata(&lane_charter)

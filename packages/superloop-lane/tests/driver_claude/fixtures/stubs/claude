@@ -61,7 +61,8 @@ case "$ORACLE_MODE" in
         printf '%s\n' '{"type":"result","is_error":true,"result":"failed turn"}'
         ;;
     session-load)
-        printf '%s\n' '{"type":"system","subtype":"init","model":"fixture-claude","session_id":"22222222-2222-4222-8222-222222222222","plugins":[{"name":"bundled-one","path":"/built-in"},{"name":"other-one","path":"/synced"}],"mcp_servers":[{"name":"remote-one","status":"connected"}],"skills":[{"name":"local-skill"},"second-skill"]}'
+        skills=${ORACLE_SKILLS:-'[{"name":"local-skill"},"second-skill"]'}
+        printf '{"type":"system","subtype":"init","model":"fixture-claude","session_id":"22222222-2222-4222-8222-222222222222","claude_code_version":"fixture","agents":["Task"],"tools":%s,"plugins":[{"name":"bundled-one","path":"builtin"},{"name":"other-one","path":"/synced"},{"name":"bundled-one","path":"/local"}],"mcp_servers":[{"name":"remote-one","status":"connected"}],"skills":%s}\n' "${ORACLE_TOOLS:-null}" "$skills"
         printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"final text"}'
         ;;
     no-init)

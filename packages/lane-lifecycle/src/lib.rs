@@ -337,7 +337,11 @@ pub trait Backend {
 
     /// Read the backend's first session-start record from this step's stream.
     /// A backend without such a record format leaves this evidence absent.
-    fn session_start_evidence(&self, _events: &[u8]) -> Option<serde_json::Value> {
+    fn session_start_evidence(
+        &self,
+        _config: &Config,
+        _events: &[u8],
+    ) -> Option<serde_json::Value> {
         None
     }
 
@@ -3224,7 +3228,7 @@ fn execute_with_clock(
         })
         .and_then(|reason| backend.refusal_token(reason));
     let session_load = backend
-        .session_start_evidence(step_region.as_deref().unwrap_or_default())
+        .session_start_evidence(&effective, step_region.as_deref().unwrap_or_default())
         .map(|mut evidence| {
             if let Ok(bytes) = fs::read(run_dir.join("backend-settings.json"))
                 && let Ok(settings) = serde_json::from_slice::<serde_json::Value>(&bytes)
@@ -3560,8 +3564,16 @@ fn session_load_state(evidence: &serde_json::Value, written: bool) -> &str {
     }
 }
 
-fn session_load_suffix(state: &str, selected: &[Vec<String>; 2], totals: [usize; 2]) -> String {
+fn session_load_suffix(
+    state: &str,
+    evidence: &serde_json::Value,
+    selected: &[Vec<String>; 2],
+    totals: [usize; 2],
+) -> String {
     let mut suffix = format!(" session_load={state}");
+    if let Some(offer) = evidence["offer"].as_str() {
+        let _ignored = write!(suffix, " offer={offer}");
+    }
     for (index, label) in ["loaded_plugins", "loaded_mcp_servers"].iter().enumerate() {
         if !selected[index].is_empty() {
             let _ignored = write!(suffix, " {label}={}", selected[index].join(","));
@@ -3574,6 +3586,16 @@ fn session_load_suffix(state: &str, selected: &[Vec<String>; 2], totals: [usize;
     suffix
 }
 
+fn session_lists(evidence: &serde_json::Value) -> [&[serde_json::Value]; 2] {
+    [
+        evidence
+            .get("report_plugins")
+            .unwrap_or_else(|| &evidence["plugins"]),
+        &evidence["mcp_servers"],
+    ]
+    .map(|field| field.as_array().map_or(&[][..], Vec::as_slice))
+}
+
 fn annotate_session_load_reserved(
     report: &mut Vec<u8>,
     evidence: &serde_json::Value,
@@ -3581,27 +3603,24 @@ fn annotate_session_load_reserved(
     reserve: usize,
 ) {
     let state = session_load_state(evidence, written);
-    let fields = ["plugins", "mcp_servers"];
+    let lists = session_lists(evidence);
     let mut selected = [Vec::<String>::new(), Vec::<String>::new()];
-    let mut totals = [0_usize; 2];
-    for (index, field) in fields.iter().enumerate() {
-        if let Some(names) = evidence[field].as_array() {
-            totals[index] = names.len();
-            for name in names {
-                let Some(name) = name.as_str() else { continue };
-                if name.is_empty() || selected[index].len() == MAX_SESSION_STATUS_NAMES {
-                    continue;
-                }
-                let encoded = execution_settings::token(name);
-                if encoded.len() <= MAX_SESSION_STATUS_NAME_BYTES {
-                    selected[index].push(encoded);
-                }
+    let totals = lists.map(<[serde_json::Value]>::len);
+    for (index, names) in lists.into_iter().enumerate() {
+        for name in names {
+            let Some(name) = name.as_str() else { continue };
+            if name.is_empty() || selected[index].len() == MAX_SESSION_STATUS_NAMES {
+                continue;
+            }
+            let encoded = execution_settings::token(name);
+            if encoded.len() <= MAX_SESSION_STATUS_NAME_BYTES {
+                selected[index].push(encoded);
             }
         }
     }
     let base_len = report.len() - usize::from(report.last() == Some(&b'\n'));
     loop {
-        let suffix = session_load_suffix(state, &selected, totals);
+        let suffix = session_load_suffix(state, evidence, &selected, totals);
         if suffix.len() <= MAX_SESSION_STATUS_BYTES
             && base_len + suffix.len() + reserve < MAX_RUN_REPORT_BYTES
         {
@@ -10222,7 +10241,11 @@ mod tests {
     #[test]
     fn the_gateway_lane_option_parses_and_keeps_the_budget_hint() {
         let offer = ["--client-offer", "-t60", "prompt"].map(OsString::from);
-        assert!(parse_arguments(&offer).expect("client offer").client_offer());
+        assert!(
+            parse_arguments(&offer)
+                .expect("client offer")
+                .client_offer()
+        );
         assert_eq!(budget_hint(&offer), 60);
 
         let before = ["--gateway-lane", "gw.7", "-t", "10", "prompt"].map(OsString::from);

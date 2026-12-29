@@ -482,7 +482,15 @@ mod tests {
         std::fs::create_dir(&directory).expect("directory");
         let mut names = vec![String::new(), "x".repeat(100)];
         names.extend((0..100).map(|index| format!("plugin-{index:03}")));
-        let evidence = json!({"state":"measured","plugins":names,"mcp_servers":["", "server-a", "server-b", "server-c"]});
+        let visible = [&names[..2], &names[3..names.len() - 1]].concat();
+        let evidence = json!({
+            "state": "measured",
+            "offer": "differs",
+            "report_plugins": visible,
+            "plugins": names,
+            "builtin_plugins": ["plugin-000", "plugin-099"],
+            "mcp_servers": ["", "server-a", "server-b", "server-c"]
+        });
         let mut report = format!(
             "RUN-REPORT lane=dispatch exit=0 verdict=SUCCESS dir={}\n",
             directory.display()
@@ -492,10 +500,10 @@ mod tests {
         assert!(report.len() <= 4096);
         let line = String::from_utf8(report.clone()).expect("status UTF-8");
         assert!(
-            line.contains(" loaded_plugins=plugin-000,plugin-001 "),
+            line.contains(" offer=differs loaded_plugins=plugin-001,plugin-002 "),
             "{line}"
         );
-        assert!(line.contains("loaded_plugins_omitted=100"), "{line}");
+        assert!(line.contains("loaded_plugins_omitted=98"), "{line}");
         assert!(line.contains("loaded_mcp_servers_omitted=2"), "{line}");
         assert!(!line.contains("loaded_mcp_servers=,"), "{line}");
         std::fs::write(directory.join("run-report.txt"), report).expect("report");

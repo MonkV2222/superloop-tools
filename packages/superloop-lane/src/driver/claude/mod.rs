@@ -597,13 +597,22 @@ impl Backend for ClaudeBackend {
             .or(assistant)
     }
 
-    fn session_start_evidence(&self, events: &[u8]) -> Option<Value> {
+    fn session_start_evidence(&self, config: &Config, events: &[u8]) -> Option<Value> {
         let init = events.split(|byte| *byte == b'\n').find_map(|line| {
             let event: Value = serde_json::from_slice(line).ok()?;
             (event["type"] == "system" && event["subtype"] == "init").then_some(event)
         });
+        let mut evidence = json!({});
+        if self.worker_offer(config) {
+            evidence["requested_tools"] = json!(WORKER_TOOLS.split(',').collect::<Vec<_>>());
+            evidence["requested_skills"] = json!([]);
+        } else if config.client_offer() && !config.pure() {
+            evidence["offer"] = json!("client");
+        }
         let Some(init) = init else {
-            return Some(json!({"state": "unmeasured", "reason": "start-record-absent"}));
+            evidence["state"] = json!("unmeasured");
+            evidence["reason"] = json!("start-record-absent");
+            return Some(evidence);
         };
         let names = |field: &str| -> Option<Vec<String>> {
             init.get(field)?
@@ -624,9 +633,44 @@ impl Backend for ClaudeBackend {
         } else {
             "partial"
         };
-        Some(
-            json!({"state": state, "plugins": plugins, "mcp_servers": mcp_servers, "skills": skills}),
-        )
+        let tools = names("tools");
+        if self.worker_offer(config) {
+            evidence["offer"] = json!("unknown");
+        }
+        if let Some(names) = &plugins
+            && let Some(items) = init["plugins"].as_array()
+        {
+            let mut builtin = Vec::new();
+            let mut visible = Vec::new();
+            for (name, item) in names.iter().zip(items) {
+                if item["path"] == "builtin" {
+                    builtin.push(name);
+                } else {
+                    visible.push(name);
+                }
+            }
+            evidence["builtin_plugins"] = json!(builtin);
+            evidence["report_plugins"] = json!(visible);
+        }
+        if let Some(requested) = evidence["requested_tools"].as_array()
+            && let Some(actual) = &tools
+            && let Some(loaded) = &skills
+        {
+            let matches = loaded.is_empty()
+                && actual.len() == requested.len()
+                && requested
+                    .iter()
+                    .all(|tool| actual.iter().any(|name| tool == name));
+            evidence["offer"] = json!(if matches { "as-requested" } else { "differs" });
+        }
+        evidence["state"] = json!(state);
+        evidence["client_version"] = json!(init["claude_code_version"].as_str());
+        evidence["tools"] = json!(tools);
+        evidence["agents"] = json!(names("agents"));
+        evidence["plugins"] = json!(plugins);
+        evidence["mcp_servers"] = json!(mcp_servers);
+        evidence["skills"] = json!(skills);
+        Some(evidence)
     }
 
     fn terminal_result(&self, events: &[u8]) -> Option<TerminalResult> {
