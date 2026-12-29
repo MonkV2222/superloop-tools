@@ -25,7 +25,7 @@ fn scan(arguments: &[OsString], selected: u8) -> Option<(Option<&OsStr>, usize)>
     while let Some(word) = words.next() {
         let bytes = word.as_bytes();
         match bytes {
-            b"--ignore-pool" => continue,
+            b"--ignore-pool" | b"--client-offer" => continue,
             b"--pool-threshold"
             | b"--gateway-lane"
             | b"--step-letter"

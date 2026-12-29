@@ -4,6 +4,7 @@
 
 |Test|Area|Claim|
 |----|----|-----|
+|(`test:integration:client-offer-is-chosen-on-each-step`)|Subprocess|Dropping the client offer warns once and restores the five tools. Repeating the option restores the exact client arguments and settings.|
 |(`test:integration:claude-rollback-restores-completed-snapshot`)|Subprocess|A production snapshot survives an interrupted preparation through rollback and the retried resume archives its exact bytes.|
 |(`test:integration:claude-finished-state-keeps-identity-with-invalid-monitor`)|Subprocess|Invalid string monitor text retains the real completed driver identity while leaving only the monitor null; restoring the original text restores the monitor.|
 |(`test:integration:claude-finished-state-refuses-malformed-snapshots`)|Subprocess|Malformed and oversized completion records supply no historical identity.|

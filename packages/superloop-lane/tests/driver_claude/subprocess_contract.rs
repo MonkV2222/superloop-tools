@@ -1227,7 +1227,7 @@ fn fresh_workspace_write_has_exact_argv_and_result() {
     assert_eq!(
         argv(&harness),
         format!(
-            "-p\n--output-format\nstream-json\n--verbose\n--strict-mcp-config\n--settings\n{}\n--permission-mode\nacceptEdits\n--model\nmodel-x\n--effort\nhigh\n",
+            "-p\n--output-format\nstream-json\n--verbose\n--strict-mcp-config\n--settings\n{}\n--permission-mode\nacceptEdits\n--model\nmodel-x\n--effort\nhigh\n--tools\nRead,Bash,Edit,Write,TaskStop\n--disable-slash-commands\n",
             harness
                 .run_dir("normal")
                 .join("claude-session-settings.json")
@@ -1277,12 +1277,113 @@ fn fresh_workspace_write_has_exact_argv_and_result() {
     );
 }
 
+/// Each invocation chooses its own tools, including both directions of a resume.
+/// # Panics
+/// Panics only if the fixture fails or the recorded settings or arguments differ.
+/// ´test:integration:client-offer-is-chosen-on-each-step´
+#[test]
+fn client_offer_is_chosen_on_each_step() {
+    let harness = Harness::new("client-offer");
+    let run = harness.run_dir("client");
+    let path = run.join("claude-session-settings.json");
+    let start = harness.run(&[
+        OsStr::new("--client-offer"),
+        OsStr::new("-t60"),
+        OsStr::new("-nclient"),
+        OsStr::new("prompt"),
+    ]);
+    assert!(start.status.success(), "{start:?}");
+    let original = format!(
+        "-p\n--output-format\nstream-json\n--verbose\n--strict-mcp-config\n--settings\n{}\n--permission-mode\nacceptEdits\n",
+        path.display()
+    );
+    assert_eq!(argv(&harness), original);
+    let bytes = fs::read(&path).expect("initial settings");
+    let settings = temporary_settings(&run);
+    let scratch = settings["env"]["TMPDIR"].as_str().expect("scratch");
+    assert_eq!(
+        settings,
+        serde_json::json!({
+            "syncClaudeAiPlugins": false,
+            "disableClaudeAiConnectors": true,
+            "sandbox": {"enabled": true, "failIfUnavailable": true},
+            "env": {"TMPDIR": scratch, "CLAUDE_CODE_TMPDIR": scratch},
+            "permissions": {"additionalDirectories": [scratch]}
+        })
+    );
+
+    let thread = fs::read_to_string(run.join("thread-id.txt")).expect("thread");
+    let resume = |step: &str, client: bool| {
+        let mut args = vec![OsStr::new("-t60")];
+        if client {
+            args.push(OsStr::new("--client-offer"));
+        }
+        args.extend([
+            OsStr::new("-r"),
+            OsStr::new(thread.trim()),
+            OsStr::new("-d"),
+            argument(&run),
+            OsStr::new("-n"),
+            OsStr::new(step),
+            OsStr::new("prompt"),
+        ]);
+        harness.run(&args)
+    };
+    let tail = format!(
+        "--model\\nclaude-haiku-4-5-20251001\\n--resume\\n{}\\n",
+        thread.trim()
+    );
+    let limited = resume("short", false);
+    assert!(limited.status.success(), "{limited:?}");
+    let warning = "the last step ran with --client-offer; this one does not";
+    assert_eq!(
+        String::from_utf8_lossy(&limited.stderr)
+            .lines()
+            .filter(|line| *line == warning)
+            .count(),
+        1
+    );
+    assert_eq!(
+        argv(&harness),
+        format!(
+            "{original}--model\nclaude-haiku-4-5-20251001\n--tools\nRead,Bash,Edit,Write,TaskStop\n--disable-slash-commands\n--resume\n{}\n",
+            thread.trim()
+        )
+    );
+    let limited_settings = temporary_settings(&run);
+    assert_eq!(limited_settings["autoMemoryEnabled"], false);
+    assert_eq!(
+        limited_settings["attribution"],
+        serde_json::json!({"commit": "", "pr": ""})
+    );
+
+    let restored = resume("again", true);
+    assert!(restored.status.success(), "{restored:?}");
+    assert!(!String::from_utf8_lossy(&restored.stderr).contains(warning));
+    assert_eq!(argv(&harness), format!("{original}{tail}"));
+    assert_eq!(fs::read(path).expect("resumed settings"), bytes);
+}
+
 /// The first stream record names extensions, while an absent record remains unmeasured.
 /// # Panics
 /// Panics only if the fixture or its evidence cannot be read, or the driver loses a record.
 /// ´test:integration:session-start-names-extensions-and-absence´
 #[test]
 fn session_start_names_extensions_and_absence() {
+    let client = Harness::new("client-offer");
+    let result = client.run(&[
+        OsStr::new("--client-offer"),
+        OsStr::new("-t60"),
+        OsStr::new("-nclient"),
+        OsStr::new("prompt"),
+    ]);
+    assert!(result.status.success());
+    assert!(!argv(&client).contains("--tools"));
+    assert!(!argv(&client).contains("--disable-slash-commands"));
+    let settings = temporary_settings(&client.run_dir("client"));
+    assert!(settings.get("autoMemoryEnabled").is_none());
+    assert!(settings.get("attribution").is_none());
+
     let loaded = Harness::new("session-load");
     let mut command = loaded.command();
     command.env("ORACLE_MODE", "session-load");
@@ -1875,7 +1976,7 @@ fn resume_has_exact_argv_and_refuses_thread_mismatch() {
     assert_eq!(
         argv(&harness),
         format!(
-            "-p\n--output-format\nstream-json\n--verbose\n--strict-mcp-config\n--settings\n{}\n--permission-mode\nacceptEdits\n--model\nfixture-claude\n--resume\nsession-1\n",
+            "-p\n--output-format\nstream-json\n--verbose\n--strict-mcp-config\n--settings\n{}\n--permission-mode\nacceptEdits\n--model\nfixture-claude\n--tools\nRead,Bash,Edit,Write,TaskStop\n--disable-slash-commands\n--resume\nsession-1\n",
             run_dir.join("claude-session-settings.json").display()
         )
     );
@@ -3189,6 +3290,7 @@ fn permission_mode_mappings_are_exact() {
         let harness = Harness::new(sandbox);
         let result = harness.run(&[
             OsStr::new("-t60"),
+            OsStr::new("-ntools"),
             OsStr::new("-s"),
             OsStr::new(sandbox),
             OsStr::new("prompt"),
@@ -3198,6 +3300,16 @@ fn permission_mode_mappings_are_exact() {
             .lines()
             .map(str::to_owned)
             .collect::<Vec<_>>();
+        assert!(
+            argv(&harness)
+                .contains("--tools\nRead,Bash,Edit,Write,TaskStop\n--disable-slash-commands\n")
+        );
+        let settings = temporary_settings(&harness.run_dir("tools"));
+        assert_eq!(settings["autoMemoryEnabled"], false);
+        assert_eq!(
+            settings["attribution"],
+            serde_json::json!({"commit": "", "pr": ""})
+        );
         assert!(
             lines
                 .windows(expected.len())

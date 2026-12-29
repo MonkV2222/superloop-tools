@@ -137,6 +137,7 @@ const SECONDS_PER_DAY: u64 = 86_400;
 pub const DEFAULT_POOL_THRESHOLD: f64 = 0.95;
 
 const POOL_THRESHOLD_OPTION: &[u8] = b"--pool-threshold";
+const CLIENT_OFFER_OPTION: &[u8] = b"--client-offer";
 const IGNORE_POOL_OPTION: &[u8] = b"--ignore-pool";
 const GATEWAY_LANE_OPTION: &[u8] = b"--gateway-lane";
 
@@ -783,6 +784,7 @@ pub struct Config {
     budget: u64,
     pool_threshold: f64,
     ignore_pool: bool,
+    client_offer: bool,
     gateway_lane: Option<String>,
     workdir: PathBuf,
     sandbox: OsString,
@@ -814,6 +816,12 @@ impl Config {
     #[must_use]
     pub const fn ignore_pool(&self) -> bool {
         self.ignore_pool
+    }
+
+    /// Let the client choose its own worker offer for this invocation.
+    #[must_use]
+    pub const fn client_offer(&self) -> bool {
+        self.client_offer
     }
 
     /// Registered gateway lane whose approved run can credit this step.
@@ -1445,6 +1453,7 @@ fn parse_arguments_with_refusal(
     let mut pure = false;
     let mut pool_threshold = DEFAULT_POOL_THRESHOLD;
     let mut ignore_pool = false;
+    let mut client_offer = false;
     let mut gateway_lane = None;
     let mut step_letter = None;
     let mut step_digest = None;
@@ -1455,6 +1464,11 @@ fn parse_arguments_with_refusal(
         if bytes == b"--" {
             position += 1;
             break;
+        }
+        if bytes == CLIENT_OFFER_OPTION {
+            client_offer = true;
+            position += 1;
+            continue;
         }
         if bytes == IGNORE_POOL_OPTION {
             ignore_pool = true;
@@ -1616,6 +1630,7 @@ fn parse_arguments_with_refusal(
         budget,
         pool_threshold,
         ignore_pool,
+        client_offer,
         gateway_lane,
         workdir,
         sandbox,
@@ -1703,7 +1718,7 @@ fn budget_hint(arguments: &[OsString]) -> u64 {
         if bytes == b"--" || bytes == b"-" || !bytes.starts_with(b"-") {
             break;
         }
-        if bytes == IGNORE_POOL_OPTION {
+        if bytes == IGNORE_POOL_OPTION || bytes == CLIENT_OFFER_OPTION {
             position += 1;
             continue;
         }
@@ -2168,6 +2183,7 @@ fn record_step_policy(config: &Config, run_dir: &Path, host_model: bool) -> io::
     evidence["step_policy"] = serde_json::json!({
         "name": config.name(),
         "pure": config.pure(),
+        "client_offer": config.client_offer(),
         "sandbox": config.sandbox().as_bytes(),
         "workdir": config.workdir().as_os_str().as_bytes(),
     });
@@ -2454,6 +2470,7 @@ fn recorded_step_policy(run_dir: &Path, name: &str) -> io::Result<Config> {
         budget: 0,
         pool_threshold: 0.0,
         ignore_pool: false,
+        client_offer: record["client_offer"] == true,
         gateway_lane: None,
         workdir: PathBuf::from(bytes("workdir")?),
         sandbox: bytes("sandbox")?,
@@ -2781,6 +2798,17 @@ fn execute_with_clock(
     let prepared = if fresh {
         prepare_fresh(config, prompt, &run_dir)
     } else {
+        if !config.client_offer()
+            && matches!(backend.name(), "claude-lane" | "codex-lane")
+            && let Some(name) = current_step_name(&run_dir)
+            && let Ok(previous) = recorded_step_policy(&run_dir, &name)
+            && previous.client_offer()
+        {
+            let _ignored = writeln!(
+                io::stderr().lock(),
+                "the last step ran with --client-offer; this one does not"
+            );
+        }
         prepare_resume(config, prompt, &run_dir)
     };
     if let Err(kind) = prepared {
@@ -7500,6 +7528,7 @@ mod tests {
             budget: 60,
             pool_threshold: DEFAULT_POOL_THRESHOLD,
             ignore_pool: false,
+            client_offer: false,
             gateway_lane: None,
             workdir: fixture.0.clone(),
             sandbox: OsString::from("workspace-write"),
@@ -7619,6 +7648,7 @@ mod tests {
                 budget: 60,
                 pool_threshold: DEFAULT_POOL_THRESHOLD,
                 ignore_pool: true,
+                client_offer: false,
                 gateway_lane: None,
                 workdir: fixture.0.clone(),
                 sandbox: OsString::from("workspace-write"),
@@ -8590,6 +8620,7 @@ mod tests {
             budget: 60,
             pool_threshold: DEFAULT_POOL_THRESHOLD,
             ignore_pool: false,
+            client_offer: false,
             gateway_lane: None,
             workdir: PathBuf::from("."),
             sandbox: OsString::from("workspace-write"),
@@ -8681,6 +8712,7 @@ mod tests {
             budget: 60,
             pool_threshold: DEFAULT_POOL_THRESHOLD,
             ignore_pool: false,
+            client_offer: false,
             gateway_lane: None,
             workdir: PathBuf::from("."),
             sandbox: OsString::from("workspace-write"),
@@ -8759,6 +8791,7 @@ mod tests {
             budget: 60,
             pool_threshold: DEFAULT_POOL_THRESHOLD,
             ignore_pool: true,
+            client_offer: false,
             gateway_lane: None,
             workdir: fixture.0.clone(),
             sandbox: OsString::from("workspace-write"),
@@ -9098,6 +9131,7 @@ mod tests {
             budget: 60,
             pool_threshold: DEFAULT_POOL_THRESHOLD,
             ignore_pool: true,
+            client_offer: false,
             gateway_lane: None,
             workdir: fixture.0.clone(),
             sandbox: OsString::from("workspace-write"),
@@ -9207,6 +9241,7 @@ mod tests {
                 budget: 60,
                 pool_threshold: DEFAULT_POOL_THRESHOLD,
                 ignore_pool: true,
+                client_offer: false,
                 gateway_lane: None,
                 workdir: fixture.0.clone(),
                 sandbox: OsString::from("workspace-write"),
@@ -9337,6 +9372,7 @@ mod tests {
                 budget: 60,
                 pool_threshold: DEFAULT_POOL_THRESHOLD,
                 ignore_pool: true,
+                client_offer: false,
                 gateway_lane: None,
                 workdir: fixture.0.clone(),
                 sandbox: OsString::from("workspace-write"),
@@ -9445,6 +9481,7 @@ mod tests {
             budget: 1,
             pool_threshold: DEFAULT_POOL_THRESHOLD,
             ignore_pool: true,
+            client_offer: false,
             gateway_lane: None,
             workdir: budget_fixture.0.clone(),
             sandbox: OsString::from("workspace-write"),
@@ -9501,6 +9538,7 @@ mod tests {
             budget: 60,
             pool_threshold: DEFAULT_POOL_THRESHOLD,
             ignore_pool: false,
+            client_offer: false,
             gateway_lane: None,
             workdir: PathBuf::from("."),
             sandbox: OsString::from("workspace-write"),
@@ -9621,6 +9659,7 @@ mod tests {
             budget: 60,
             pool_threshold: DEFAULT_POOL_THRESHOLD,
             ignore_pool: false,
+            client_offer: false,
             gateway_lane: None,
             workdir: fixture.0.join("cwd"),
             sandbox: OsString::from("workspace-write"),
@@ -9818,6 +9857,7 @@ mod tests {
             budget: 60,
             pool_threshold: DEFAULT_POOL_THRESHOLD,
             ignore_pool: false,
+            client_offer: false,
             gateway_lane: None,
             workdir: fixture.0.join("cwd"),
             sandbox: OsString::from("workspace-write"),
@@ -10181,6 +10221,10 @@ mod tests {
     /// ´test:unit:the-gateway-lane-option-parses-and-keeps-the-budget-hint´
     #[test]
     fn the_gateway_lane_option_parses_and_keeps_the_budget_hint() {
+        let offer = ["--client-offer", "-t60", "prompt"].map(OsString::from);
+        assert!(parse_arguments(&offer).expect("client offer").client_offer());
+        assert_eq!(budget_hint(&offer), 60);
+
         let before = ["--gateway-lane", "gw.7", "-t", "10", "prompt"].map(OsString::from);
         let after = ["-t", "10", "--gateway-lane", "gw.7", "prompt"].map(OsString::from);
         for arguments in [&before[..], &after[..]] {

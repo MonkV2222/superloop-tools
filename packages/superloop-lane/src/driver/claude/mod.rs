@@ -180,25 +180,44 @@ fn private_temporary_directory(path: &Path, uid: u32) -> Result<(), String> {
         .map_err(diagnostic)
 }
 
+const WORKER_TOOLS: &str = "Read,Bash,Edit,Write,TaskStop";
+
 fn session_bytes(
     command: &mut lane_lifecycle::Prepared,
     settings_file: &Path,
+    worker_offer: bool,
 ) -> Result<Vec<u8>, String> {
-    let Some(path) = temporary_directory(settings_file)? else {
+    let temporary = temporary_directory(settings_file)?;
+    if temporary.is_none() && !worker_offer {
         return Ok(SESSION_SETTINGS.as_bytes().to_vec());
-    };
-    let path = path.to_str().ok_or("Claude temporary path is not UTF-8")?;
+    }
     let mut settings: Value =
         serde_json::from_str(SESSION_SETTINGS).map_err(|error| error.to_string())?;
-    settings["env"] = json!({"TMPDIR": path, "CLAUDE_CODE_TMPDIR": path});
-    settings["permissions"] = json!({"additionalDirectories": [path]});
-    command.env("TMPDIR", path).env("CLAUDE_CODE_TMPDIR", path);
+    if worker_offer {
+        settings["autoMemoryEnabled"] = json!(false);
+        settings["attribution"] = json!({"commit": "", "pr": ""});
+    }
+    if let Some(directory) = temporary {
+        let path = directory
+            .to_str()
+            .ok_or("Claude temporary path is not UTF-8")?;
+        settings["env"] = json!({"TMPDIR": path, "CLAUDE_CODE_TMPDIR": path});
+        settings["permissions"] = json!({"additionalDirectories": [path]});
+        command.env("TMPDIR", path).env("CLAUDE_CODE_TMPDIR", path);
+    }
     superloop_machine_output::encode_json(&settings)
         .map(String::into_bytes)
         .map_err(|error| error.to_string())
 }
 
 impl ClaudeBackend {
+    fn worker_offer(&self, config: &Config) -> bool {
+        !self.private_custody
+            && !config.pure()
+            && std::env::var_os("LANE_RUN_DIR").is_none()
+            && !config.client_offer()
+    }
+
     fn private_execution_home(&self, config: &Config, run_dir: &Path) -> Result<PathBuf, String> {
         let entry = std::env::var_os("LANE_CLAUDE_ENTRY")
             .map(PathBuf::from)
@@ -418,11 +437,12 @@ impl Backend for ClaudeBackend {
                 command.env_remove(name);
             }
         }
+        let worker_offer = self.worker_offer(config);
         if private_home.is_none() {
             let bytes = if config.pure() || std::env::var_os("LANE_RUN_DIR").is_some() {
                 SESSION_SETTINGS.as_bytes().to_vec()
             } else {
-                session_bytes(&mut command, &session_settings)?
+                session_bytes(&mut command, &session_settings, worker_offer)?
             };
             lane_lifecycle::atomic_write(&session_settings, &bytes)
                 .map_err(|error| format!("session settings: {error}"))?;
@@ -482,6 +502,9 @@ impl Backend for ClaudeBackend {
         }
         if let Some(effort) = config.effort() {
             command.arg("--effort").arg(effort);
+        }
+        if worker_offer {
+            command.args(["--tools", WORKER_TOOLS, "--disable-slash-commands"]);
         }
         if let Some(session) = config.session() {
             command.arg("--resume").arg(session);

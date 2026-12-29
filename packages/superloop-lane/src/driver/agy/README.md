@@ -6,6 +6,8 @@
 
 **Going back** · Pause dispatch and restore the matching 0.35.0 programs. Agy runs without the filesystem view and pure runs return. Inspect any interrupted pure home and saved stream before reuse.
 
+Agy accepts ``--client-offer`` and ignores it.
+
 Private `/tmp` and `/run` are emptied at the end of each turn. The client may write its registered home, checkout and scratch. The settings, executable, charter, `/usr`, `/etc` and resolver are read-only. The view supplies devices and process information. Nothing else from the host is present. Tools installed under the account home or `/opt` are absent. The root and synthetic parent directories are read-only.
 
 Use Bubblewrap with ``--ro-bind-data``, ``--bind-fd``, ``--ro-bind-fd``, ``--perms`` and ``--remount-ro``, tested with 0.13.1. As the owner, run this check in Bash and expect exit 0.
