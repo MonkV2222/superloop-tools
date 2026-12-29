@@ -36,7 +36,11 @@ Meson orders and stages Cargo outputs through build-sync. The helper selects exe
 
 **Rule (Installation inputs)** · `rule:buildcontracts:installation`
 
-The repository declaring an installation owns its map, source root, destination and ledger evidence. A map path does not redefine the source root. Instance maps may consume explicitly supplied public build outputs and generic shape roots. Inputs cannot escape their declared roots. Tools install public documents natively; included documents remain covered by the installation census. Exactly one owned installation-inputs row declares maps and document roots. Every selected document needs a matching declared copy or an admitted native public installation, and every measured destination needs a ledger identity. A document-only census retains these checks without claiming a Cargo graph verdict.
+The repository declaring an installation owns its map, source root and destination. A map path does not redefine the source root. Instance maps may consume explicitly supplied public build outputs and generic shape roots. Inputs cannot escape their declared roots. Tools install public documents natively; included documents remain covered by the installation census.
+
+The installation census requires ledger evidence. Exactly one owned installation-inputs row declares maps and document roots. Every selected document needs a matching declared copy or an admitted native public installation, and every measured destination needs a ledger identity. A document-only census retains these checks without claiming a Cargo graph verdict.
+
+A documents-only repository that installs by Meson's own rules may instead compare its own list of destinations with a staged copy. Meson's lists can hide a second installation of the same source. Stage into an empty directory. Reject any destination listed twice, any listed file missing from the stage and any staged file missing from the list. This check replaces the installation census and its ledger rows.
 
 Staging runs the same installation declarations below an explicit destination prefix. Preflight materializes sources, digests, destinations, modes and provenance before mutation. Verification re-reads installed bytes, modes and identities. Two clean stages must agree, and an unchanged repeated install must preserve the promised metadata. Retirement requires a reviewed old/new destination inventory and the consumer acknowledgements required by the deploying instance.
 
