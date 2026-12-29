@@ -77,6 +77,7 @@ fn generated_inputs(build: &Path) -> Result<BTreeMap<PathBuf, Vec<PathBuf>>, Str
     }
     #[derive(serde::Deserialize)]
     struct Inputs {
+        #[serde(default)]
         sources: Vec<PathBuf>,
     }
     let path = build.join("meson-info/intro-targets.json");
@@ -97,6 +98,27 @@ fn generated_inputs(build: &Path) -> Result<BTreeMap<PathBuf, Vec<PathBuf>>, Str
         }
     }
     Ok(inputs)
+}
+
+fn listed_build(installed: &Path) -> Option<&Path> {
+    installed
+        .parent()
+        .filter(|info| info.is_absolute() && info.ends_with("meson-info"))?
+        .parent()
+}
+
+fn generated_origin(name: &Path, inputs: &[PathBuf], build: &Path, source: &Path) -> String {
+    let mut origin = format!("generated {}", table_text(&name.to_string_lossy()));
+    if let [file] = inputs
+        && safe(file)
+        && !file.starts_with(build)
+        && let Ok(path) = file.strip_prefix(source)
+    {
+        let _ = write!(origin, " from {}", table_text(&path.to_string_lossy()));
+    } else if inputs.len() > 1 {
+        let _ = write!(origin, " by a target with {} inputs", inputs.len());
+    }
+    origin
 }
 
 impl Pages {
@@ -144,12 +166,12 @@ impl Pages {
                 continue;
             };
             let name = relative.to_str().ok_or("invalid destination")?;
-            if name.is_empty() || relative.starts_with("index.md") && Path::new(input) != output {
+            if name.is_empty() || relative.starts_with("INDEX.md") && Path::new(input) != output {
                 return Err(format!("reserved index destination {destination:?}"));
             }
             if Path::new(input) == output {
-                if name != "index.md" {
-                    return Err("install the generated index as index.md".into());
+                if name != "INDEX.md" {
+                    return Err("install the generated index as INDEX.md".into());
                 }
                 declared = true;
                 continue;
@@ -162,22 +184,23 @@ impl Pages {
                 .build_root
                 .as_ref()
                 .filter(|dir| source.starts_with(dir));
+            if generated.is_none()
+                && listed_build(&self.installed).is_some_and(|dir| source.starts_with(dir))
+            {
+                return Err(format!(
+                    "generated page {input:?}: supply --build-root and declare the producer in depends"
+                ));
+            }
             let root = generated.unwrap_or(&self.source_root);
             let local = source
                 .strip_prefix(root)
                 .map_err(|_| format!("outside source root {input:?}"))?;
-            let mut origin = table_text(&local.to_string_lossy());
-            if generated.is_some() {
-                origin.insert_str(0, "generated ");
-                for file in inputs.get(source).into_iter().flatten() {
-                    if safe(file)
-                        && !file.starts_with(root)
-                        && let Ok(path) = file.strip_prefix(&self.source_root)
-                    {
-                        let _ = write!(origin, " from {}", table_text(&path.to_string_lossy()));
-                    }
-                }
-            }
+            let origin = if generated.is_some() {
+                let files = inputs.get(source).map_or(&[][..], Vec::as_slice);
+                generated_origin(local, files, root, &self.source_root)
+            } else {
+                table_text(&local.to_string_lossy())
+            };
             let page = load_repository_file(root, local)
                 .map_err(|(_, reason)| format!("cannot read {input:?} ({reason:?})"))?;
             // Stored checksum: full SHA-256 of the source bytes, because sha256sum prints all
@@ -232,7 +255,7 @@ impl Pages {
             let name = &path.to_string_lossy();
             let _ = writeln!(body, "|[{}]({})|{}|", table_text(name), link(name), source);
         }
-        body.push_str("\n## SHA-256\n\nRun `sha256sum` on a page and compare it with its row. A different digest means that the page is not the copy this build indexed, or that an installation stopped halfway. The digests were taken at build time. They show the release's own bytes only if the tree was clean at configuration and was not changed afterwards.\n\n|Page|SHA-256|\n|---|---|\n");
+        body.push_str("\n## SHA-256\n\nRun `sha256sum` on a page and compare it with its row. A different digest means that the page is not the copy this build indexed, or that an installation stopped halfway. The digests were taken at build time. They show the release's own bytes only if the tree was clean at configuration and was not changed afterwards. Build options also affect the digest of a generated page.\n\n|Page|SHA-256|\n|---|---|\n");
         for (path, (_, digest)) in pages {
             let name = &path.to_string_lossy();
             let _ = writeln!(body, "|{}|`{digest}`|", table_text(name));
@@ -253,7 +276,7 @@ mod tests {
             build_root: None,
             source_root: temp.path().join("source"),
             directory: PathBuf::from("/usr/share/doc/example"),
-            output: temp.path().join("index.md"),
+            output: temp.path().join("INDEX.md"),
             repository: "example".into(),
             release: "v1.2.3".into(),
             commit: "a".repeat(40),
@@ -283,7 +306,7 @@ mod tests {
             let plan = json!({
                 (source.display().to_string()): args.directory.join(name),
                 (omitted.display().to_string()): "/elsewhere/draft.md",
-                (args.output.display().to_string()): args.directory.join("index.md"),
+                (args.output.display().to_string()): args.directory.join("INDEX.md"),
             });
             fs::write(&args.installed, plan.to_string()).expect("plan");
             assert_eq!(args.write(), Ok(1));
@@ -315,15 +338,17 @@ mod tests {
         fs::write(&page, "output").expect("output");
         let targets = json!([{
             "filename": [&page],
-            "target_sources": [{"sources": [&source]}],
+            "target_sources": [{"sources": [&source]}, {"linker": ["cc"], "parameters": []}],
         }]);
         let metadata = build.join("meson-info/intro-targets.json");
         fs::write(metadata, targets.to_string()).expect("targets");
         let plan = json!({
             (page.display().to_string()): args.directory.join("labels.toml"),
-            (args.output.display().to_string()): args.directory.join("index.md"),
+            (args.output.display().to_string()): args.directory.join("INDEX.md"),
         });
-        fs::write(&args.installed, plan.to_string()).expect("plan");
+        args.installed = build.join("meson-info/intro-installed.json");
+        fs::write(&args.installed, plan.to_string()).expect("listed plan");
+        assert!(args.write().is_err());
         args.build_root = Some(build);
         assert_eq!(args.write(), Ok(1));
         let old = fs::metadata(&args.output).expect("index");
@@ -332,6 +357,16 @@ mod tests {
         assert!(first.contains(&hex_digest(b"output")));
         assert_eq!(args.write(), Ok(1));
         assert_eq!(fs::metadata(&args.output).expect("repeat").ino(), old.ino());
+        let pair = vec![source, args.source_root.join("second.md")];
+        assert_eq!(
+            generated_origin(
+                Path::new("a.md"),
+                &pair,
+                &args.source_root.join("build"),
+                &args.source_root
+            ),
+            "generated a.md by a target with 2 inputs"
+        );
     }
 
     /// ´test:unit:invalid-pages-preserve-the-old-index´
@@ -344,7 +379,7 @@ mod tests {
         fs::write(&source, "a").expect("one");
         fs::write(&other, "b").expect("two");
         let page = args.directory.join("page");
-        let index = args.directory.join("index.md");
+        let index = args.directory.join("INDEX.md");
         let key = source.display().to_string();
         let second = other.display().to_string();
         let output = args.output.display().to_string();
