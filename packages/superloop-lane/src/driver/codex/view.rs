@@ -223,8 +223,11 @@ pub(super) fn turn(
     }
     let (mut client, proof) = plan.launch(projection)?;
     super::record_bound_roots(config, run, home, Some(plan.roots()))?;
+    client.args(["exec", "--json", "--skip-git-repo-check"]);
+    if !config.client_offer() {
+        client.args(["-c", "features.apps=false"]);
+    }
     client
-        .args(["exec", "--json", "--skip-git-repo-check"])
         .arg("-C")
         .arg(&checkout)
         .arg("-s")

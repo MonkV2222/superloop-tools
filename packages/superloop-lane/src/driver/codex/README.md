@@ -41,14 +41,20 @@ Trial only: fictional sign-in and a disposable clone; not for deployment.
 
 ```text
 superloop-lane driver start --backend codex -t BUDGET [-C DIR] [-s SANDBOX] -m MODEL|series:NAME [-e EFFORT]
-           [-n NAME] [--pool-threshold F] [--ignore-pool]
+           [-n NAME] [--pool-threshold F] [--ignore-pool] [--client-offer]
            [--gateway-lane LANE] [--step-letter FILE] PROMPT|-
 superloop-lane driver start --backend codex -t BUDGET -r SESSION -d RUN_DIR [-C DIR] [-s SANDBOX]
            [-m MODEL|series:NAME|change:MODEL] [-e EFFORT] [-n STEP] [--pool-threshold F]
-           [--ignore-pool] [--gateway-lane LANE] [--step-letter FILE] MESSAGE|-
+           [--ignore-pool] [--client-offer] [--gateway-lane LANE] [--step-letter FILE] MESSAGE|-
 Fresh launch environment: LANE_RUNS_ROOT=/absolute/runs
 Boxed entry also supplies: LANE_RUN_DIR=/absolute/runs/R
 ```
+
+Both host routes pass ``-c features.apps=false`` to Codex on start and resume. This switches off app connectors. The client still chooses web search, bundled skills and its other tools. The driver has no start inventory to compare with the request. The boxed route has its own argument list.
+
+A running step finishes with the arguments it received. Replacing the driver changes the next resume, including for a run started with an older driver. To use an app, restore the client offer and check that the client permits it.
+
+For one lane, pass ``--client-offer`` on every start and resume. To cover every lane of a loop, on both backends, add it to ``driver_argv`` in that loop's ``workers.toml``. Only ``superloop driver-host`` reads it from there. If you drop the option on resume, the driver reminds you on standard error and uses the smaller offer.
 
 `CODEX_HOME` must be nonempty for host start and resume. An absent or empty value is refused by name before the vendor child starts. Boxed starts and resumes take the child environment, including its home, from `runtime.env`; the boxed driver does not require or inherit a host `CODEX_HOME`.
 

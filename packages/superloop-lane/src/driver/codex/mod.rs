@@ -520,8 +520,11 @@ impl Backend for CodexBackend {
             return Ok(client);
         }
         record_bound_roots(config, run_dir, &codex_home, None)?;
+        command.args(["exec", "--json", "--skip-git-repo-check"]);
+        if !config.client_offer() {
+            command.args(["-c", "features.apps=false"]);
+        }
         command
-            .args(["exec", "--json", "--skip-git-repo-check"])
             .arg("-C")
             .arg(config.workdir())
             .arg("-s")
