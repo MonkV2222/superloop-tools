@@ -850,12 +850,7 @@ fn verify_config(settings: &mut Settings, folder: &repair::SelectedHome) -> Resu
     let current = match folder.read("config.toml") {
         Ok(source) => source.unwrap_or_default(),
         Err(reason) => {
-            let category = if reason.starts_with("bound-roots-config-") {
-                reason.as_str()
-            } else {
-                "bound-roots-config-mode"
-            };
-            refuse_list(settings, category);
+            refuse_list(settings, &reason);
             return Ok(());
         }
     };

@@ -482,11 +482,21 @@ fn assert_redirect_refusal(
     fs::remove_file(config_path).expect("release configuration");
     std::os::unix::fs::symlink(&sibling, config_path).expect("redirect");
     let refusal = fixture.invoke("check-signin-home", None, uid);
-    assert!(!refusal.status.success());
+    assert_eq!(refusal.status.code(), Some(1));
     let report: serde_json::Value = serde_json::from_slice(&refusal.stdout).expect("link report");
+    assert_eq!(report["ok"], false);
     assert_eq!(
-        report["refused_roots"][0]["category"],
-        "bound-roots-config-link"
+        report["refused_roots"],
+        serde_json::json!([{"path": null, "category": "bound-roots-config-link"}])
+    );
+    assert_eq!(report["varied"], serde_json::json!([]));
+    assert_eq!(report["varied_lines"], serde_json::json!([]));
+    assert!(
+        report["missing"]
+            .as_array()
+            .expect("missing")
+            .iter()
+            .all(|item| !item.as_str().expect("label").starts_with("config-"))
     );
     fs::remove_file(config_path).expect("release link");
 }
