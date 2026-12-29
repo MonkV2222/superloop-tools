@@ -13,10 +13,10 @@ use session_core::orchestrator::{self, EventClass, SessionInput, SessionKind};
 use session_core::pre_tool::{self, ScheduleDecision};
 
 const INPUT_LIMIT: u64 = 1024 * 1024;
-const PROMPT: &str = "HEARTBEAT GUARD: no schedule wakeup is armed. Use schedule with DurationSeconds now, or run `superloop heartbeat off --harness antigravity` if this turn is blocked on the user.";
+const PROMPT: &str = "HEARTBEAT GUARD: no reliable schedule wakeup is armed. A message can cancel a conditional timer. Use schedule with DurationSeconds and TimerCondition=\"never\" now, or run `superloop heartbeat off --harness antigravity` if this turn is blocked on the user.";
 const VIOLATION: &str = "HEARTBEAT GUARD EXCEPTION: schedule was armed before Stop hook feedback. Arm only after this guard prompts.";
 const LAPSE: &str =
-    "HEARTBEAT GUARD EXCEPTION: the guard prompted three times and no wakeup remains armed.";
+    "HEARTBEAT GUARD EXCEPTION: the guard prompted three times and no reliable wakeup is armed.";
 const CAP: &str =
     "HEARTBEAT GUARD: the 16 MiB transcript search limit was reached; no wakeup was confirmed.";
 const REFUSAL_REASON: &str = "HEARTBEAT GUARD: unprompted schedule arming is refused. Arm only after Stop hook feedback, or run `superloop heartbeat off --harness antigravity` when blocked on the user.";
