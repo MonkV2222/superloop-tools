@@ -2281,6 +2281,9 @@ pattern = "packages/superloop-install/src/bin/superloop-install.rs"
 pattern = "packages/superloop-install/src/lib.rs"
 
 [[include.rows]]
+pattern = "packages/superloop-install/src/pages.rs"
+
+[[include.rows]]
 pattern = "packages/superloop-install/src/retirement.rs"
 
 [[include.rows]]

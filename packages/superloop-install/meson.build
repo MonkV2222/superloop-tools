@@ -1,6 +1,7 @@
 pkg_superloop_install_rust = files(
   'src/bin/superloop-install.rs',
   'src/lib.rs',
+  'src/pages.rs',
   'src/retirement.rs',
   'src/retirement/filesystem.rs',
   'src/tests.rs',
@@ -43,13 +44,36 @@ pkg_superloop_install_sync_rulebook_install = custom_target(
 )
 pkg_superloop_install_sync_outputs += pkg_superloop_install_sync_rulebook_install
 
+page_dir = get_option('datadir') / 'superloop-tools' / 'docs'
+page_release = release_tag == '' ? 'unreleased' : release_tag
+page_state = 'unknown'
+if fs.exists(meson.project_source_root() / '.git')
+  page_status = run_command(git, '-C', meson.project_source_root(), 'status', '--porcelain', '--untracked-files=all', check: true)
+  page_state = page_status.stdout() == '' ? 'clean' : 'dirty'
+endif
+custom_target(
+  'installed-pages',
+  output: 'index.md',
+  command: [pkg_superloop_install_sync_rulebook_install[0], 'pages',
+    '--installed', meson.project_build_root() / 'meson-info' / 'intro-installed.json',
+    '--source-root', meson.project_source_root(),
+    '--directory', get_option('prefix') / page_dir,
+    '--output', meson.current_build_dir() / 'index.md',
+    '--repository', meson.project_name(), '--release', page_release,
+    '--commit', tools_source_commit, '--state', page_state],
+  build_always_stale: true,
+  install: true,
+  install_dir: page_dir,
+  install_mode: 'rw-r--r--',
+)
+
 # Machine-readable Meson ledger rows; build-sync checks their measured identities.
 dependency_ledger += ['''
 {"kind":"package","name":"superloop-install","manifest":"packages/superloop-install/Cargo.toml","tier":2,"release_group":"superloop-install","version_authority":"packages/superloop-install/Cargo.toml"}
 ''']
 
 dependency_ledger += ['''
-{"kind":"program","identity":"bin/superloop-install","output":"packages/superloop-install/superloop-install","package":"superloop-install","version_authority":"packages/superloop-install/Cargo.toml","form":"rust","installation_class":"bin","cargo_binary":"superloop-install","callers":["release-suite","superloop-install"]}
+{"kind":"program","identity":"bin/superloop-install","output":"packages/superloop-install/superloop-install","package":"superloop-install","version_authority":"packages/superloop-install/Cargo.toml","form":"rust","installation_class":"bin","cargo_binary":"superloop-install","callers":["meson:superloop-install","release-suite","superloop-install"]}
 ''']
 
 dependency_ledger += ['''
@@ -59,7 +83,7 @@ dependency_ledger += ['''
 ''']
 
 dependency_ledger += ['''
-{"kind":"meson-call","site":"packages/superloop-install/meson.build:custom_target#1","sha256":"77e0f94b2e40869e9de1d52826cd57c91aa29eedce1ae0751d9a7a407d981feb","caller":"meson:superloop-install","owner":"superloop-install","callees":["external:env","libexec/build-sync"],"lookup":"build-artifact","contract":"Stage the declared binary from the shared workspace artifact without compilation; validate its installed identity and publish changed bytes with the owning version, release group, repository and full source commit","scope_sha256":"86783a8cdfb5895832785b3050ab67fb092c0f5b00e3b2b5b786a13bce1763a3"}
+{"kind":"meson-call","site":"packages/superloop-install/meson.build:custom_target#1","sha256":"77e0f94b2e40869e9de1d52826cd57c91aa29eedce1ae0751d9a7a407d981feb","caller":"meson:superloop-install","owner":"superloop-install","callees":["external:env","libexec/build-sync"],"lookup":"build-artifact","contract":"Stage the declared binary from the shared workspace artifact without compilation; validate its installed identity and publish changed bytes with the owning version, release group, repository and full source commit","scope_sha256":"25ea675fe78db6ab35f21b8c3f5ca58a9a8b929c3caffc9ca2ed35bb8dfb6321"}
 ''']
 
 dependency_ledger += ['''
@@ -67,5 +91,11 @@ dependency_ledger += ['''
 ''']
 
 dependency_ledger += ['''
-{"kind":"meson-call","site":"packages/superloop-install/meson.build:find_program#1","caller":"meson:superloop-install","owner":"superloop-install","callees":["external:env"],"lookup":"build-artifact","contract":"Resolve env to invoke the shared artifact staging helper","sha256":"b62d20523b3020eda924514b28e44088ad53c63f5119c0cbe311ef37a405f3ac","scope_sha256":"86783a8cdfb5895832785b3050ab67fb092c0f5b00e3b2b5b786a13bce1763a3"}
+{"kind":"meson-call","site":"packages/superloop-install/meson.build:find_program#1","caller":"meson:superloop-install","owner":"superloop-install","callees":["external:env"],"lookup":"build-artifact","contract":"Resolve env to invoke the shared artifact staging helper","sha256":"b62d20523b3020eda924514b28e44088ad53c63f5119c0cbe311ef37a405f3ac","scope_sha256":"25ea675fe78db6ab35f21b8c3f5ca58a9a8b929c3caffc9ca2ed35bb8dfb6321"}
+''']
+
+dependency_ledger += ['''
+{"kind":"installation","route":"native","source":"build:packages/superloop-install/index.md","destination":"@datadir@/superloop-tools/docs/index.md","owner":"TOOLS"}
+{"kind":"meson-call","site":"packages/superloop-install/meson.build:run_command#1","caller":"meson:superloop-install","owner":"superloop-install","callees":["external:git"],"lookup":"public-command","contract":"Record checkout state at configuration for the installed page index","sha256":"31092fe0a28606fd93402b4d9387e5269be8bb85ba365bdc6211c7ffed8352b4","scope_sha256":"25ea675fe78db6ab35f21b8c3f5ca58a9a8b929c3caffc9ca2ed35bb8dfb6321"}
+{"kind":"meson-call","site":"packages/superloop-install/meson.build:custom_target#2","caller":"meson:superloop-install","owner":"superloop-install","callees":["bin/superloop-install"],"lookup":"build-artifact","contract":"Write the index from the native installation list and configured source identity","sha256":"bb78cf257cba03f8a7cdd2fc7e47c572fce96304519984f5aeef2fb313b56fd5","scope_sha256":"25ea675fe78db6ab35f21b8c3f5ca58a9a8b929c3caffc9ca2ed35bb8dfb6321"}
 ''']

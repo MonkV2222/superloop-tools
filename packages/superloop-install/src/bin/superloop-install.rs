@@ -70,6 +70,26 @@ fn main() -> ExitCode {
 fn run_main(started: Instant) -> ExitCode {
     let arguments: Vec<_> = std::env::args_os().collect();
     match arguments.get(1).and_then(|argument| argument.to_str()) {
+        Some("pages") => {
+            return match parse_args_from::<superloop_install::pages::Pages, _, _>(
+                arguments.into_iter().skip(1),
+            ) {
+                Ok(args) => match args.write() {
+                    Ok(count) => publish_control_text(
+                        format!("pages={count}\n").as_bytes(),
+                        started.elapsed(),
+                        0,
+                        "ok",
+                    ),
+                    Err(error) => publish_boundary_failure(
+                        format!("superloop-install: pages_refused: {error}\n").as_bytes(),
+                        started.elapsed(),
+                        1,
+                    ),
+                },
+                Err(exit) => publish_parse_exit(exit, started.elapsed()),
+            };
+        }
         Some("inventory") => return run_inventory(arguments.into_iter().skip(1), started),
         Some("retire") => return run_retirement(arguments.into_iter().skip(1), started),
         Some("retained-list") => return run_retained_list(arguments.into_iter().skip(1), started),
