@@ -1694,3 +1694,42 @@ fn agy_session_ends_with_driver() {
         client_stop::exercise(&launch, action);
     }
 }
+
+/// # Panics
+/// Panics if a stop during status fails to settle the step before the turn.
+/// ´test:integration:agy-stop-during-status´
+#[test]
+fn agy_stop_during_status() {
+    for code in [0, 1] {
+        let fixture = Fixture::new();
+        let script = format!(
+            "#!/bin/sh\nif [ \"$1\" = login ]; then\n touch waiting\n while [ ! -f release ]; do sleep .02; done\n exit {code}\nfi\ntouch launched\n"
+        );
+        fs::write(&fixture.program, script).expect("status fixture");
+        let mut child = fixture
+            .command("start")
+            .args(["-t60", "-nstop", "hello"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("driver");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !fixture.work.join("waiting").exists() {
+            assert!(child.try_wait().expect("poll").is_none());
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let pid = nix::unistd::Pid::from_raw(child.id().cast_signed());
+        let sent = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        fs::write(fixture.work.join("release"), "").expect("release status");
+        sent.expect("stop driver");
+        let output = child.wait_with_output().expect("driver exit");
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(!fixture.work.join("launched").exists());
+        let report = fs::read_to_string(fixture.fresh_run_dir("stop").join("run-report.txt"))
+            .expect("stop report");
+        assert_eq!(report.lines().count(), 1);
+        assert!(report.contains("cause=driver-signal-SIGTERM"), "{report}");
+    }
+}

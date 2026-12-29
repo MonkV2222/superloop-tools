@@ -2922,7 +2922,6 @@ fn execute_with_clock(
         start,
         starting_size,
         clock,
-        false,
     );
     let mut attempts = 1_u8;
     let mut attempt_start = starting_size;
@@ -2965,7 +2964,6 @@ fn execute_with_clock(
                             start,
                             attempt_start,
                             clock,
-                            true,
                         )
                     });
                 let outcome = suspend_attempt_outcome(&child_result);
@@ -3088,7 +3086,6 @@ fn execute_with_clock(
                 start,
                 attempt_start,
                 clock,
-                false,
             );
             continue;
         }
@@ -4998,7 +4995,6 @@ fn run_child(
     start: ClockSample,
     starting_size: u64,
     clock: &mut Clock,
-    stop_before_spawn: bool,
 ) -> Result<ChildResult, String> {
     let events_path = run_dir.join("events.jsonl");
     let events = OpenOptions::new()
@@ -5018,9 +5014,13 @@ fn run_child(
     let input_path = backend.child_input(config, run_dir, &input_path)?;
     let input = File::open(&input_path)
         .map_err(|error| format!("input {}: {error}", input_path.display()))?;
-    let Prepared(mut command) = backend
-        .command(config, run_dir)
-        .map_err(|error| format!("command build: {error}"))?;
+    let _watched = install_termination_watch();
+    let prepared = backend.command(config, run_dir);
+    // A stop during preflight takes precedence even over a failed probe.
+    if let Some(signal) = forwarded_signal() {
+        return Ok(ChildResult::NotStarted(signal));
+    }
+    let Prepared(mut command) = prepared.map_err(|error| format!("command build: {error}"))?;
     if backend.pool_selection_required()
         && let Some(diagnostic) = pool_refusal(backend, config)
     {
@@ -5048,8 +5048,7 @@ fn run_child(
         command.env_remove("LANE_ATTEMPT_END");
     }
     let program = command.get_program().to_string_lossy().into_owned();
-    let _watched = install_termination_watch();
-    if stop_before_spawn && let Some(signal) = forwarded_signal() {
+    if let Some(signal) = forwarded_signal() {
         return Ok(ChildResult::NotStarted(signal));
     }
     let _observation_write = record_charter_observation(backend, config, run_dir);
