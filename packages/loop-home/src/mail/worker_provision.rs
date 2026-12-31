@@ -1300,7 +1300,7 @@ mod tests {
         std::fs::remove_dir_all(root).expect("cleanup");
     }
 
-    /// An unsafe home keeps its UID reserved, and after repair a retry preserves the evidence in a private directory.
+    /// Refusal leaves the evidence in place. Sealing moves it to private custody while the receipt still reserves the UID.
     ///
     /// ´claim:loophome:closed-execution-home-is-sealed-before-uid-release´
     /// ´test:unit:closed-execution-home-is-sealed-before-uid-release´
@@ -1318,15 +1318,19 @@ mod tests {
         let identity = Identity::for_reservation(3000, "worker-run:lane:3000:1".into());
         receipt(&fixture.receipts(), &identity).expect("live reservation");
         archive_execution(&parent, "lane", &identity, owner).expect_err("unsafe home");
-        assert!(
-            reserved_uids(&fixture.root, "alpha")
-                .expect("reservation after refusal")
-                .contains(&identity.uid)
+        assert_eq!(
+            fs::read(root.join("worker-homes/lane/evidence")).expect("evidence after refusal"),
+            [0, 255]
         );
         lane.set_permissions(fs::Permissions::from_mode(0o750))
             .expect("restore home mode");
         drop(lane);
         archive_execution(&parent, "lane", &identity, owner).expect("retirement");
+        assert!(
+            reserved_uids(&fixture.root, "alpha")
+                .expect("reservation after sealing")
+                .contains(&identity.uid)
+        );
         archive_execution(&parent, "lane", &identity, owner).expect("retry");
         let retained = root.join(".worker-history").join(&identity.name);
         assert_eq!(

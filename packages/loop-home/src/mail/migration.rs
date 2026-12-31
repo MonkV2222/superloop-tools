@@ -965,11 +965,20 @@ mod tests {
             .join("read")
             .join(&manifest.stores[0].provenance)
             .join("a");
-        fs::rename(&path, path.with_extension("held")).expect("hold genuine inode");
+        fs::rename(&path, fixture.root.join("held")).expect("hold genuine inode");
         fs::write(&path, b"same").expect("forged same bytes");
-        assert!(apply(&state).is_err());
-        assert!(verify(&state).is_err());
-        assert!(rollback(&state).is_err());
+        assert_eq!(
+            apply(&state).expect_err("forged move").to_string(),
+            "unsafe-storage: unrelated migration destination"
+        );
+        assert_eq!(
+            verify(&state).expect_err("forged copy").to_string(),
+            "changed-source: migration destination witness differs"
+        );
+        assert_eq!(
+            rollback(&state).expect_err("forged rollback").to_string(),
+            "changed-source: rollback destination conflicts"
+        );
     }
     /// Restarting at any publication boundary leaves one copy per source in history and rollback returns each copy to its own store.
     ///
