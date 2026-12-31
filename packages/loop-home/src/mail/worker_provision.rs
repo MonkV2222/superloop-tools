@@ -1462,7 +1462,7 @@ mod tests {
         assert!(reserved_uids(&fixture.root, "alpha").is_err());
     }
 
-    /// A receipt made readable by others stops UID lookup, and a second UID cannot replace the original under the same name.
+    /// A receipt readable by others stops UID lookup, and the same name cannot take a second UID even after its permissions are restored.
     ///
     /// ´claim:loophome:worker-history-rejects-widened-and-duplicate-bindings´
     /// ´test:unit:worker-history-rejects-widened-and-duplicate-bindings´
@@ -1540,7 +1540,7 @@ mod tests {
         );
     }
 
-    /// Taking custody twice leaves the service with a private directory and removes the worker’s outbox grant.
+    /// The service can take custody twice and leave the directory private with no outbox grant for the next worker.
     ///
     /// ´claim:loophome:terminal-custody-revokes-reusable-group-and-actor-grants´
     /// ´test:unit:terminal-custody-revokes-reusable-group-and-actor-grants´

@@ -2727,7 +2727,7 @@ fn ensure_roots_refuses_the_first_owner_row_under_an_unprivileged_uid() {
     assert!(!home.join(".var/loops").exists());
 }
 
-/// A caller can choose either configured backend without changing the saved driver arguments, but a missing choice cannot borrow the other backend’s settings.
+/// The boxed launch passes the selected backend to the driver while keeping the configured arguments in the environment, and an unavailable choice stops launch.
 ///
 /// ´claim:loophome:driver-launch-selects-only-the-requested-backend´
 /// ´test:integration:driver-launch-selects-only-the-requested-backend´

@@ -852,7 +852,7 @@ mod tests {
         }
     }
 
-    /// Identical non-UTF-8 names in two folders keep separate histories through repeated migration and rollback, and migration also preserves the driver’s brief and step record.
+    /// The same unreadable filename can occur in both new and read mail, and two migrations and two rollbacks keep the bodies separate and the driver’s brief intact.
     ///
     /// ´claim:loophome:migration-preserves-opaque-duplicate-basenames-and-driver-evidence´
     /// ´test:unit:migration-preserves-opaque-duplicate-basenames-and-driver-evidence´

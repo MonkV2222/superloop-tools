@@ -626,7 +626,7 @@ mod tests {
         assert!(!fixture.path.join("mail/read").exists());
     }
 
-    /// A world-writable inbox, outbox, draft folder, read folder or mailbox root makes setup refuse the layout.
+    /// Setup refuses a mailbox if everyone can write to its root, inbox, outbox, draft folder or read folder.
     ///
     /// ´claim:loophome:mail-layout-refuses-cross-actor-folder-permissions´
     /// ´test:unit:mail-layout-refuses-cross-actor-folder-permissions´

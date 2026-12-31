@@ -7053,7 +7053,7 @@ mod tests {
         top_level_string_value, top_level_u64_value, usage_diagnostic, write_thread_id,
     };
 
-    /// Each monitor gets its own capture path inside the run directory, so two monitors in the same run cannot overwrite each other’s output.
+    /// Two monitors in one run get distinct capture paths, both directly inside that run’s directory.
     ///
     /// ´claim:lifecycle:two-monitors-in-one-run-get-distinct-capture-paths´
     /// ´test:unit:two-monitors-in-one-run-get-distinct-capture-paths´
@@ -7760,7 +7760,7 @@ mod tests {
         );
     }
 
-    /// Repeated scans count each complete turn once and wait for the rest of a split event before reporting the next turn.
+    /// Reading a split event twice and then completing it leaves two context records, and the monitor reports half of the window in use.
     ///
     /// ´claim:lifecycle:context-turn-records-follow-complete-event-lines-once´
     /// ´test:unit:context-turn-records-follow-complete-event-lines-once´
@@ -8333,7 +8333,7 @@ mod tests {
         }
     }
 
-    /// A warning at 97 percent usage still permits work, while an explicit rejection carries the pool reading that stopped it.
+    /// A warning at 97 percent yields no rejection, while a refusal carries the exact pool reading the caller needs to explain it.
     ///
     /// ´claim:lanelifecycle:only-a-refusal-status-becomes-a-rejection´
     /// ´test:unit:a-rejection-accepts-only-a-refused-pool-state´
@@ -9108,7 +9108,7 @@ mod tests {
         assert!(super::step_stderr_diagnostic("test-lane", &path, 0).is_some());
     }
 
-    /// A failed attempt keeps its verdict and records both the nine seconds it took and the eight seconds it was allowed.
+    /// Even when the run has already failed, the report can still show that the attempt took nine seconds against an eight-second limit.
     ///
     /// # Panics
     /// Panics only if fixture setup or the asserted attempt-wall contract fails.
@@ -9734,7 +9734,7 @@ mod tests {
         assert_eq!(last_complete_line(b""), None);
     }
 
-    /// A rebuilt report respects the saved step policy, so a denied action can turn apparent success into a refusal while an older run without that policy still succeeds.
+    /// Recovery can rebuild a refusal from the saved policy and still recognize success in a legacy run with no policy record.
     ///
     /// ´claim:lanelifecycle:reconstruction-evidence-names-the-backend-and-the-cleared-lock´
     /// ´test:unit:backend-name-prefixes-the-reconstruction-diagnostic´

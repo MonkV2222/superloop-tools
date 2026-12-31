@@ -275,7 +275,7 @@ fn mail_configuration_reads_have_a_shared_bound() {
     );
 }
 
-/// A reader reports a changed source in under a second while a writer holds the configuration, and opening it succeeds once the writer leaves.
+/// A reader reports a changed source in under a second while a writer holds the settings, and a fresh read succeeds once the writer leaves.
 ///
 /// ´claim:loophome:mail-configuration-contention-refuses-without-waiting´
 /// ´test:unit:mail-configuration-contention-refuses-without-waiting´

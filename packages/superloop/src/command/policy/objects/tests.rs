@@ -199,7 +199,7 @@ fn policy_objects_refuse_non_utf8_registered_root() {
     assert_eq!(refusal.detail, "registered root is not UTF-8");
 }
 
-/// Replacing the snapshot while the reader selects a manifest does not dislodge the learned decision it already admitted.
+/// Replacing the snapshot while the reader selects a manifest still yields a checked group from the admitted snapshot.
 ///
 /// ´claim:command:policy-objects-retain-admitted-snapshot-across-replacement´
 /// ´test:unit:policy-objects-retain-admitted-snapshot-across-replacement´

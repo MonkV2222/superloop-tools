@@ -1095,7 +1095,7 @@ fn prepare_retains_mail_uid_history_after_the_run_table_is_empty() {
     assert!(receipt.exists());
 }
 
-/// If the mail service refuses a reservation, preparation stops at that command and leaves a row for the operator to close.
+/// When the mail reservation fails, it is the only command the runner sees and one row remains for the operator to close.
 ///
 /// ´claim:runworker:birth-reservation-precedes-worker-home-effects´
 /// ´test:crate:failed-mail-reservation-does-not-create-or-remove-a-worker-home´
@@ -2059,7 +2059,7 @@ fn mail_address_boundaries_are_unambiguous() {
     }
 }
 
-/// A successful close asks the mail service to retire the worker, empties the run table and reports the UID as released.
+/// Closing a prepared run ends with mail retirement, leaves an empty table and tells the caller the UID is free.
 ///
 /// ´claim:runworker:close-releases-the-row-only-after-mail-retirement´
 /// ´test:crate:close-releases-the-row-only-after-mail-retirement´

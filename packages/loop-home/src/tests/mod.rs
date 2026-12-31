@@ -590,7 +590,7 @@ fn shell_word_round_trips_every_byte_through_sh() {
     assert_eq!(shell_word("plain-word.1"), "plain-word.1");
 }
 
-/// The entry shell finds a tool beside the installed program and still runs the usual true command successfully even with a failing copy beside that tool.
+/// The entry shell finds an extra tool next to the installed program while the usual true command still succeeds despite a failing copy there.
 ///
 ///
 /// # Panics
@@ -3731,7 +3731,7 @@ fn ordinary_entry_fixture(settings_present: bool, words: &[&str]) -> (TestDir, c
     (directory, plan)
 }
 
-/// The supervisor command for a configured Codex pool publication includes the option that grants extra time for renewal.
+/// Private Codex publication asks the supervisor for a renewal grace period in the outer command.
 ///
 /// # Panics
 /// Panics if a configured keeper entry does not mark its private publication route for stop grace.

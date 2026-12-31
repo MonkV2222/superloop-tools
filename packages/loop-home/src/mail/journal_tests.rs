@@ -306,7 +306,7 @@ fn journal_witness_states_do_not_use_inbox_survival() {
     assert!(recover(&record, &Witness::Invalid).is_err());
 }
 
-/// A recorded discard still calls for discard when the temporary file vanishes, and a collision keeps the record until the sender can recover the source.
+/// Once the journal records a discard, even losing the temporary file cannot restart delivery, and a collision keeps the record out of pruning.
 ///
 /// ´claim:loophome:journal-discard-remains-discard-across-every-witness-state´
 /// ´test:unit:journal-discard-remains-discard-across-every-witness-state´

@@ -963,7 +963,7 @@ fn mail_wake_scan_starts_have_a_minimum_gap() {
     );
 }
 
-/// Retries alternate senders and put each sender’s slug ahead of the recipient when sorting the letters.
+/// Retries alternate senders and sort each sender’s letters by slug even when the deadlines arrive in another order.
 ///
 /// ´claim:loophome:mail-retry-batches-keep-sender-and-slug-order´
 /// ´test:unit:mail-retry-batches-keep-sender-and-slug-order´

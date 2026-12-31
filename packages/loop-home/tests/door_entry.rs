@@ -653,7 +653,7 @@ fn check_result(case: &str, fixture: &Fixture, result: &Output) {
     writeln!(std::io::stdout().lock(), "door receiver case {case} passed").expect("fixture result");
 }
 
-/// The receiver can run an unlinked entry under the loop UID and refuses a different image or a consumer with the wrong UID.
+/// The receiver runs the held entry even after unlinking and refuses a different image or a consumer with the wrong UID.
 ///
 /// ´claim:loophome:door-receiver-retains-entry-and-isolates-consumer´
 /// ´test:integration:door-receiver-retains-entry-and-measures-consumer´

@@ -249,7 +249,7 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(6));
     }
 
-    /// A cleanup error makes the isolated test fail and tells the reader which directory was left behind and why.
+    /// When cleanup fails, the isolated test fails too and names the directory left behind and why.
     ///
     /// # Panics
     /// Panics unless a failed cleanup is visible and makes an otherwise successful test fail.

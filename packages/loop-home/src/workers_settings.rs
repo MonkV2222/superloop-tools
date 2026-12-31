@@ -1085,7 +1085,7 @@ fn validate_workspace_policy(value: &toml::Value) -> Result<(), LoopError> {
 #[cfg(test)]
 mod workspace_policy_tests {
     use super::*;
-    /// A workspace policy needs both published digests at full length and has no room for extra fields.
+    /// A workspace policy with two full digests passes, while a shortened first digest or an unexpected field fails validation.
     ///
     /// ´claim:loophome:workspace-policy-reader-requires-both-published-digests´
     /// ´test:unit:workspace-policy-reader-requires-both-published-digests´

@@ -206,7 +206,7 @@ pub fn plan(owner: &Path, client: &Path, work: &Path, run: &Path) -> Result<View
 
 #[cfg(test)]
 mod tests {
-    /// A worker can open its own lane and retained work, while a grant that exposes another loop’s lane, the shared cache or SSH keys fails.
+    /// A worker can use its own lane and retained work, while requests for another loop’s lane, shared cache or keys are refused.
     ///
     /// # Panics
     /// Panics if a broad grant succeeds or a registered checkout fails.

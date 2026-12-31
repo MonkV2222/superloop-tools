@@ -220,7 +220,7 @@ mod tests {
         Source::new("fixture-revision".into(), value).expect("source evidence")
     }
 
-    /// Whether the caller runs a build or a test, an argument vector gets an execute key whose shape comes from that command.
+    /// A command supplied as separate words gets an execution key that includes the digest of the complete command.
     ///
     /// ´claim:command:direct-argv-uses-general-command-key´
     /// ´test:unit:direct-judge-argv-uses-general-command-key´
@@ -308,7 +308,7 @@ mod tests {
         );
     }
 
-    /// The agent receives the current request, its capability class and the reviewed rubric without a record of earlier decisions.
+    /// The agent gets the current request, its capability class and the reviewed rubric, with no shape record or earlier decision markers.
     ///
     /// ´claim:command:direct-agent-input-excludes-learned-history´
     /// ´test:unit:direct-judge-agent-input-excludes-learned-history´
@@ -338,7 +338,7 @@ mod tests {
         }
     }
 
-    /// An exact match can pass under enforcement, but audit sends it for loop review and a pending correction brings it back for review even under enforcement.
+    /// The same request goes to loop review in audit mode, passes under enforcement and goes back for review when a correction is pending.
     ///
     /// ´claim:command:direct-policy-observations-override-request-text-and-preserve-pending-audit´
     /// ´test:unit:direct-policy-observations-override-request-text-and-preserve-pending-audit´

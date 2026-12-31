@@ -147,7 +147,7 @@ impl Drop for Fixture {
     }
 }
 
-/// Verification leaves a missing lock missing, and retirement can still mark the receipt in the directories it opened before they moved.
+/// Verification leaves a missing lock missing, and retirement still marks the original receipt and archives the worker’s evidence after the directories move.
 ///
 /// # Panics
 /// Panics if the real rootless map or any worker lifetime transition is unmeasured or refused.

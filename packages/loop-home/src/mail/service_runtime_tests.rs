@@ -1275,7 +1275,7 @@ fn mail_refusal_observes_alias_removal() {
     repaired_source("mail_refusal_observes_alias_removal", "unlink");
 }
 
-/// After an ownership correction the sender can keep the same filename and receive the letter on the next scan.
+/// After an ownership correction the same letter reaches the inbox on the next scan.
 ///
 /// ´claim:loophome:mail-refusal-observes-owner-repair´
 /// ´test:unit:mail-refusal-observes-owner-repair´
