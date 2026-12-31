@@ -1,0 +1,9 @@
+[advisories]
+version = 2
+yanked = "deny"
+unmaintained = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-git = ["https://github.com/coraxloop/superloop-lint", "https://github.com/coraxloop/superloop-tools-shared"]

@@ -284,9 +284,21 @@ def test_release_producer_dependencies(builder, source):
         environment = {name: value for name, value in os.environ.items()
                        if not builder.flag_name(name)}
         environment.update(HOME=str(root / "account"), CARGO_HOME=str(cargo_home))
+        lock = workspace / "Cargo.lock"
+        lock.write_text("version = 4\n")
+        resolution = builder.file_digest(lock)
+        for replacement in [None, "version = 4\n# changed\n"]:
+            lock.unlink(missing_ok=True)
+            if replacement is not None:
+                lock.write_text(replacement)
+            refused(lambda: builder.build(workspace, record, str(cargo), "a" * 40,
+                                          "fixture-release", resolution),
+                    "Cargo.lock missing or changed")
+            require(not (workspace / "fixture-artifact").exists(), "Cargo ran before lock check")
+        lock.write_text("version = 4\n")
         command = shlex.join([sys.executable, str(source / "packages/build-sync/workspace.py"),
                               "build", str(workspace), str(record), str(cargo), "a" * 40,
-                              "fixture-release"])
+                              "fixture-release", resolution])
         # Quote the shell command, then escape Ninja's own dollar expansion.
         target = str(record).replace("$", "$$").replace(" ", "$ ").replace(":", "$:")
         (output / "build.ninja").write_text(
@@ -305,6 +317,7 @@ def test_release_producer_dependencies(builder, source):
                                     capture_output=True, text=True, check=False)
             require(result.returncode == 0, result.stdout + result.stderr)
             saved = json.loads(record.read_text())
+            require(saved["cargo_lock_sha256"] == resolution, "producer must bind the lock")
             selected = [item for item in saved["compiler_inputs"]["configurations"]
                         if item["path"] == str(cargo_home / "config.toml")]
             require(len(selected) == 1 and selected[0]["present"] == added,
@@ -315,7 +328,7 @@ def test_release_producer_dependencies(builder, source):
         (workspace / "change-config").touch()
         with patch.dict(os.environ, environment, clear=True):
             refused(lambda: builder.build(workspace, record, str(cargo), "a" * 40,
-                                          "fixture-release"),
+                                          "fixture-release", resolution),
                     "Cargo configuration changed during release build")
         require(record.read_bytes() == original and artifact.read_bytes() == original_artifact,
                 "during-build config refusal must retain published bytes and record")

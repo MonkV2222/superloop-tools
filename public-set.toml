@@ -61,6 +61,12 @@ pattern = "SECURITY.md"
 pattern = "Cargo.toml"
 
 [[include.rows]]
+pattern = ".cargo/config.toml"
+
+[[include.rows]]
+pattern = "deny.toml"
+
+[[include.rows]]
 pattern = "clippy.toml"
 
 [[include.rows]]

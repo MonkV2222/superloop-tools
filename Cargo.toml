@@ -97,3 +97,26 @@ inherits = "dev"
 opt-level = 1
 debug = 0
 debug-assertions = true
+
+[workspace.metadata.admissions]
+clap = "The command line needs typed arguments and generated help."
+libc = "We use Unix descriptors and account identities directly."
+minijinja = "Chat export renders embedded templates."
+nix = "The runtime manages processes and namespaces on Unix."
+petgraph = "The hooks and linter analyse state graphs."
+proc-macro2 = "The census finds Rust files included from another package."
+pulldown-cmark = "Transcript export reads Markdown as a stream of events."
+superloop-lint = "The declaration tests exercise the selected linter library."
+superloop-publication-profile = "The packer and census use the same publication profile."
+redb = "The request store needs durable transactions for addressed records."
+serde = "The tools exchange typed records."
+serde_json = "Commands read and write JSON reports."
+sha2 = "Build records identify published bytes by their digest."
+tempfile = "Staging and tests need isolated temporary directories."
+textwrap = "The command wrapper wraps help to the terminal width."
+thiserror = "Libraries report typed errors with readable messages."
+toml = "The tools decode TOML configuration files."
+toml_edit = "Worker settings need source positions for diagnostics."
+tracing = "Programs emit structured diagnostic events."
+tracing-subscriber = "The command line filters diagnostic events."
+url = "Commands parse and validate URL arguments."

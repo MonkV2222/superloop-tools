@@ -195,8 +195,10 @@ fn measure(root: &Path, cargo: &Path, configured_ledger: &Path) -> Result<Value>
             .is_none_or(|path| !root.join(path).exists())
     });
     check_configured_ledger(configured_ledger, &ledger)?;
-    let lock_present = root.join("Cargo.lock").exists();
-    let metadata = cargo_metadata(&root, cargo, lock_present)?;
+    if !root.join("Cargo.lock").is_file() {
+        return Err("missing Cargo.lock: run cargo generate-lockfile at the workspace root".into());
+    }
+    let metadata = cargo_metadata(&root, cargo)?;
     let mut findings = Vec::new();
     let mut packages = BTreeMap::new();
     let member_ids = list(&metadata, "workspace_members")?;
@@ -217,16 +219,9 @@ fn measure(root: &Path, cargo: &Path, configured_ledger: &Path) -> Result<Value>
         &internal_edges,
         &mut findings,
     )?;
-    let (lock_trace, unexplained_lock) = lock_census(&root, &workspace, &ledger, &metadata)?;
+    let (lock_trace, unexplained_lock) = lock_census(&root, &workspace, &metadata)?;
     findings.extend(unexplained_lock.iter().cloned());
-    declaration_checks(
-        &root,
-        &workspace,
-        &ledger,
-        &metadata,
-        &roster,
-        &mut findings,
-    )?;
+    declaration_checks(&root, &workspace, &metadata, &roster, &mut findings)?;
     let programs = crate::census_programs::check(&root, &ledger, &metadata, &mut findings)?;
     let source_imports = crate::census_sources::check(&root, &roster, &mut findings)?;
     let installations =
@@ -234,17 +229,14 @@ fn measure(root: &Path, cargo: &Path, configured_ledger: &Path) -> Result<Value>
     crate::census_install::programs(&programs, &installations, &mut findings);
     let result = json!({"schema":1,"packages":roster,"internal_edges":internal_edges,
         "tier_debt":tier_debt,"unaccounted":findings,"unexplained_lock":unexplained_lock,
-        "lockfile": if lock_present { "present" } else { "absent; resolved through cargo metadata" },
+        "lockfile": "present",
         "lock_trace":lock_trace,"programs":programs,"installations":installations,"source_imports":source_imports});
     Ok(result)
 }
 
-fn cargo_metadata(root: &Path, cargo: &Path, lock_present: bool) -> Result<Value> {
+fn cargo_metadata(root: &Path, cargo: &Path) -> Result<Value> {
     let mut command = Command::new(cargo);
-    command.current_dir(root).arg("metadata");
-    if lock_present {
-        command.arg("--locked");
-    }
+    command.current_dir(root).args(["metadata", "--locked"]);
     let output = command
         .args(["--format-version", "1"])
         .output()
@@ -262,16 +254,7 @@ fn cargo_metadata(root: &Path, cargo: &Path, lock_present: bool) -> Result<Value
 fn ledger_kinds(ledger: &[Value], findings: &mut Vec<String>) -> Result<()> {
     for row in ledger {
         let kind = string(row, "kind")?;
-        if ![
-            "admission",
-            "source",
-            "program",
-            "vendored",
-            "installation",
-            "installation-inputs",
-        ]
-        .contains(&kind)
-        {
+        if !["program", "vendored", "installation", "installation-inputs"].contains(&kind) {
             findings.push(format!("unknown dependency ledger kind: {kind}"));
         }
     }
@@ -384,7 +367,6 @@ fn check_configured_ledger(path: &Path, expected: &[Value]) -> Result<()> {
 fn declaration_checks(
     root: &Path,
     workspace: &Value,
-    ledger: &[Value],
     metadata: &Value,
     roster: &[Value],
     findings: &mut Vec<String>,
@@ -412,10 +394,11 @@ fn declaration_checks(
     let external = workspace["workspace"]["dependencies"]
         .as_object()
         .ok_or("workspace dependencies missing")?;
-    for row in ledger.iter().filter(|row| row["kind"] == "admission") {
-        let name = string(row, "name")?;
-        if !external.contains_key(name) || external[name].get("path").is_some() {
-            findings.push(format!("extra external admission: {name}"));
+    if let Some(reasons) = workspace["workspace"]["metadata"]["admissions"].as_object() {
+        for name in reasons.keys() {
+            if !external.contains_key(name) || external[name].get("path").is_some() {
+                findings.push(format!("extra external admission: {name}"));
+            }
         }
     }
     for package in list(metadata, "packages")? {
@@ -439,7 +422,6 @@ fn declaration_checks(
 fn lock_census(
     root: &Path,
     workspace: &Value,
-    ledger: &[Value],
     metadata: &Value,
 ) -> Result<(Vec<Value>, Vec<String>)> {
     let lock = manifest(&root.join("Cargo.lock"))?;
@@ -460,15 +442,9 @@ fn lock_census(
             .get("package")
             .and_then(Value::as_str)
             .unwrap_or(name);
-        let admissions: Vec<_> = ledger
-            .iter()
-            .filter(|row| row["kind"] == "admission" && row["name"] == *name)
-            .collect();
-        if admissions.len() != 1
-            || admissions[0]["reason"].as_str().is_none_or(str::is_empty)
-            || admissions[0]["owner"].as_str().is_none_or(str::is_empty)
-        {
-            findings.push(format!("missing admission reason/owner: {name}"));
+        let reason = workspace["workspace"]["metadata"]["admissions"][name].as_str();
+        if reason.is_none_or(|text| text.trim().is_empty()) {
+            findings.push(format!("missing admission reason: {name}"));
         }
         let mut ids = BTreeSet::new();
         for node in list(&metadata["resolve"], "nodes")? {
@@ -496,7 +472,6 @@ fn lock_census(
         }
         roots.insert(name, ids);
     }
-    let mut used = BTreeSet::new();
     let mut trace = Vec::new();
     for package in locked
         .iter()
@@ -513,22 +488,13 @@ fn lock_census(
             .collect();
         if responsible.is_empty() {
             findings.push(format!(
-                "no admitted dependency reaches {id}: check the direct dependency in the root Cargo.toml [workspace.dependencies] and add its admission to the root meson.build"
+                "no admitted dependency reaches {id}: check the direct dependency in the root Cargo.toml [workspace.dependencies] and add its admission to [workspace.metadata.admissions]"
             ));
         }
-        check_source(
-            ledger,
-            &id,
-            string(package, "source")?,
-            &responsible,
-            &mut used,
-            &mut findings,
-        );
         trace.push(json!({"name":package["name"].as_str(),"version":package["version"].as_str(),
             "source":package["source"].as_str(),"checksum":package.get("checksum").and_then(Value::as_str),
             "direct_roots":responsible,"dependencies":graph[&id]}));
     }
-    check_source_rows(ledger, used, &mut findings)?;
     for package in list(metadata, "packages")? {
         if package["source"].is_null()
             && !list(metadata, "workspace_members")?.contains(&package["id"])
@@ -540,49 +506,6 @@ fn lock_census(
         }
     }
     Ok((trace, findings))
-}
-
-fn check_source_rows(
-    ledger: &[Value],
-    mut used: BTreeSet<String>,
-    findings: &mut Vec<String>,
-) -> Result<()> {
-    for row in ledger.iter().filter(|row| row["kind"] == "source") {
-        let address = string(row, "source")?;
-        if !used.remove(address) {
-            findings.push(format!("stale or duplicate source row: {address}"));
-        }
-    }
-    Ok(())
-}
-
-fn check_source(
-    ledger: &[Value],
-    id: &str,
-    source: &str,
-    responsible: &[String],
-    used: &mut BTreeSet<String>,
-    findings: &mut Vec<String>,
-) {
-    let address = if source.starts_with("git+") {
-        source.split(['?', '#']).next().unwrap_or(source)
-    } else {
-        source
-    };
-    used.insert(address.to_owned());
-    if !ledger
-        .iter()
-        .any(|entry| entry["kind"] == "source" && entry["source"] == address)
-    {
-        let through = if responsible.is_empty() {
-            "no admitted root".to_owned()
-        } else {
-            responsible.join(", ")
-        };
-        findings.push(format!(
-            "unapproved source for {id} (via {through}): use a source in the root meson.build. To approve {address} in your copy, review it and add a source row"
-        ));
-    }
 }
 
 fn domain_owners(root: &Path) -> Result<BTreeMap<String, String>> {

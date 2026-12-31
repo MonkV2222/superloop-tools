@@ -1,5 +1,6 @@
 """Build the release workspace once and publish Meson's declared artifacts."""
 
+import difflib
 import hashlib
 import json
 import os
@@ -109,7 +110,36 @@ def compiler_inputs(root, environment):
     return {"environment": values, "configurations": list(records.values())}, observed
 
 
-def build(root, output, cargo, commit, release_tag):
+def resolve(root, fix):
+    os.chdir(root)
+    version = subprocess.check_output(["cargo", "-V"], text=True)
+    if tuple(map(int, version.split()[1].split(".")[:2])) < (1, 100):
+        raise SystemExit("use Cargo 1.100 or later for the minimum publication age")
+    lock = Path("Cargo.lock")
+    if len(fix) not in (0, 2):
+        raise SystemExit("usage: resolve ROOT [PACKAGE PRECISE_VERSION]")
+    for key in ("CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE", "CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE"):
+        if key in os.environ:
+            raise SystemExit(f"unset {key} to use the workspace age policy")
+    lock.unlink(missing_ok=True)
+    subprocess.run(["cargo", "generate-lockfile"], check=True)
+    if fix:
+        name, precise = fix
+        before = lock.read_text().splitlines()
+        subprocess.run(["cargo", "update", name, "--precise", precise], check=True,
+                       env=dict(os.environ, CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="0 days"))
+        print("\n".join(difflib.unified_diff(before, lock.read_text().splitlines(),
+                                             "seven days", "urgent fix", lineterm="")), flush=True)
+    digest = file_digest(lock)
+    print("Cargo.lock sha256", digest, flush=True)
+    subprocess.run(["cargo", "deny", "--locked", "--workspace", "check",
+                    "advisories", "sources"], check=True)
+    subprocess.run(["cargo", "fetch", "--locked"], check=True)
+    if file_digest(lock) != digest:
+        raise SystemExit("Cargo.lock changed during the audit or fetch")
+
+
+def build(root, output, cargo, commit, release_tag, resolution):
     started = time.monotonic()
     environment = dict(os.environ)
     # Explicit public source is checked by the linter build owner against the
@@ -121,10 +151,12 @@ def build(root, output, cargo, commit, release_tag):
             ["git", "-C", str(root), "rev-parse", "HEAD"], text=True
         ).strip()
     environment["SUPERLOOP_TOOLS_COMMIT"] = commit
+    lock = root / "Cargo.lock"
+    if not lock.is_file() or file_digest(lock) != resolution:
+        raise SystemExit("Cargo.lock missing or changed: resolve again and reconfigure Meson")
     compiler, configurations = compiler_inputs(root.resolve(), environment)
-    locked = ["--locked"] if (root / "Cargo.lock").exists() else []
     process = subprocess.Popen(
-        [cargo, "build", "--release", *locked, "--workspace", "--manifest-path",
+        [cargo, "build", "--release", "--locked", "--workspace", "--manifest-path",
          str(root / "Cargo.toml"), "--message-format=json-render-diagnostics"],
         cwd=root, env=environment, stdout=subprocess.PIPE, text=True,
     )
@@ -141,13 +173,16 @@ def build(root, output, cargo, commit, release_tag):
         raise SystemExit("workspace release build failed")
     if compiler_inputs(root.resolve(), environment)[1] != configurations:
         raise SystemExit("Cargo configuration changed during release build")
+    if file_digest(lock) != resolution:
+        raise SystemExit("Cargo.lock changed during release build")
     published = {}
     for name in binaries(root):
         destination = output.parent / ("cargo-" + name)
         publish(Path(artifacts[name]), destination)
         published[destination.name] = {"bytes": destination.stat().st_size,
                                        "sha256": file_digest(destination)}
-    record = {"schema": 1, "profile": "release", "compiler_inputs": compiler,
+    record = {"schema": 1, "cargo_lock_sha256": resolution,
+              "profile": "release", "compiler_inputs": compiler,
               "artifacts": published, "source_commit": commit, "features": features,
               "build_wall_ms": int((time.monotonic() - started) * 1000)}
     temporary_record = output.with_suffix(".tmp")
@@ -185,8 +220,13 @@ if __name__ == "__main__":
     root = Path(source)
     if mode == "outputs":
         print("\n".join("cargo-" + name for name in binaries(root)))
+    elif mode == "resolve":
+        try:
+            resolve(root, arguments)
+        except subprocess.CalledProcessError as error:
+            raise SystemExit(error.returncode) from error
     elif mode == "build":
-        output, cargo, commit, release_tag = arguments
-        build(root, Path(output), cargo, commit, release_tag)
+        output, cargo, commit, release_tag, resolution = arguments
+        build(root, Path(output), cargo, commit, release_tag, resolution)
     else:
         raise SystemExit("unknown workspace build operation")

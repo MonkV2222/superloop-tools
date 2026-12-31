@@ -80,7 +80,7 @@ impl Fixture {
         fs::create_dir_all(root.path().join("docs/spec")).expect("specifications");
         fs::write(root.path().join("docs/spec/build-contracts.md"), "|Present source|Destination and tier|\n|---|---|\n|`base`, `tool`|fixture packages|\n\n|Package|Tier and domain|Accountable owner|Consumers|\n|-------|---------------|-----------------|---------|\n|`base`|Fixture domain|BASE|tool|\n\n").expect("package destinations");
         fs::create_dir(root.path().join("packages")).expect("packages");
-        fs::write(root.path().join("Cargo.toml"), "[workspace]\nmembers = [\"packages/base\", \"packages/tool\"]\n[workspace.package]\nedition = \"2024\"\n[workspace.dependencies]\nbase = { path = \"packages/base\" }\npetgraph = { version = \"=0.8.3\", features = [\"serde-1\"] }\n").expect("workspace");
+        fs::write(root.path().join("Cargo.toml"), "[workspace]\nmembers = [\"packages/base\", \"packages/tool\"]\n[workspace.package]\nedition = \"2024\"\n[workspace.dependencies]\nbase = { path = \"packages/base\" }\npetgraph = { version = \"=0.8.3\", features = [\"serde-1\"] }\n[workspace.metadata.admissions]\npetgraph = \"State graphs.\"\n").expect("workspace");
         fs::write(root.path().join("Cargo.lock"), "version = 4\n[[package]]\nname = \"base\"\nversion = \"0.1.0\"\n[[package]]\nname = \"tool\"\nversion = \"0.1.0\"\ndependencies = [\"base\", \"petgraph\"]\n[[package]]\nname = \"petgraph\"\nversion = \"0.8.3\"\nsource = \"registry+fixture\"\nchecksum = \"reviewed\"\n").expect("lock");
         let mut packages = Vec::new();
         let mut readme = String::new();
@@ -105,8 +105,6 @@ impl Fixture {
             &root.path().join("meson.build"),
             &[
                 json!({"kind":"installation-inputs","owner":"fixture","maps":[],"document_roots":["docs/arch","docs/spec"]}),
-                json!({"kind":"admission","name":"petgraph","owner":"ORCHESTRATORHOOK","reason":"state graphs"}),
-                json!({"kind":"source","source":"registry+fixture"}),
             ],
         );
         let ledger_path = root.path().join("meson.build");
@@ -354,57 +352,6 @@ fn census_accepts_version_move() {
     assert_eq!(report["lock_trace"][0]["direct_roots"], json!(["petgraph"]));
 }
 
-/// A similar repository address cannot borrow another repository's approval.
-/// ´test:integration:census-refuses-unknown-source´
-#[test]
-fn census_refuses_unknown_source() {
-    let mut fixture = Fixture::new();
-    let source = "git+https://example.org/graphs?tag=v1#abcd";
-    replace_input(
-        &fixture,
-        "meson.build",
-        "registry+fixture",
-        "git+https://example.org/graphs",
-    );
-    replace_input(&fixture, "Cargo.lock", "registry+fixture", source);
-    fixture.metadata["packages"][2]["source"] = json!(source);
-    assert_eq!(fixture.run()["unaccounted"], json!([]));
-    let other = "git+https://example.org/graphs-extra?tag=v1#abcd";
-    replace_input(&fixture, "Cargo.lock", source, other);
-    fixture.metadata["packages"][2]["source"] = json!(other);
-    let findings = fixture.run()["unexplained_lock"].to_string();
-    assert!(findings.contains("unapproved source"));
-    assert!(findings.contains("via petgraph"));
-    assert!(findings.contains("stale or duplicate source row: git+https://example.org/graphs"));
-}
-
-/// Registry addresses must match the ledger too.
-/// ´test:integration:census-refuses-unknown-registry´
-#[test]
-fn census_refuses_unknown_registry() {
-    let mut fixture = Fixture::new();
-    let other = "sparse+https://example.org/index/";
-    replace_input(&fixture, "Cargo.lock", "registry+fixture", other);
-    fixture.metadata["packages"][2]["source"] = json!(other);
-    let findings = fixture.run()["unexplained_lock"].to_string();
-    assert!(findings.contains("unapproved source"));
-    assert!(findings.contains(other));
-}
-
-/// One source address needs only one declaration.
-/// ´test:integration:census-refuses-duplicate-source´
-#[test]
-fn census_refuses_duplicate_source() {
-    let fixture = Fixture::new();
-    let row = json!({"kind":"source","source":"registry+fixture"}).to_string();
-    replace_input(&fixture, "meson.build", &row, &format!("{row}\n{row}"));
-    assert!(
-        fixture.run()["unexplained_lock"]
-            .to_string()
-            .contains("stale or duplicate source row: registry+fixture")
-    );
-}
-
 /// A consumer's lock still has to account for every package and local path.
 /// ´test:integration:census-checks-consumer-dependencies´
 #[test]
@@ -435,9 +382,14 @@ fn census_checks_consumer_dependencies() {
 #[test]
 fn census_checks_both_admission_directions() {
     let fixture = Fixture::new();
-    replace_input(&fixture, "meson.build", "petgraph", "former");
+    replace_input(
+        &fixture,
+        "Cargo.toml",
+        "petgraph = \"State graphs.",
+        "former = \"State graphs.",
+    );
     let findings = fixture.run()["unaccounted"].to_string();
-    assert!(findings.contains("missing admission reason/owner: petgraph"));
+    assert!(findings.contains("missing admission reason: petgraph"));
     assert!(findings.contains("extra external admission: former"));
 }
 

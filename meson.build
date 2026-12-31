@@ -19,7 +19,11 @@ meson_program = find_program('meson')
 fs = import('fs')
 domain = get_option('domain')
 
-# A private lock fixes the commit; a public cut names the signed checker tag.
+if not fs.is_file('Cargo.lock')
+  error('Missing Cargo.lock. Run cargo generate-lockfile from the workspace root before setup.')
+endif
+workspace_lock = files('Cargo.lock')
+resolution = fs.hash('Cargo.lock', 'sha256')
 linter_selection = run_command(python, '-c', '''
 import pathlib, sys, tomllib
 with open(sys.argv[1], 'rb') as source:
@@ -28,17 +32,15 @@ dependency = dependencies['superloop-publication-profile']
 tag = dependency['tag']
 assert tag.startswith('v') and len(tag) > 1, 'the linter dependency must select a release tag'
 assert all(item.get('tag') == tag for item in dependencies.values() if isinstance(item, dict) and item.get('git') == dependency['git']), 'all linter repository dependencies must select the same release tag'
-revision = ''
-if pathlib.Path(sys.argv[2]).is_file():
-    with open(sys.argv[2], 'rb') as source:
-        packages = tomllib.load(source)['package']
-    prefix = 'git+' + dependency['git'] + '?tag=' + tag + '#'
-    matches = [package['source'] for package in packages if package['name'] == 'superloop-publication-profile' and package.get('source', '').startswith(prefix)]
-    assert len(matches) == 1, 'the linter tag must resolve once in Cargo.lock'
-    revision = matches[0][len(prefix):]
-    assert len(revision) == 40 and all(character in '0123456789abcdef' for character in revision), 'the selected linter tag must resolve to a full commit'
-    repository_sources = [package['source'] for package in packages if package.get('source', '').startswith('git+' + dependency['git'])]
-    assert repository_sources and all(source == prefix + revision for source in repository_sources), 'linter repository lock sources must all name the selected tag and commit'
+with open(sys.argv[2], 'rb') as source:
+    packages = tomllib.load(source)['package']
+prefix = 'git+' + dependency['git'] + '?tag=' + tag + '#'
+matches = [package['source'] for package in packages if package['name'] == 'superloop-publication-profile' and package.get('source', '').startswith(prefix)]
+assert len(matches) == 1, 'the linter tag must resolve once in Cargo.lock'
+revision = matches[0][len(prefix):]
+assert len(revision) == 40 and all(character in '0123456789abcdef' for character in revision), 'the selected linter tag must resolve to a full commit'
+repository_sources = [package['source'] for package in packages if package.get('source', '').startswith('git+' + dependency['git'])]
+assert repository_sources and all(source == prefix + revision for source in repository_sources), 'linter repository lock sources must all name the selected tag and commit'
 print(tag + '|' + revision)
 ''', meson.project_source_root() / 'Cargo.toml', meson.project_source_root() / 'Cargo.lock', check: true).stdout().strip().split('|')
 linter_binary = run_command(python, '-c', 'import os; print(os.environ.get("SUPERLOOP_LINTER_BINARY", ""))', check: true).stdout().strip()
@@ -51,8 +53,7 @@ report = json.loads(sys.argv[1])
 identity = report['identity']
 assert identity['repository'] == 'superloop-lint'
 assert identity['source_state'] == 'release' and identity['release_tag'] == sys.argv[2], 'checker release tag differs from the selected tag'
-if sys.argv[3]:
-    assert identity['source_commit'] == sys.argv[3], 'checker source commit differs from the locked revision'
+assert identity['source_commit'] == sys.argv[3], 'checker source commit differs from the locked revision'
 ''', linter_identity, linter_selection[0], linter_selection[1], check: true)
 
 # Classify the index once. Every downstream file list uses this same inventory;
@@ -135,16 +136,12 @@ workspace_environment.set('SUPERLOOP_LANE_DATA_DIR', get_option('prefix') / get_
 workspace_environment.set('SUPERLOOP_LANE_PROXY_BIN', get_option('prefix') / get_option('libexecdir') / 'superloop' / 'vendor-proxy')
 workspace_environment.set('SUPERLOOP_LANE_DOOR_STUB_BIN', get_option('prefix') / get_option('libexecdir') / 'superloop' / 'door-ssh')
 workspace_environment.set('SUPERLOOP_LANE_DOOR_SERVICE_BIN', get_option('prefix') / get_option('libexecdir') / 'superloop' / 'door-service')
-workspace_lock = []
-if fs.exists('Cargo.lock')
-  workspace_lock = files('Cargo.lock')
-endif
 workspace_build = custom_target(
   'workspace-release',
   input: workspace_builder + files('Cargo.toml') + workspace_lock,
   output: ['workspace-build.json'] + workspace_artifacts,
   depfile: 'workspace-build.d',
-  command: [python, workspace_builder, 'build', meson.project_source_root(), '@OUTPUT0@', cargo, get_option('tools_source_commit'), release_tag],
+  command: [python, workspace_builder, 'build', meson.project_source_root(), '@OUTPUT0@', cargo, get_option('tools_source_commit'), release_tag, resolution],
   env: workspace_environment,
   build_by_default: true,
   console: true,
@@ -176,6 +173,8 @@ declaration_files = files(
   'LICENSE-DOCS',
   '.gitattributes',
   '.gitignore',
+  '.cargo/config.toml',
+  'deny.toml',
   'Cargo.toml',
   'clippy.toml',
   'packages/superloop-runtime/Cargo.toml',
@@ -216,10 +215,6 @@ declaration_files = files(
   'tests/meson-paths.in',
   'ci/test_docstring_carrier.py',
 )
-
-if source_paths.contains('Cargo.lock')
-  declaration_files += files('Cargo.lock')
-endif
 
 foreach path : source_paths
   if path.startswith('.linter/') or path == 'docs/public/unpublished-labels.toml'
@@ -845,30 +840,6 @@ dependency_ledger += ['''
 {"kind":"installation","route":"native","source":"source:docs/spec/collection-journal.md","destination":"@datadir@/superloop-tools/docs/spec/collection-journal.md","owner":"TOOLS"}
 {"kind":"installation","route":"native","source":"source:docs/spec/request-store-concurrency.md","destination":"@datadir@/superloop-tools/docs/spec/request-store-concurrency.md","owner":"TOOLS"}
 {"kind":"installation-inputs","owner":"TOOLS","maps":[],"document_roots":["docs/spec"]}
-{"kind":"admission","name":"clap","reason":"Typed argument grammar and help","owner":"SUPERLOOPCLICOMMON"}
-{"kind":"admission","name":"libc","reason":"Unix descriptors and identities","owner":"LOOPHOME"}
-{"kind":"admission","name":"minijinja","reason":"Embedded export templates","owner":"SUPERLOOPCHATEXPORT"}
-{"kind":"admission","name":"nix","reason":"Unix process and namespace operations","owner":"LOOPHOME"}
-{"kind":"admission","name":"petgraph","reason":"Hook state graphs and linter graph analysis","owner":"ORCHESTRATORHOOK"}
-{"kind":"admission","name":"proc-macro2","reason":"Finds Rust files included from another package","owner":"BUILDSYNC"}
-{"kind":"admission","name":"pulldown-cmark","reason":"Markdown event parsing for transcript export","owner":"SUPERLOOPCHATEXPORT"}
-{"kind":"admission","name":"superloop-lint","reason":"Repository declaration assertions use the selected external linter library","owner":"BUILDSYNC"}
-{"kind":"admission","name":"superloop-publication-profile","reason":"Pack and census consume the selected publication profile implementation","owner":"SUPERLOOPPACK"}
-{"kind":"admission","name":"redb","reason":"Checked addressed private request storage; registry licence MIT OR Apache-2.0","owner":"REQUESTCORE","license":"MIT OR Apache-2.0"}
-{"kind":"admission","name":"serde","reason":"Typed interchange","owner":"SUPERLOOPCLICOMMON"}
-{"kind":"admission","name":"serde_json","reason":"JSON reports","owner":"SUPERLOOPCLICOMMON"}
-{"kind":"admission","name":"sha2","reason":"Content identity and provenance","owner":"BUILDSYNC"}
-{"kind":"admission","name":"tempfile","reason":"Bounded staging and isolated fixtures","owner":"SUPERLOOPCLICOMMON"}
-{"kind":"admission","name":"textwrap","reason":"Wrapper presentation","owner":"SUPERLOOPEXECWRAP"}
-{"kind":"admission","name":"thiserror","reason":"Typed library errors","owner":"SUPERLOOPFILEPUBLICATION"}
-{"kind":"admission","name":"toml","reason":"Configuration decoding","owner":"LOOPHOME"}
-{"kind":"admission","name":"toml_edit","reason":"Preserve positions while validating worker settings","owner":"LOOPHOME"}
-{"kind":"admission","name":"tracing","reason":"Structured diagnostics","owner":"SUPERLOOPCLICOMMON"}
-{"kind":"admission","name":"tracing-subscriber","reason":"Diagnostic filtering","owner":"SUPERLOOPCLICOMMON"}
-{"kind":"admission","name":"url","reason":"URL argument validation","owner":"SUPERLOOPCLICOMMON"}
-{"kind":"source","source":"git+https://github.com/coraxloop/superloop-lint"}
-{"kind":"source","source":"git+https://github.com/coraxloop/superloop-tools-shared"}
-{"kind":"source","source":"registry+https://github.com/rust-lang/crates.io-index"}
 {"kind":"program","identity":"infra/cargo-clean/target-clean","source":"infra/cargo-clean/target-clean","output":"versioned-infra-cargo-clean-target-clean","package":"cargo-clean","version_authority":"meson.build:script_version_roster","release_group":"cargo-clean","form":"shell","installation_class":"infra"}
 {"kind":"program","identity":"infra/gate/run-slot.sh","source":"infra/gate/run-slot.sh","output":"versioned-infra-gate-run-slot.sh","package":"gate-slot","version_authority":"meson.build:script_version_roster","release_group":"gate-slot","form":"shell","installation_class":"infra"}
 {"kind":"installation","route":"native","source":"build:packages/superloop-chat-export/superloop-chat-export","destination":"@bindir@/superloop-chat-export","owner":"superloop-chat-export"}
