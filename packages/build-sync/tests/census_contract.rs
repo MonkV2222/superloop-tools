@@ -399,10 +399,36 @@ fn census_refuses_unknown_source() {
     let other = "git+https://example.org/graphs-extra?tag=v1#abcd";
     replace_input(&fixture, "Cargo.lock", source, other);
     fixture.metadata["packages"][2]["source"] = json!(other);
+    let findings = fixture.run()["unexplained_lock"].to_string();
+    assert!(findings.contains("unapproved source"));
+    assert!(findings.contains("via petgraph"));
+    assert!(findings.contains("stale or duplicate source row: git+https://example.org/graphs"));
+}
+
+/// Registry addresses must match the ledger too.
+/// ´test:integration:census-refuses-unknown-registry´
+#[test]
+fn census_refuses_unknown_registry() {
+    let mut fixture = Fixture::new();
+    let other = "sparse+https://example.org/index/";
+    replace_input(&fixture, "Cargo.lock", "registry+fixture", other);
+    fixture.metadata["packages"][2]["source"] = json!(other);
+    let findings = fixture.run()["unexplained_lock"].to_string();
+    assert!(findings.contains("unapproved source"));
+    assert!(findings.contains(other));
+}
+
+/// One source address needs only one declaration.
+/// ´test:integration:census-refuses-duplicate-source´
+#[test]
+fn census_refuses_duplicate_source() {
+    let fixture = Fixture::new();
+    let row = json!({"kind":"source","source":"registry+fixture"}).to_string();
+    replace_input(&fixture, "meson.build", &row, &format!("{row}\n{row}"));
     assert!(
         fixture.run()["unexplained_lock"]
             .to_string()
-            .contains("unapproved source")
+            .contains("stale or duplicate source row: registry+fixture")
     );
 }
 

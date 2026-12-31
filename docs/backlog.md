@@ -808,8 +808,6 @@ We can stop when people can follow the installed instructions, find the right de
 
 **Make the dependency list accurate**
 
-**Problem (One updated dependency reads like two faults)** · `prob:gates:dependency-census-collapses-one-move` **OPEN.** After moving one crate from 0.2.17 to 0.2.19 the dependency census prints `unexplained lock identity or closure drift` and `stale reviewed closure identity` for it, and I look for two causes. Done when a version move of one reviewed crate gives one finding with the old version, the new version and the ledger rows to renew, and a crate that is really new still gets its own finding.
-
 **Problem (A kit script can escape syntax checks)** · `prob:build:kit-shell-list` **OPEN.** Six scripts occur twice in ``infra/meson.build``. Done when the kit includes the declared shell subset directly and a script added there reaches both installation and syntax checking.
 
 **Problem (The build ledger names the wrong owner for a call)** · `prob:build:request-core-self-execution-row-names-its-owner` **OPEN.** The one call row of ``packages/request-core/meson.build`` names `PERMISSIONTRIAGE` as its owner, so whoever reviews it asks the wrong people. The custody package's row for running its own test program again gives one reason, resource limits, for calls that have three. The census checks neither. Done when both rows are true and the census refuses a call row whose owner is not the owner of the package it stands in.

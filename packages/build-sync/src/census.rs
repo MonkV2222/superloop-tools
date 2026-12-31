@@ -686,6 +686,7 @@ fn lock_census(
         }
         roots.insert(name, ids);
     }
+    let mut used = BTreeSet::new();
     let mut trace = Vec::new();
     for package in locked
         .iter()
@@ -701,26 +702,23 @@ fn lock_census(
             .map(|(name, _)| (*name).clone())
             .collect();
         if responsible.is_empty() {
-            findings.push(format!("no admitted dependency reaches {id}"));
-        }
-        let source = string(package, "source")?;
-        let address = if source.starts_with("git+") {
-            source.split(['?', '#']).next().unwrap_or(source)
-        } else {
-            source
-        };
-        if !ledger
-            .iter()
-            .any(|entry| entry["kind"] == "source" && entry["source"] == address)
-        {
             findings.push(format!(
-                "unapproved source for {id}: use an approved source or ask the maintainers to review {address} for the dependency ledger"
+                "no admitted dependency reaches {id}: check the direct dependency in the root Cargo.toml [workspace.dependencies] and add its admission to the root meson.build"
             ));
         }
+        check_source(
+            ledger,
+            &id,
+            string(package, "source")?,
+            &responsible,
+            &mut used,
+            &mut findings,
+        );
         trace.push(json!({"name":package["name"].as_str(),"version":package["version"].as_str(),
             "source":package["source"].as_str(),"checksum":package.get("checksum").and_then(Value::as_str),
             "direct_roots":responsible,"dependencies":graph[&id]}));
     }
+    check_source_rows(ledger, used, &mut findings)?;
     for package in list(metadata, "packages")? {
         if package["source"].is_null()
             && !list(metadata, "workspace_members")?.contains(&package["id"])
@@ -732,6 +730,49 @@ fn lock_census(
         }
     }
     Ok((trace, findings))
+}
+
+fn check_source_rows(
+    ledger: &[Value],
+    mut used: BTreeSet<String>,
+    findings: &mut Vec<String>,
+) -> Result<()> {
+    for row in ledger.iter().filter(|row| row["kind"] == "source") {
+        let address = string(row, "source")?;
+        if !used.remove(address) {
+            findings.push(format!("stale or duplicate source row: {address}"));
+        }
+    }
+    Ok(())
+}
+
+fn check_source(
+    ledger: &[Value],
+    id: &str,
+    source: &str,
+    responsible: &[String],
+    used: &mut BTreeSet<String>,
+    findings: &mut Vec<String>,
+) {
+    let address = if source.starts_with("git+") {
+        source.split(['?', '#']).next().unwrap_or(source)
+    } else {
+        source
+    };
+    used.insert(address.to_owned());
+    if !ledger
+        .iter()
+        .any(|entry| entry["kind"] == "source" && entry["source"] == address)
+    {
+        let through = if responsible.is_empty() {
+            "no admitted root".to_owned()
+        } else {
+            responsible.join(", ")
+        };
+        findings.push(format!(
+            "unapproved source for {id} (via {through}): use a source in the root meson.build. To approve {address} in your copy, review it and add a source row"
+        ));
+    }
 }
 
 fn domain_owners(root: &Path) -> Result<BTreeMap<String, String>> {
