@@ -233,7 +233,10 @@ fn measure(root: &Path, cargo: &Path, configured_ledger: &Path) -> Result<Value>
     let installations =
         crate::census_install::inventory(&root, configured_ledger, &ledger, &mut findings)?;
     crate::census_install::programs(&programs, &installations, &mut findings);
-    if roster.iter().any(|package| package["name"] == "superloop-pack") {
+    if roster
+        .iter()
+        .any(|package| package["name"] == "superloop-pack")
+    {
         let build = configured_ledger.parent().ok_or("ledger parent missing")?;
         check_pack_linter(build, &mut findings)?;
     }
@@ -253,7 +256,8 @@ fn check_pack_linter(build: &Path, findings: &mut Vec<String>) -> Result<()> {
 fn check_linter_selection(tests: &Value, findings: &mut Vec<String>) -> Result<()> {
     let tests = tests.as_array().ok_or("Meson tests missing")?;
     let suite = |name: &str| tests.iter().find(|test| test["name"] == name);
-    let configured = suite("cargo-test").and_then(|test| test["env"]["PUBLIC_PACK_TEST_LINTER"].as_str());
+    let configured =
+        suite("cargo-test").and_then(|test| test["env"]["PUBLIC_PACK_TEST_LINTER"].as_str());
     let selected = suite("release-linter-check").and_then(|test| test["cmd"][0].as_str());
     if configured.is_none() || configured != selected {
         findings.push("pack test checker differs from the selected release checker".into());
@@ -651,12 +655,17 @@ fn accountability(
     let domains = domain_owners(root)?;
     for name in domains.keys() {
         if !packages.values().any(|package| package["name"] == *name) {
-            return Err(format!("public domains table names a package the roster lacks: {name}"));
+            return Err(format!(
+                "public domains table names a package the roster lacks: {name}"
+            ));
         }
     }
     for package in roster {
         let name = string(package, "name")?;
-        let owner = domains.get(name).cloned().unwrap_or_else(|| name.replace('-', "").to_ascii_uppercase());
+        let owner = domains
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| name.replace('-', "").to_ascii_uppercase());
         if owner.is_empty() || !owner.bytes().all(|byte| byte.is_ascii_uppercase()) {
             findings.push(format!("missing or invalid accountable owner: {name}"));
         }
@@ -694,15 +703,19 @@ fn package_census(
             || document["package"]["name"] != name
             || crate::census_programs::manifest_version(root, &document)? != version
         {
-            findings.push(format!("package identity, tier or version authority differs: {name}"));
+            findings.push(format!(
+                "package identity, tier or version authority differs: {name}"
+            ));
         }
         if let Some(previous) = groups.insert(group, version)
             && previous != version
         {
             findings.push(format!("incompatible release group versions: {group}"));
         }
-        roster.push(json!({"name":name,"version":version,"tier":authority["tier"],
-            "release_group":group,"manifest":path}));
+        roster.push(
+            json!({"name":name,"version":version,"tier":authority["tier"],
+            "release_group":group,"manifest":path}),
+        );
     }
     Ok(roster)
 }

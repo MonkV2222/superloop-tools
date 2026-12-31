@@ -940,7 +940,11 @@ fn census_refuses_domains_package_outside_roster() {
 fn census_refuses_stale_tier_in_readme() {
     let fixture = Fixture::new();
     replace_input(&fixture, "packages/README.md", "|`tool`|2|", "|`tool`|1|");
-    assert!(fixture.run()["unaccounted"].to_string().contains("member table differs"));
+    assert!(
+        fixture.run()["unaccounted"]
+            .to_string()
+            .contains("member table differs")
+    );
 }
 
 /// The public domains table supplies the owner for a listed package.
@@ -948,10 +952,24 @@ fn census_refuses_stale_tier_in_readme() {
 #[test]
 fn census_uses_domain_owner() {
     let fixture = Fixture::new();
-    replace_input(&fixture, "docs/spec/build-contracts.md", "|BASE|", "|OTHER|");
+    replace_input(
+        &fixture,
+        "docs/spec/build-contracts.md",
+        "|BASE|",
+        "|OTHER|",
+    );
     assert_eq!(fixture.run()["packages"][0]["accountable_owner"], "OTHER");
-    replace_input(&fixture, "docs/spec/build-contracts.md", "|OTHER|", "|lower|");
-    assert!(fixture.run()["unaccounted"].to_string().contains("invalid accountable owner"));
+    replace_input(
+        &fixture,
+        "docs/spec/build-contracts.md",
+        "|OTHER|",
+        "|lower|",
+    );
+    assert!(
+        fixture.run()["unaccounted"]
+            .to_string()
+            .contains("invalid accountable owner")
+    );
 }
 
 /// The domains table does not require every workspace package to be a domain.

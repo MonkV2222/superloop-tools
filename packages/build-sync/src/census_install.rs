@@ -335,7 +335,10 @@ pub fn programs(programs: &[Value], installed: &[Value], findings: &mut Vec<Stri
         });
         if class == "build" {
             if present {
-                findings.push(format!("build-only program installed: {}", program["identity"].as_str().unwrap_or_default()));
+                findings.push(format!(
+                    "build-only program installed: {}",
+                    program["identity"].as_str().unwrap_or_default()
+                ));
             }
             continue;
         }
@@ -419,7 +422,7 @@ mod program_tests {
     /// A native installation cannot promote a build-only fixture.
     /// ´test:unit:census-refuses-installed-fixture´
     #[test]
-    fn refuses_installed_fixture() {
+    fn census_refuses_installed_fixture() {
         let program = json!({"identity":"build/tool","output":"packages/tool/tool","installation_class":"build"});
         let installed = json!({"route":"native","source":"build:packages/tool/tool"});
         let mut findings = Vec::new();
