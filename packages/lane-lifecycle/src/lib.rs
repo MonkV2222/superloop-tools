@@ -7053,6 +7053,8 @@ mod tests {
         top_level_string_value, top_level_u64_value, usage_diagnostic, write_thread_id,
     };
 
+    /// Each monitor gets its own capture path inside the run directory, so two monitors in the same run cannot overwrite each other’s output.
+    ///
     /// ´claim:lifecycle:two-monitors-in-one-run-get-distinct-capture-paths´
     /// ´test:unit:two-monitors-in-one-run-get-distinct-capture-paths´
     #[test]
@@ -7067,6 +7069,8 @@ mod tests {
 
     struct TestBackend;
 
+    /// After a suspension or a capacity stop, the child still gets the pointer and the run keeps a separate copy of the complete letter.
+    ///
     /// # Panics
     /// Panics only if fixture setup or the saved letter contract fails.
     ///
@@ -7153,6 +7157,8 @@ mod tests {
         }
     }
 
+    /// The driver saves a single readable step letter and refuses a missing file, a file over one MiB or a second letter option.
+    ///
     /// # Panics
     /// Panics only if fixture setup or the letter option refusal contract fails.
     ///
@@ -7187,6 +7193,8 @@ mod tests {
         assert!(parse_arguments(&arguments).is_none());
     }
 
+    /// Changing the letter after verification cannot change the saved evidence, and the changed file fails the next launch with the original digest.
+    ///
     /// ´claim:lifecycle:step-evidence-must-match-verified-mail-digest´
     /// ´test:unit:step-evidence-must-match-verified-mail-digest´
     #[test]
@@ -7594,6 +7602,8 @@ mod tests {
         );
     }
 
+    /// If the backend refuses the input, the driver records a recognized refusal in the run report before building a command and gives an ordinary I/O error no such token.
+    ///
     /// # Panics
     /// Panics if a child-input refusal loses its durable token or reaches command construction.
     /// ´claim:lifecycle:child-input-refusal-publishes-durable-token´
@@ -7701,6 +7711,8 @@ mod tests {
         }
     }
 
+    /// If the mailbox watcher cannot record a letter, the driver stops and reaps the child and accounts for its last turn without recording a monitor kill.
+    ///
     /// ´claim:lifecycle:mailbox-write-error-reaps-child-and-scans-final-turn´
     /// ´test:unit:mailbox-write-error-reaps-child-and-scans-final-turn´
     #[test]
@@ -7748,6 +7760,8 @@ mod tests {
         );
     }
 
+    /// Repeated scans count each complete turn once and wait for the rest of a split event before reporting the next turn.
+    ///
     /// ´claim:lifecycle:context-turn-records-follow-complete-event-lines-once´
     /// ´test:unit:context-turn-records-follow-complete-event-lines-once´
     #[test]
@@ -7796,6 +7810,8 @@ mod tests {
         ));
     }
 
+    /// Recovery leaves a live driver’s lock in place and requires evidence that its holder is dead even when a permission error prevents inspection.
+    ///
     /// ´claim:lifecycle:dead-lock-fixture-pid-exceeds-kernel-limit-and-live-lock-refuses´
     /// ´test:unit:dead-lock-fixture-pid-exceeds-kernel-limit-and-live-lock-refuses´
     #[test]
@@ -7849,6 +7865,8 @@ mod tests {
         assert!(lock.exists(), "a live driver's lock must remain");
     }
 
+    /// If a driver dies after logging a turn, recovery adds the missing context record at the end of that event without repeating the previous turn.
+    ///
     /// ´claim:lifecycle:dead-driver-reconciles-unrecorded-turn-by-event-boundary´
     /// ´test:unit:dead-driver-reconciles-unrecorded-turn-by-event-boundary´
     #[test]
@@ -7881,6 +7899,8 @@ mod tests {
         assert!(record.contains("\"event_end\":52"));
     }
 
+    /// When preparation dies halfway through archiving a step, recovery restores the previous report and admission record and counts its last turn.
+    ///
     /// ´claim:lifecycle:dead-preparation-restores-boundaries-before-context-reconciliation´
     /// ´test:unit:dead-preparation-restores-boundaries-before-context-reconciliation´
     #[test]
@@ -7931,6 +7951,8 @@ mod tests {
         assert!(!fixture.0.join(".reconstructed").exists());
     }
 
+    /// An unfinished event from the previous step cannot swallow the first complete turn after resume or cause a second count when that turn is archived.
+    ///
     /// ´claim:lifecycle:resumed-step-boundary-keeps-new-turn-after-old-fragment´
     /// ´test:unit:resumed-step-boundary-keeps-new-turn-after-old-fragment´
     #[test]
@@ -7976,6 +7998,8 @@ mod tests {
         );
     }
 
+    /// If an earlier step has lost its end offset, both ordinary reconciliation and crash recovery name that step and preserve the later turn.
+    ///
     /// ´claim:lifecycle:missing-archived-end-refuses-without-replacing-a-later-turn´
     /// ´test:unit:missing-archived-end-refuses-without-replacing-a-later-turn´
     #[test]
@@ -8078,6 +8102,8 @@ mod tests {
         (fixture, before, fragment.len(), stream.len())
     }
 
+    /// Even an offset inside the log is wrong if it leaves a gap before the next archived step, and recovery leaves the context file intact.
+    ///
     /// ´claim:lifecycle:in-range-wrong-end-refuses-without-replacing-a-later-turn´
     /// ´test:unit:in-range-wrong-end-refuses-without-replacing-a-later-turn´
     #[test]
@@ -8099,6 +8125,8 @@ mod tests {
         );
     }
 
+    /// The final archived step must end where the current step starts or reconciliation stops without rewriting the turn history.
+    ///
     /// ´claim:lifecycle:last-archived-end-must-match-current-start´
     /// ´test:unit:last-archived-end-must-match-current-start´
     #[test]
@@ -8124,6 +8152,8 @@ mod tests {
         );
     }
 
+    /// An unfinished copy of the current step with no later child leaves the partial event pending and contributes no turn.
+    ///
     /// ´claim:lifecycle:missing-end-skips-an-unfinished-preparation-with-no-later-child´
     /// ´test:unit:missing-end-skips-an-unfinished-preparation-with-no-later-child´
     #[test]
@@ -8149,6 +8179,8 @@ mod tests {
         assert_eq!(tracker.records.len(), 0);
     }
 
+    /// A failed write leaves the reader at the same offset so a retry can publish one complete record whether half or all of it reached disk.
+    ///
     /// ´claim:lifecycle:context-publication-repairs-partial-and-sync-failed-writes´
     /// ´test:unit:context-publication-repairs-partial-and-sync-failed-writes´
     #[test]
@@ -8187,6 +8219,8 @@ mod tests {
         }
     }
 
+    /// The last scan after a child stops records its final turn and identifies a failure to write the context record.
+    ///
     /// ´claim:lifecycle:stopped-child-final-scan-records-turn-and-names-write-error´
     /// ´test:unit:stopped-child-final-scan-records-turn-and-names-write-error´
     #[test]
@@ -8282,6 +8316,8 @@ mod tests {
         fs::remove_dir_all(&run_dir).expect("remove isolated run directory");
     }
 
+    /// A timestamp in seconds since the Unix epoch renders in UTC with the right calendar date even on leap day and at the start of 2100.
+    ///
     /// ´claim:lanelifecycle:a-reset-epoch-renders-as-the-utc-instant-it-names´
     /// ´test:unit:epoch-seconds-render-as-iso-8601-utc´
     #[test]
@@ -8297,6 +8333,8 @@ mod tests {
         }
     }
 
+    /// A warning at 97 percent usage still permits work, while an explicit rejection carries the pool reading that stopped it.
+    ///
     /// ´claim:lanelifecycle:only-a-refusal-status-becomes-a-rejection´
     /// ´test:unit:a-rejection-accepts-only-a-refused-pool-state´
     #[test]
@@ -8317,6 +8355,8 @@ mod tests {
         assert_eq!(RateLimitRejection::from_state(allowed), None);
     }
 
+    /// A short time such as 9:58 PM can accompany a refusal, but an invalid or overlong hint leaves the reset unknown and stays out of the evidence.
+    ///
     /// ´claim:lanelifecycle:reset-hints-are-bounded-display-text´
     /// ´test:unit:reset-hints-are-bounded-display-text´
     #[test]
@@ -8369,6 +8409,8 @@ mod tests {
         assert_eq!(second["members"]["b"]["selection_generation"], 4);
     }
 
+    /// An allowance in the same second cannot clear a member’s rejection, but one observed a second later can.
+    ///
     /// # Panics
     /// Panics if a later rejection from an overlapping run loses its member slot.
     /// ´claim:lanelifecycle:late-member-rejection-holds´
@@ -8471,6 +8513,8 @@ mod tests {
         assert!(super::decode_pool_reading(bytes.as_bytes(), Some("c")).is_none());
     }
 
+    /// Once the five-hour window expires, the seven-day reading alone can block dispatch, and a single older reading still works without a list of windows.
+    ///
     /// ´claim:lifecycle:pool-record-keeps-window-pairs-and-reads-older-flat-state´
     /// ´test:unit:pool-record-reads-each-window-and-older-flat-records´
     #[test]
@@ -8537,6 +8581,8 @@ mod tests {
         );
     }
 
+    /// When two limits block dispatch, the message quotes the reading that keeps the caller waiting longest even if the other reading is higher.
+    ///
     /// ´claim:lifecycle:pool-refusal-names-the-last-qualifying-reset´
     /// ´test:unit:pool-refusal-names-the-last-qualifying-reset´
     #[test]
@@ -8572,6 +8618,8 @@ mod tests {
         assert!(String::from_utf8_lossy(&diagnostic).contains("seven_day resets at"));
     }
 
+    /// An old combined reading can block work for only five hours after observation even when it names a later weekly reset.
+    ///
     /// ´claim:lifecycle:older-mixed-pool-record-expires-after-five-hours´
     /// ´test:unit:older-mixed-pool-record-expires-after-five-hours´
     #[test]
@@ -8595,6 +8643,8 @@ mod tests {
         );
     }
 
+    /// A rejection with no window name still blocks dispatch until its stated reset and expires at that instant.
+    ///
     /// ´claim:lifecycle:unnamed-flat-pool-record-keeps-its-reset´
     /// ´test:unit:unnamed-flat-pool-record-keeps-its-reset´
     #[test]
@@ -8622,6 +8672,8 @@ mod tests {
         );
     }
 
+    /// A new run needs an absolute root and gets a timestamped directory, while a resumed run keeps the directory it already has.
+    ///
     /// ´claim:lifecycle:fresh-run-root-must-be-absolute-and-resume-keeps-its-directory´
     /// ´test:unit:fresh-run-root-must-be-absolute-and-resume-keeps-its-directory´
     #[test]
@@ -8656,6 +8708,8 @@ mod tests {
         assert_eq!(resolve_run_dir(&config), Ok(resume));
     }
 
+    /// A selected run needs a directory below the configured root, and a resume pointing into a different run is refused.
+    ///
     /// ´claim:lifecycle:selected-run-binds-fresh-and-resumed-directories-to-the-configured-root´
     /// ´test:unit:selected-run-binds-fresh-and-resumed-directories-to-the-configured-root´
     #[test]
@@ -8713,6 +8767,8 @@ mod tests {
         );
     }
 
+    /// If resume cannot measure the event log, it reports the metadata failure and leaves the stream and starting offset intact without archiving a step.
+    ///
     /// ´claim:lifecycle:failed-event-size-refuses-before-paired-boundary-publication´
     /// ´test:unit:failed-event-size-refuses-before-paired-boundary-publication´
     #[test]
@@ -8915,6 +8971,8 @@ mod tests {
         );
     }
 
+    /// Usage, execution, internal and publication errors each tell the caller which backend failed and why.
+    ///
     /// ´claim:lanelifecycle:fixed-diagnostics-use-the-backend-binary-name´
     /// ´test:unit:backend-name-prefixes-fixed-diagnostics´
     #[test]
@@ -8939,6 +8997,8 @@ mod tests {
         );
     }
 
+    /// The failure message includes the child’s error from this step and leaves out stderr from the previous step.
+    ///
     /// ´claim:lifecycle:failed-step-diagnostic-carries-last-stderr-lines´
     /// ´test:unit:failed-step-diagnostic-carries-last-stderr-lines´
     #[test]
@@ -9048,6 +9108,8 @@ mod tests {
         assert!(super::step_stderr_diagnostic("test-lane", &path, 0).is_some());
     }
 
+    /// A failed attempt keeps its verdict and records both the nine seconds it took and the eight seconds it was allowed.
+    ///
     /// # Panics
     /// Panics only if fixture setup or the asserted attempt-wall contract fails.
     ///
@@ -9080,6 +9142,8 @@ mod tests {
         }
     }
 
+    /// A terminal error makes a zero exit a failure even when a time-limit file exists, and the report leaves out that competing cause.
+    ///
     /// # Panics
     /// Panics if a natural zero exit with a terminal error inherits attempt-wall evidence.
     /// ´claim:lifecycle:zero-exit-terminal-error-omits-attempt-wall´
@@ -9181,6 +9245,8 @@ mod tests {
         assert!(requested.join(".attempt-end").exists());
     }
 
+    /// Even when setup fails, the backend gets exactly one chance to release the step while the driver still holds the lock.
+    ///
     /// # Panics
     /// Panics if any post-lock exit releases the lock before the backend hook runs.
     /// ´claim:lifecycle:step-release-precedes-lock-removal´
@@ -9304,6 +9370,8 @@ mod tests {
         }
     }
 
+    /// A private process group lets the driver stop descendants at step end, report unfinished cleanup and reap the client when its hard deadline expires.
+    ///
     /// # Panics
     /// Panics if an isolated child leaves a background group member alive or a default child changes the driver's group.
     /// ´claim:lifecycle:private-child-group-ends-with-step´
@@ -9540,6 +9608,8 @@ mod tests {
         );
     }
 
+    /// On resume the backend names the missing report or identifies the dead driver whose lock it cleared.
+    ///
     /// ´claim:lanelifecycle:resume-diagnostics-use-the-backend-binary-name´
     /// ´test:unit:backend-name-prefixes-resume-diagnostics´
     #[test]
@@ -9597,6 +9667,8 @@ mod tests {
         );
     }
 
+    /// When a nested object and the outer event both contain a result, the reader returns the outer result even after an array and a number.
+    ///
     /// ´claim:lanelifecycle:top-level-extraction-skips-every-json-value-shape´
     /// ´test:unit:top-level-key-follows-nested-values-and-scalars´
     #[test]
@@ -9608,6 +9680,8 @@ mod tests {
         );
     }
 
+    /// The result reader turns an escaped newline into a line break and both halves of a Unicode pair into one character.
+    ///
     /// ´claim:lanelifecycle:top-level-extraction-decodes-json-string-escapes´
     /// ´test:unit:top-level-string-decodes-escapes-and-surrogates´
     #[test]
@@ -9619,6 +9693,8 @@ mod tests {
         );
     }
 
+    /// An array that looks like a key and value and an unfinished string both yield no result.
+    ///
     /// ´claim:lanelifecycle:malformed-or-nonobject-json-has-no-top-level-value´
     /// ´test:unit:top-level-extractor-rejects-malformed-input´
     #[test]
@@ -9630,6 +9706,8 @@ mod tests {
         assert_eq!(top_level_string_value(br#"{"result":"cut"#, "result"), None);
     }
 
+    /// Only an outer Boolean can set the error flag, and a negative or fractional duration cannot become an unsigned count.
+    ///
     /// ´claim:lanelifecycle:top-level-extraction-reads-boolean-and-whole-number-values´
     /// ´test:unit:top-level-scalar-readers-follow-the-last-top-level-key´
     #[test]
@@ -9643,6 +9721,8 @@ mod tests {
         assert_eq!(top_level_bool_value(line, "missing"), None);
     }
 
+    /// Until a newline arrives, a reader sees the previous complete line or nothing if the first line is still being written.
+    ///
     /// ´claim:lanelifecycle:the-last-complete-line-is-the-one-the-final-line-feed-closes´
     /// ´test:unit:last-complete-line-ignores-an-unterminated-tail´
     #[test]
@@ -9654,6 +9734,8 @@ mod tests {
         assert_eq!(last_complete_line(b""), None);
     }
 
+    /// A rebuilt report respects the saved step policy, so a denied action can turn apparent success into a refusal while an older run without that policy still succeeds.
+    ///
     /// ´claim:lanelifecycle:reconstruction-evidence-names-the-backend-and-the-cleared-lock´
     /// ´test:unit:backend-name-prefixes-the-reconstruction-diagnostic´
     #[test]
@@ -9792,6 +9874,8 @@ mod tests {
         }
     }
 
+    /// The observer identifies a pipe without reading it as a file and records how many bytes it saw when a charter exceeds one MiB.
+    ///
     /// ´claim:lanelifecycle:charter-observation-bounds-file-reads´
     /// ´test:unit:charter-observation-records-fifo-and-cap´
     #[test]
@@ -9817,6 +9901,8 @@ mod tests {
         assert_eq!(observed["file_size"], 1_048_577);
     }
 
+    /// A charter link that points to itself leaves an observation error with the operating system’s error number.
+    ///
     /// ´claim:lanelifecycle:charter-observation-records-open-failure´
     /// ´test:unit:charter-observation-records-link-loop´
     #[test]
@@ -9829,6 +9915,8 @@ mod tests {
         assert!(observed["raw_os_error"].is_number());
     }
 
+    /// A missing clock reading explains why observation failed unless the step already excluded the charter in pure mode.
+    ///
     /// ´claim:lanelifecycle:charter-observation-records-clock-failure´
     /// ´test:unit:charter-observation-records-clock-failure´
     #[test]
@@ -9840,6 +9928,8 @@ mod tests {
         assert_eq!(pure["state"], "excluded_pure");
     }
 
+    /// When permissions keep the observer from opening the charter, the record identifies the open operation as the point of failure.
+    ///
     /// ´claim:lanelifecycle:charter-observation-records-permission-failure´
     /// ´test:unit:charter-observation-records-permission-failure´
     #[test]
@@ -9855,6 +9945,8 @@ mod tests {
         assert_eq!(observed["error_stage"], "open");
     }
 
+    /// A file that opens but yields no readable bytes on request leaves an error at the read stage.
+    ///
     /// ´claim:lanelifecycle:charter-observation-records-read-failure´
     /// ´test:unit:charter-observation-records-read-failure´
     #[test]
@@ -9865,6 +9957,8 @@ mod tests {
         assert_eq!(observed["error_stage"], "read");
     }
 
+    /// The observer saves malformed settings for inspection and records invalid data for either malformed JSON or a pipe in place of the settings file.
+    ///
     /// ´claim:lanelifecycle:charter-observation-records-invalid-or-nonregular-settings-evidence´
     /// ´test:unit:charter-observation-records-invalid-or-nonregular-settings-evidence´
     #[test]
@@ -9921,6 +10015,8 @@ mod tests {
         assert_eq!(saved["observation_record_error"], "InvalidData");
     }
 
+    /// If a dead driver already published its report, the recovery message names the backend and tells the operator it kept that report and cleared the lock.
+    ///
     /// ´claim:lanelifecycle:a-settled-report-outlives-the-lock-of-the-driver-that-published-it´
     /// ´test:unit:backend-name-prefixes-the-settled-report-diagnostic´
     #[test]
@@ -9941,6 +10037,8 @@ mod tests {
         );
     }
 
+    /// A rebuilt report distinguishes twelve seconds derived from a measured duration from a zero entered because the duration is unknown.
+    ///
     /// ´claim:lanelifecycle:the-reconstruction-record-names-the-wall-derivation-it-used´
     /// ´test:unit:the-reconstruction-record-names-its-wall-derivation´
     #[test]
@@ -9967,6 +10065,8 @@ mod tests {
         );
     }
 
+    /// More time asleep increases the boot clock reading without adding a second to the reported awake time or wall charge.
+    ///
     /// ´claim:lanelifecycle:the-monitor-record-states-awake-accounting-beside-the-two-clock-reads´
     /// ´test:unit:the-monitor-record-carries-awake-accounting-and-both-clock-reads´
     #[test]
@@ -9984,6 +10084,8 @@ mod tests {
         );
     }
 
+    /// When a growing stream later stalls, the monitor keeps both the first reading over budget and the current stalled reading.
+    ///
     /// ´claim:lifecycle:budget-expiry-sidecar-retains-its-first-reading-and-current-state´
     /// ´test:unit:budget-expiry-sidecar-retains-its-first-reading-and-current-state´
     #[test]
@@ -10266,6 +10368,8 @@ mod tests {
         }
     }
 
+    /// A reader can distinguish a growing stream, a stall and a runaway from the state word in the monitor report.
+    ///
     /// ´claim:lifecycle:a-monitor-decision-names-its-diagnostic-state´
     /// ´test:unit:a-monitor-decision-names-its-diagnostic-state´
     #[test]
@@ -10275,6 +10379,8 @@ mod tests {
         assert_eq!(MonitorDecision::Runaway.state(), "runaway");
     }
 
+    /// A lock names one driver and at most one child, so an extra line or a nonnumeric process ID makes it unreadable.
+    ///
     /// ´claim:lanelifecycle:a-step-lock-names-its-driver-first-and-its-child-second´
     /// ´test:unit:a-step-lock-reads-as-a-driver-and-an-optional-child´
     #[test]
@@ -10291,6 +10397,8 @@ mod tests {
         assert_eq!(parse_lock(b""), None);
     }
 
+    /// The monitor allows two whole seconds of difference between clocks when looking for a suspension.
+    ///
     /// ´claim:lanelifecycle:the-suspend-gap-tolerance-is-two-whole-seconds´
     /// ´test:unit:the-suspend-gap-tolerance-is-two-whole-seconds´
     #[test]

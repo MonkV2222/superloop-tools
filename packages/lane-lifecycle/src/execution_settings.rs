@@ -274,6 +274,8 @@ pub(crate) fn annotate(report: &mut Vec<u8>, evidence: &Value) {
 mod tests {
     use super::priority_words;
 
+    /// A launch through the portal passes the requested niceness and its history to the host, while a direct launch keeps its original arguments.
+    ///
     /// ´claim:lanelifecycle:backend-priority-target-crosses-portal-with-marker´
     /// ´test:unit:backend-priority-target-crosses-portal-with-marker´
     #[test]
