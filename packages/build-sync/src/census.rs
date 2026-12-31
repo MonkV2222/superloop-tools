@@ -868,7 +868,7 @@ mod linter_tests {
         ]);
         let mut findings = Vec::new();
         assert!(check_linter_selection(&tests, &mut findings).is_ok());
-        assert!(findings.is_empty());
+        assert_eq!(findings, Vec::<String>::new());
         tests[0]["env"]["PUBLIC_PACK_TEST_LINTER"] = json!("/other");
         assert!(check_linter_selection(&tests, &mut findings).is_ok());
         assert_eq!(findings.len(), 1);
