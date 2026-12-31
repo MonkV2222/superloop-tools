@@ -461,7 +461,7 @@ impl<Phase: Serialize> Report<Phase> {
     ///
     /// Returns a serialization error if the supplied phase cannot be encoded.
     pub fn machine_json(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string(self)
+        superloop_machine_output::encode_json(self)
     }
 
     /// Text and machine form are drawn from one capture, never another observation.

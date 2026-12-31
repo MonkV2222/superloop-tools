@@ -1,4 +1,4 @@
-use std::io::{self, Read as _, Write as _};
+use std::io::{self, Read as _};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -374,17 +374,15 @@ fn main() -> ExitCode {
     let result = execute(&std::env::args().skip(1).collect::<Vec<_>>());
     match result {
         Ok(value) => {
-            if writeln!(io::stdout().lock(), "{value}").is_ok() {
+            if superloop_machine_output::emit_result(&value).is_ok() {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::from(1)
             }
         }
         Err(error) => {
-            let _written = writeln!(
-                io::stderr().lock(),
-                "{}",
-                json!({"class":error.class,"detail":error.detail})
+            let _written = superloop_machine_output::emit_stderr_json(
+                &json!({"class":error.class,"detail":error.detail}),
             );
             ExitCode::from(2)
         }

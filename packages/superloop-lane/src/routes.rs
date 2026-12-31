@@ -346,7 +346,51 @@ pub(crate) const SIGN_IN_ROOTS: [&str; 4] = [
     "~/.claude-pure",
 ];
 
-pub(super) fn render(rows: &[Row], owner: &Path, name: &str) -> BTreeMap<String, String> {
+pub(super) fn registered_names(owner: &Path) -> Result<Vec<String>> {
+    let path = loop_home::registry_path(std::env::var_os("ENTER_LOOP_REGISTRY").as_deref(), owner);
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.to_string()),
+        Ok(_) => {}
+    }
+    let registry = loop_home::load_registry(&path).map_err(|error| error.message().to_owned())?;
+    Ok(registry
+        .rows(owner)
+        .into_iter()
+        .map(|row| row.name)
+        .collect())
+}
+
+// A missing Launch rule stops a home. Add new rules under Reconcile,
+// where the survey recommends them and older homes can still launch.
+pub(super) enum FileExclusions {
+    Launch,
+    Reconcile,
+}
+
+impl FileExclusions {
+    pub(super) fn rules(self, name: &str, names: &[String]) -> Vec<String> {
+        let mut rules = Vec::from(SIGN_IN_ROOTS.map(|path| format!("Read({path}/**)")));
+        if matches!(self, Self::Reconcile) {
+            // Deny wins over allow. Name each sibling literally.
+            let root = "~/.config/loops";
+            rules.push(format!("Read({root}/{name}/lanes/keys/**)"));
+            for other in names {
+                if other != name {
+                    rules.push(format!("Read({root}/{other}/**)"));
+                }
+            }
+        }
+        rules
+    }
+}
+
+pub(super) fn render(
+    rows: &[Row],
+    owner: &Path,
+    name: &str,
+    names: &[String],
+) -> BTreeMap<String, String> {
     let mut files = BTreeMap::new();
     let known = known_hosts(rows);
     for (backend, artifact, home, alias, identity) in [
@@ -434,7 +478,7 @@ pub(super) fn render(rows: &[Row], owner: &Path, name: &str) -> BTreeMap<String,
     let hidden = SIGN_IN_ROOTS;
     let mut deny_read = vec!["~/.config/loops"];
     deny_read.extend(hidden);
-    let deny = hidden.map(|path| format!("Read({path}/**)"));
+    let deny = FileExclusions::Reconcile.rules(name, names);
     files.insert(String::from("claude.owner-settings.json"), format!("{}\n", serde_json::json!({"permissions":{"allow":allows,"deny":deny},"sandbox":{"enabled":true,"failIfUnavailable":true,"excludedCommands":commands,"filesystem":{"denyRead":deny_read,"allowRead":[claude_home]}}})));
     files
 }
@@ -522,7 +566,9 @@ fn run(args: &[OsString]) -> Result<serde_json::Value> {
             .to_str()
             .ok_or("arguments: non-UTF-8 output")?,
     );
-    let files = render(&rows, Path::new(owner), name);
+    let owner = Path::new(owner);
+    let names = registered_names(owner)?;
+    let files = render(&rows, owner, name, &names);
     let changed = publish(&output, &files)?;
     Ok(
         serde_json::json!({"loop":name,"nodes":rows.len(),"changed":changed,"output":output,"files":files.keys().collect::<Vec<_>>()}),
@@ -541,20 +587,16 @@ pub fn command(args: &[OsString]) -> std::process::ExitCode {
     let (status, report) = match result {
         Ok(fields) => (
             0,
-            writeln!(
-                std::io::stdout().lock(),
-                "{}",
-                serde_json::json!({"schema":1,"command":"superloop-lane render-routes","kind":"result","fields":fields,"wall_ms":started.elapsed().as_millis()})
+            superloop_machine_output::emit_result(
+                &serde_json::json!({"schema":1,"command":"superloop-lane render-routes","kind":"result","fields":fields,"wall_ms":started.elapsed().as_millis()}),
             ),
         ),
         Err(reason) => {
             let usage = reason.starts_with("arguments:");
             (
                 if usage { 2 } else { 1 },
-                writeln!(
-                    std::io::stderr().lock(),
-                    "{}",
-                    serde_json::json!({"schema":1,"command":"superloop-lane render-routes","kind":"refusal","class":if usage { "usage" } else { "failure" },"reason":reason})
+                superloop_machine_output::emit_stderr_json(
+                    &serde_json::json!({"schema":1,"command":"superloop-lane render-routes","kind":"refusal","class":if usage { "usage" } else { "failure" },"reason":reason}),
                 ),
             )
         }
@@ -588,7 +630,24 @@ mod render_tests {
         .into_iter()
         .map(|(key, value)| (key.to_owned(), value.to_owned()))
         .collect();
-        let files = render(&[row], Path::new("/owner"), "alpha");
+        let names = ["alpha", "al", "a", "alpha2", "alphb", "bravo", "beta"].map(String::from);
+        let files = render(&[row], Path::new("/owner"), "alpha", &names);
+        let settings: serde_json::Value =
+            serde_json::from_str(&files["claude.owner-settings.json"]).expect("settings");
+        let mut expected = Vec::from(super::SIGN_IN_ROOTS.map(|path| format!("Read({path}/**)")));
+        expected.extend(
+            [
+                "alpha/lanes/keys",
+                "al",
+                "a",
+                "alpha2",
+                "alphb",
+                "bravo",
+                "beta",
+            ]
+            .map(|path| format!("Read(~/.config/loops/{path}/**)")),
+        );
+        assert_eq!(settings["permissions"]["deny"], serde_json::json!(expected));
         for name in ["codex.ssh_config", "claude.ssh_config"] {
             assert!(files[name].contains("ServerAliveInterval 30\n  ServerAliveCountMax 4\n"));
         }

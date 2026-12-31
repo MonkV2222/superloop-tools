@@ -10,7 +10,7 @@ pub fn dispatch(args: &[OsString]) -> Option<u8> {
     }
     let result = install(&args[1..]);
     Some(match result {
-        Ok(report) => u8::from(writeln!(std::io::stdout().lock(), "{report}").is_err()),
+        Ok(report) => u8::from(superloop_machine_output::emit_result(&report).is_err()),
         Err(error) => {
             let _written = writeln!(std::io::stderr().lock(), "superloop bridges: {error}");
             2

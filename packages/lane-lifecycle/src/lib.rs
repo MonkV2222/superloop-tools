@@ -137,6 +137,7 @@ const SECONDS_PER_DAY: u64 = 86_400;
 pub const DEFAULT_POOL_THRESHOLD: f64 = 0.95;
 
 const POOL_THRESHOLD_OPTION: &[u8] = b"--pool-threshold";
+const CLIENT_OFFER_OPTION: &[u8] = b"--client-offer";
 const IGNORE_POOL_OPTION: &[u8] = b"--ignore-pool";
 const GATEWAY_LANE_OPTION: &[u8] = b"--gateway-lane";
 
@@ -336,7 +337,11 @@ pub trait Backend {
 
     /// Read the backend's first session-start record from this step's stream.
     /// A backend without such a record format leaves this evidence absent.
-    fn session_start_evidence(&self, _events: &[u8]) -> Option<serde_json::Value> {
+    fn session_start_evidence(
+        &self,
+        _config: &Config,
+        _events: &[u8],
+    ) -> Option<serde_json::Value> {
         None
     }
 
@@ -783,6 +788,7 @@ pub struct Config {
     budget: u64,
     pool_threshold: f64,
     ignore_pool: bool,
+    client_offer: bool,
     gateway_lane: Option<String>,
     workdir: PathBuf,
     sandbox: OsString,
@@ -814,6 +820,12 @@ impl Config {
     #[must_use]
     pub const fn ignore_pool(&self) -> bool {
         self.ignore_pool
+    }
+
+    /// Let the client choose its own worker offer for this invocation.
+    #[must_use]
+    pub const fn client_offer(&self) -> bool {
+        self.client_offer
     }
 
     /// Registered gateway lane whose approved run can credit this step.
@@ -1445,6 +1457,7 @@ fn parse_arguments_with_refusal(
     let mut pure = false;
     let mut pool_threshold = DEFAULT_POOL_THRESHOLD;
     let mut ignore_pool = false;
+    let mut client_offer = false;
     let mut gateway_lane = None;
     let mut step_letter = None;
     let mut step_digest = None;
@@ -1455,6 +1468,11 @@ fn parse_arguments_with_refusal(
         if bytes == b"--" {
             position += 1;
             break;
+        }
+        if bytes == CLIENT_OFFER_OPTION {
+            client_offer = true;
+            position += 1;
+            continue;
         }
         if bytes == IGNORE_POOL_OPTION {
             ignore_pool = true;
@@ -1616,6 +1634,7 @@ fn parse_arguments_with_refusal(
         budget,
         pool_threshold,
         ignore_pool,
+        client_offer,
         gateway_lane,
         workdir,
         sandbox,
@@ -1703,7 +1722,7 @@ fn budget_hint(arguments: &[OsString]) -> u64 {
         if bytes == b"--" || bytes == b"-" || !bytes.starts_with(b"-") {
             break;
         }
-        if bytes == IGNORE_POOL_OPTION {
+        if bytes == IGNORE_POOL_OPTION || bytes == CLIENT_OFFER_OPTION {
             position += 1;
             continue;
         }
@@ -2168,6 +2187,7 @@ fn record_step_policy(config: &Config, run_dir: &Path, host_model: bool) -> io::
     evidence["step_policy"] = serde_json::json!({
         "name": config.name(),
         "pure": config.pure(),
+        "client_offer": config.client_offer(),
         "sandbox": config.sandbox().as_bytes(),
         "workdir": config.workdir().as_os_str().as_bytes(),
     });
@@ -2454,6 +2474,7 @@ fn recorded_step_policy(run_dir: &Path, name: &str) -> io::Result<Config> {
         budget: 0,
         pool_threshold: 0.0,
         ignore_pool: false,
+        client_offer: record["client_offer"] == true,
         gateway_lane: None,
         workdir: PathBuf::from(bytes("workdir")?),
         sandbox: bytes("sandbox")?,
@@ -2781,6 +2802,17 @@ fn execute_with_clock(
     let prepared = if fresh {
         prepare_fresh(config, prompt, &run_dir)
     } else {
+        if !config.client_offer()
+            && matches!(backend.name(), "claude-lane" | "codex-lane")
+            && let Some(name) = current_step_name(&run_dir)
+            && let Ok(previous) = recorded_step_policy(&run_dir, &name)
+            && previous.client_offer()
+        {
+            let _ignored = writeln!(
+                io::stderr().lock(),
+                "the last step ran with --client-offer; this one does not"
+            );
+        }
         prepare_resume(config, prompt, &run_dir)
     };
     if let Err(kind) = prepared {
@@ -3196,7 +3228,7 @@ fn execute_with_clock(
         })
         .and_then(|reason| backend.refusal_token(reason));
     let session_load = backend
-        .session_start_evidence(step_region.as_deref().unwrap_or_default())
+        .session_start_evidence(&effective, step_region.as_deref().unwrap_or_default())
         .map(|mut evidence| {
             if let Ok(bytes) = fs::read(run_dir.join("backend-settings.json"))
                 && let Ok(settings) = serde_json::from_slice::<serde_json::Value>(&bytes)
@@ -3532,8 +3564,16 @@ fn session_load_state(evidence: &serde_json::Value, written: bool) -> &str {
     }
 }
 
-fn session_load_suffix(state: &str, selected: &[Vec<String>; 2], totals: [usize; 2]) -> String {
+fn session_load_suffix(
+    state: &str,
+    evidence: &serde_json::Value,
+    selected: &[Vec<String>; 2],
+    totals: [usize; 2],
+) -> String {
     let mut suffix = format!(" session_load={state}");
+    if let Some(offer) = evidence["offer"].as_str() {
+        let _ignored = write!(suffix, " offer={offer}");
+    }
     for (index, label) in ["loaded_plugins", "loaded_mcp_servers"].iter().enumerate() {
         if !selected[index].is_empty() {
             let _ignored = write!(suffix, " {label}={}", selected[index].join(","));
@@ -3546,6 +3586,16 @@ fn session_load_suffix(state: &str, selected: &[Vec<String>; 2], totals: [usize;
     suffix
 }
 
+fn session_lists(evidence: &serde_json::Value) -> [&[serde_json::Value]; 2] {
+    [
+        evidence
+            .get("report_plugins")
+            .unwrap_or_else(|| &evidence["plugins"]),
+        &evidence["mcp_servers"],
+    ]
+    .map(|field| field.as_array().map_or(&[][..], Vec::as_slice))
+}
+
 fn annotate_session_load_reserved(
     report: &mut Vec<u8>,
     evidence: &serde_json::Value,
@@ -3553,27 +3603,24 @@ fn annotate_session_load_reserved(
     reserve: usize,
 ) {
     let state = session_load_state(evidence, written);
-    let fields = ["plugins", "mcp_servers"];
+    let lists = session_lists(evidence);
     let mut selected = [Vec::<String>::new(), Vec::<String>::new()];
-    let mut totals = [0_usize; 2];
-    for (index, field) in fields.iter().enumerate() {
-        if let Some(names) = evidence[field].as_array() {
-            totals[index] = names.len();
-            for name in names {
-                let Some(name) = name.as_str() else { continue };
-                if name.is_empty() || selected[index].len() == MAX_SESSION_STATUS_NAMES {
-                    continue;
-                }
-                let encoded = execution_settings::token(name);
-                if encoded.len() <= MAX_SESSION_STATUS_NAME_BYTES {
-                    selected[index].push(encoded);
-                }
+    let totals = lists.map(<[serde_json::Value]>::len);
+    for (index, names) in lists.into_iter().enumerate() {
+        for name in names {
+            let Some(name) = name.as_str() else { continue };
+            if name.is_empty() || selected[index].len() == MAX_SESSION_STATUS_NAMES {
+                continue;
+            }
+            let encoded = execution_settings::token(name);
+            if encoded.len() <= MAX_SESSION_STATUS_NAME_BYTES {
+                selected[index].push(encoded);
             }
         }
     }
     let base_len = report.len() - usize::from(report.last() == Some(&b'\n'));
     loop {
-        let suffix = session_load_suffix(state, &selected, totals);
+        let suffix = session_load_suffix(state, evidence, &selected, totals);
         if suffix.len() <= MAX_SESSION_STATUS_BYTES
             && base_len + suffix.len() + reserve < MAX_RUN_REPORT_BYTES
         {
@@ -7500,6 +7547,7 @@ mod tests {
             budget: 60,
             pool_threshold: DEFAULT_POOL_THRESHOLD,
             ignore_pool: false,
+            client_offer: false,
             gateway_lane: None,
             workdir: fixture.0.clone(),
             sandbox: OsString::from("workspace-write"),
@@ -7619,6 +7667,7 @@ mod tests {
                 budget: 60,
                 pool_threshold: DEFAULT_POOL_THRESHOLD,
                 ignore_pool: true,
+                client_offer: false,
                 gateway_lane: None,
                 workdir: fixture.0.clone(),
                 sandbox: OsString::from("workspace-write"),
@@ -8590,6 +8639,7 @@ mod tests {
             budget: 60,
             pool_threshold: DEFAULT_POOL_THRESHOLD,
             ignore_pool: false,
+            client_offer: false,
             gateway_lane: None,
             workdir: PathBuf::from("."),
             sandbox: OsString::from("workspace-write"),
@@ -8681,6 +8731,7 @@ mod tests {
             budget: 60,
             pool_threshold: DEFAULT_POOL_THRESHOLD,
             ignore_pool: false,
+            client_offer: false,
             gateway_lane: None,
             workdir: PathBuf::from("."),
             sandbox: OsString::from("workspace-write"),
@@ -8759,6 +8810,7 @@ mod tests {
             budget: 60,
             pool_threshold: DEFAULT_POOL_THRESHOLD,
             ignore_pool: true,
+            client_offer: false,
             gateway_lane: None,
             workdir: fixture.0.clone(),
             sandbox: OsString::from("workspace-write"),
@@ -9098,6 +9150,7 @@ mod tests {
             budget: 60,
             pool_threshold: DEFAULT_POOL_THRESHOLD,
             ignore_pool: true,
+            client_offer: false,
             gateway_lane: None,
             workdir: fixture.0.clone(),
             sandbox: OsString::from("workspace-write"),
@@ -9207,6 +9260,7 @@ mod tests {
                 budget: 60,
                 pool_threshold: DEFAULT_POOL_THRESHOLD,
                 ignore_pool: true,
+                client_offer: false,
                 gateway_lane: None,
                 workdir: fixture.0.clone(),
                 sandbox: OsString::from("workspace-write"),
@@ -9337,6 +9391,7 @@ mod tests {
                 budget: 60,
                 pool_threshold: DEFAULT_POOL_THRESHOLD,
                 ignore_pool: true,
+                client_offer: false,
                 gateway_lane: None,
                 workdir: fixture.0.clone(),
                 sandbox: OsString::from("workspace-write"),
@@ -9445,6 +9500,7 @@ mod tests {
             budget: 1,
             pool_threshold: DEFAULT_POOL_THRESHOLD,
             ignore_pool: true,
+            client_offer: false,
             gateway_lane: None,
             workdir: budget_fixture.0.clone(),
             sandbox: OsString::from("workspace-write"),
@@ -9501,6 +9557,7 @@ mod tests {
             budget: 60,
             pool_threshold: DEFAULT_POOL_THRESHOLD,
             ignore_pool: false,
+            client_offer: false,
             gateway_lane: None,
             workdir: PathBuf::from("."),
             sandbox: OsString::from("workspace-write"),
@@ -9621,6 +9678,7 @@ mod tests {
             budget: 60,
             pool_threshold: DEFAULT_POOL_THRESHOLD,
             ignore_pool: false,
+            client_offer: false,
             gateway_lane: None,
             workdir: fixture.0.join("cwd"),
             sandbox: OsString::from("workspace-write"),
@@ -9818,6 +9876,7 @@ mod tests {
             budget: 60,
             pool_threshold: DEFAULT_POOL_THRESHOLD,
             ignore_pool: false,
+            client_offer: false,
             gateway_lane: None,
             workdir: fixture.0.join("cwd"),
             sandbox: OsString::from("workspace-write"),
@@ -10181,6 +10240,14 @@ mod tests {
     /// ´test:unit:the-gateway-lane-option-parses-and-keeps-the-budget-hint´
     #[test]
     fn the_gateway_lane_option_parses_and_keeps_the_budget_hint() {
+        let offer = ["--client-offer", "-t60", "prompt"].map(OsString::from);
+        assert!(
+            parse_arguments(&offer)
+                .expect("client offer")
+                .client_offer()
+        );
+        assert_eq!(budget_hint(&offer), 60);
+
         let before = ["--gateway-lane", "gw.7", "-t", "10", "prompt"].map(OsString::from);
         let after = ["-t", "10", "--gateway-lane", "gw.7", "prompt"].map(OsString::from);
         for arguments in [&before[..], &after[..]] {

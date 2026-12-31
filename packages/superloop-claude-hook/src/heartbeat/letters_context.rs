@@ -65,8 +65,9 @@ pub fn run(input: &[u8], state_dir: &Path) -> Option<Vec<u8>> {
     if feedback.is_empty() {
         return None;
     }
-    serde_json::to_vec(&json!({"hookSpecificOutput": {
+    superloop_machine_output::encode_json(&json!({"hookSpecificOutput": {
         "hookEventName": event, "additionalContext": feedback
     }}))
     .ok()
+    .map(String::into_bytes)
 }

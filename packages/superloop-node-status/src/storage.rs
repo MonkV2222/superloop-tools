@@ -829,7 +829,7 @@ fn export(state: &Path, after: u64, limit: usize) -> io::Result<Vec<u8>> {
         } else {
             trial_unfinished.push(attempt.clone());
         }
-        let trial_page = serde_json::to_vec(&Export {
+        let trial_page = superloop_machine_output::encode_json(&Export {
             schema: 1,
             state_nonce: state_nonce.clone(),
             after_sequence: after,
@@ -853,7 +853,7 @@ fn export(state: &Path, after: u64, limit: usize) -> io::Result<Vec<u8>> {
         }
         next = sequence;
     }
-    let page = serde_json::to_vec(&Export {
+    let page = superloop_machine_output::encode_json(&Export {
         schema: 1,
         state_nonce,
         after_sequence: after,
@@ -866,7 +866,7 @@ fn export(state: &Path, after: u64, limit: usize) -> io::Result<Vec<u8>> {
     if page.len() > MAX_PAGE_BYTES {
         return Err(bad("export exceeds byte bound"));
     }
-    Ok(page)
+    Ok(page.into_bytes())
 }
 
 pub fn sample(config: &Path, state: &Path) -> io::Result<serde_json::Value> {

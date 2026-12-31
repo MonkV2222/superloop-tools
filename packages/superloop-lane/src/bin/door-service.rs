@@ -10,10 +10,8 @@ fn main() {
         let words = args.collect::<Vec<_>>();
         match superloop_lane::door::run_socket_group_private(&words) {
             Ok(uid_map) => {
-                let _written = writeln!(
-                    io::stdout().lock(),
-                    "{}",
-                    serde_json::json!({"schema":1,"status":"door-socket-ready","uid_map":uid_map})
+                let _written = superloop_machine_output::emit_result(
+                    &serde_json::json!({"schema":1,"status":"door-socket-ready","uid_map":uid_map}),
                 );
             }
             Err(error) => {

@@ -129,8 +129,12 @@ fn duration(value: Option<&Value>) -> Option<f64> {
 }
 
 fn one_shot(args: &Value) -> Option<f64> {
-    let cron = args.get("CronExpression");
-    if cron.is_some_and(|value| !value.is_null() && string(Some(value)).as_deref() != Some("")) {
+    // The client's schedule description gives "never" as the default TimerCondition.
+    if recurring(args)
+        || args
+            .get("TimerCondition")
+            .is_some_and(|value| string(Some(value)).as_deref() != Some("never"))
+    {
         return None;
     }
     duration(args.get("DurationSeconds"))
@@ -1252,6 +1256,12 @@ mod tests {
         assert_eq!(duration(Some(&json!(1200))), Some(1200.0));
         assert_eq!(duration(Some(&json!("1200"))), Some(1200.0));
         assert_eq!(duration(Some(&json!("\"1200\""))), None);
+        for condition in ["never", "\"never\""] {
+            assert_eq!(
+                one_shot(&json!({"DurationSeconds":"1200","TimerCondition":condition})),
+                Some(1200.0)
+            );
+        }
         assert_eq!(
             one_shot(&json!({"DurationSeconds":1200,"CronExpression":null})),
             Some(1200.0)
@@ -1591,6 +1601,13 @@ mod tests {
             json!({"DurationSeconds":1200,"CronExpression":"* * * * *"}),
             json!({"DurationSeconds":1200,"CronExpression":false}),
             json!({"DurationSeconds":1200,"CronExpression":42}),
+            json!({"DurationSeconds":1200,"TimerCondition":null}),
+            json!({"DurationSeconds":1200,"TimerCondition":42}),
+            json!({"DurationSeconds":1200,"TimerCondition":"Never"}),
+            json!({"DurationSeconds":1200,"TimerCondition":"any"}),
+            json!({"DurationSeconds":1200,"TimerCondition":"\"any\""}),
+            json!({"DurationSeconds":1200,"TimerCondition":"\"sender-A\""}),
+            json!({"DurationSeconds":1200,"TimerCondition":"sender-A"}),
             json!({"DurationSeconds":"\"1200\""}),
             json!({"DurationSeconds":"\"oops\""}),
         ] {

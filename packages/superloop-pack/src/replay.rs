@@ -1203,7 +1203,7 @@ pub fn write_replay_report<W: io::Write>(
 ) -> io::Result<()> {
     match result {
         Ok(report) => {
-            serde_json::to_writer(&mut *output, report)?;
+            output.write_all(superloop_machine_output::encode_json(report)?.as_bytes())?;
             writeln!(output)?;
             writeln!(
                 output,
@@ -1223,7 +1223,7 @@ pub fn write_replay_report<W: io::Write>(
                     .iter()
                     .filter(|row| row.outcome == "skipped")
                     .count(),
-                serde_json::to_string(&report.pre_existing)?
+                superloop_machine_output::encode_json(&report.pre_existing)?
             )?;
             crate::write_terminal_report(output, "replay", 0, wall, "ok")
         }
@@ -1232,24 +1232,25 @@ pub fn write_replay_report<W: io::Write>(
                 .1
                 .as_ref()
                 .map_or(&[][..], |evidence| evidence.pre_existing.as_slice());
-            serde_json::to_writer(
-                &mut *output,
-                &serde_json::json!({
-                    "outcome": "refused", "scratch_root": error.1.as_ref().map(|evidence| &evidence.scratch_root),
-                    "validation": error.1.as_ref().map(|evidence| serde_json::json!({
-                        "current": evidence.current, "report_path": evidence.report_path,
-                        "validated_checks": evidence.validated.len()
-                    })),
-                    "reason": error.0, "exit": 3, "wall_seconds": wall.as_secs_f64(),
-                    "pre-existing": pre_existing
-                }),
+            let refusal = serde_json::json!({
+                "outcome": "refused", "scratch_root": error.1.as_ref().map(|evidence| &evidence.scratch_root),
+                "validation": error.1.as_ref().map(|evidence| serde_json::json!({
+                    "current": evidence.current, "report_path": evidence.report_path,
+                    "validated_checks": evidence.validated.len()
+                })),
+                "reason": error.0, "exit": 3, "wall_seconds": wall.as_secs_f64(),
+                "pre-existing": pre_existing
+            });
+            writeln!(
+                output,
+                "{}",
+                superloop_machine_output::encode_json(&refusal)?
             )?;
-            writeln!(output)?;
             writeln!(
                 output,
                 "replay outcome=refused status=3 reason={} pre-existing={}",
                 error.0.replace(['\n', '\r'], " "),
-                serde_json::to_string(pre_existing)?
+                superloop_machine_output::encode_json(pre_existing)?
             )?;
             crate::write_terminal_report(output, "replay", 3, wall, "refused")
         }

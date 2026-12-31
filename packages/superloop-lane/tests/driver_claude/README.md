@@ -4,6 +4,7 @@
 
 |Test|Area|Claim|
 |----|----|-----|
+|(`test:integration:client-offer-is-chosen-on-each-step`)|Subprocess|Dropping the client offer warns once and restores the five tools. Repeating the option restores the exact client arguments and settings.|
 |(`test:integration:claude-rollback-restores-completed-snapshot`)|Subprocess|A production snapshot survives an interrupted preparation through rollback and the retried resume archives its exact bytes.|
 |(`test:integration:claude-finished-state-keeps-identity-with-invalid-monitor`)|Subprocess|Invalid string monitor text retains the real completed driver identity while leaving only the monitor null; restoring the original text restores the monitor.|
 |(`test:integration:claude-finished-state-refuses-malformed-snapshots`)|Subprocess|Malformed and oversized completion records supply no historical identity.|
@@ -13,6 +14,8 @@
 |(`test:integration:claude-fresh-launch-uses-lane-runs-root-and-reports-its-directory`)|Subprocess|The override allocates and reports the selected run directory, while invalid values retain the usage envelope.|
 |(`test:integration:two-claude-fresh-launches-in-one-second-own-separate-runs`)|Subprocess|Two fresh launches under the pinned UTC stamp own separate evidence.|
 |(`test:integration:usage-error-diagnostic-uses-claude-lane-prefix`)|Subprocess|The usage error diagnostic uses the Claude lane prefix.|
+|(`test:integration:claude-counts-socket-bytes-before-launch`)|Subprocess|Only an absolute root with room for the measured socket receives a grant.|
+|(`test:integration:claude-temporary-grant-follows-the-run`)|Subprocess|A resume keeps temporary files and refuses a replacement link before spawn.|
 |(`test:integration:fresh-workspace-write-has-exact-argv-and-result`)|Subprocess|Fresh workspace write has exact arguments and result.|
 |(`test:integration:empty-result-recovers-assistant-text`)|Subprocess|An empty result recovers assistant text.|
 |(`test:integration:a-host-suspend-leaves-the-child-alive-and-names-its-gap`)|Subprocess|A host suspend leaves the child alive and names its gap.|
@@ -47,6 +50,6 @@
 |(`test:integration:a-driver-asked-to-stop-takes-its-child-with-it`)|Subprocess|A driver asked to stop waits for the signal-resistant child and its helper to disappear.|
 |(`test:integration:a-lock-whose-child-is-alive-refuses-recovery`)|Subprocess|A lock whose child is alive refuses recovery.|
 |(`test:integration:stdin-prompt-bytes-are-exact`)|Subprocess|The stdin prompt bytes are exact.|
-|(`test:integration:permission-mode-mappings-are-exact`)|Subprocess|The permission mode mappings are exact.|
+|(`test:integration:permission-mode-mappings-are-exact`)|Subprocess|All three permission modes get the five worker tools and run settings.|
 |(`test:integration:environment-scrubs-markers-and-keeps-config-directory`)|Subprocess|The environment scrubs markers and keeps the config directory.|
 |(`test:integration:pure-mode-constructs-and-refuses-contaminated-homes`)|Subprocess|Pure mode constructs and refuses contaminated homes.|

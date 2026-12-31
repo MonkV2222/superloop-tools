@@ -16,15 +16,18 @@ static USAGE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     USAGE_TEMPLATE.replace("<REQUESTS_USAGE>", requests::commands::REQUESTS_USAGE)
 });
 
-fn print_launch_report(
+fn print_json_report(
     mut writer: impl io::Write,
     report: &serde_json::Value,
 ) -> Result<(), LaneError> {
-    writeln!(writer, "{report}").map_err(|error| LaneError::operation("stdout", error.to_string()))
+    superloop_machine_output::encode_json(report)
+        .map_err(io::Error::other)
+        .and_then(|line| writeln!(writer, "{line}"))
+        .map_err(|error| LaneError::operation("stdout", error.to_string()))
 }
 
 fn print_unsaved_launch_report(writer: impl io::Write, report: &serde_json::Value) {
-    drop(print_launch_report(writer, report));
+    drop(print_json_report(writer, report));
 }
 
 fn parse_follow_options(rest: &[String]) -> Result<(Option<&str>, bool), LaneError> {
@@ -235,14 +238,12 @@ fn run(args: &[String]) -> Result<i32, LaneError> {
     }
     if args.first().is_some_and(|word| word == "_make-home") {
         let report = superloop_lane::creation_entry::serve(args)?;
-        writeln!(io::stdout().lock(), "{report}")
-            .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+        print_json_report(io::stdout().lock(), &report)?;
         return Ok(0);
     }
     if args.first().is_some_and(|word| word == "_prepare-runtime") {
         let report = superloop_lane::runtime_entry::serve(args)?;
-        writeln!(io::stdout().lock(), "{report}")
-            .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+        print_json_report(io::stdout().lock(), &report)?;
         return Ok(0);
     }
     if launch::reader_entry::handles(args) {
@@ -255,8 +256,7 @@ fn run(args: &[String]) -> Result<i32, LaneError> {
     }
     if launch::exercise_entry::handles(args) {
         let report = launch::exercise_entry::serve(args)?;
-        writeln!(io::stdout().lock(), "{report}")
-            .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+        print_json_report(io::stdout().lock(), &report)?;
         return Ok(0);
     }
     if let [command, backend_flag, backend, member_flag, member] = args
@@ -357,7 +357,7 @@ fn run(args: &[String]) -> Result<i32, LaneError> {
     }
     if args.first().is_some_and(|word| word == "placement") {
         let report = superloop_lane::placement::commands::run(&args[1..])?;
-        print_launch_report(io::stdout().lock(), &report)?;
+        print_json_report(io::stdout().lock(), &report)?;
         return Ok(0);
     }
     if args == ["--help"] {
@@ -381,8 +381,7 @@ fn run(args: &[String]) -> Result<i32, LaneError> {
     {
         let report = superloop_lane::driver::status::pool_state(&caller_home()?, loop_name)
             .map_err(|detail| LaneError::input("pool-state", detail))?;
-        writeln!(io::stdout().lock(), "{report}")
-            .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+        print_json_report(io::stdout().lock(), &report)?;
         return Ok(0);
     }
     if args.first().is_some_and(|command| command == "launch")
@@ -390,7 +389,7 @@ fn run(args: &[String]) -> Result<i32, LaneError> {
     {
         let request = launch::repin_door::Request::parse(&args[1..])?;
         let report = launch::repin_door::run(&caller_home()?, &request)?;
-        print_launch_report(io::stdout().lock(), &report)?;
+        print_json_report(io::stdout().lock(), &report)?;
         return Ok(0);
     }
     if args
@@ -399,16 +398,14 @@ fn run(args: &[String]) -> Result<i32, LaneError> {
     {
         let request = launch::door_scope::Request::parse(&args[1..])?;
         let report = launch::door_scope::run(&caller_home()?, &request)?;
-        writeln!(io::stdout().lock(), "{report}")
-            .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+        print_json_report(io::stdout().lock(), &report)?;
         return Ok(0);
     }
     if args.first().is_some_and(|value| value == "retire")
         && args.get(1).is_some_and(|value| value == "rewrite-node")
     {
         let report = launch::retire::node_rewrite::run(&caller_home()?, &args[2..])?;
-        writeln!(io::stdout().lock(), "{report}")
-            .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+        print_json_report(io::stdout().lock(), &report)?;
         return Ok(0);
     }
     if let [command, loop_name, run_name, ..] = args
@@ -466,29 +463,25 @@ fn run(args: &[String]) -> Result<i32, LaneError> {
             return Err(LaneError::input("usage", "prepare LOOP [--dry-run]"));
         }
         let report = prepare::run(&caller_home()?, loop_name, !rest.is_empty())?;
-        writeln!(io::stdout().lock(), "{report}")
-            .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+        print_json_report(io::stdout().lock(), &report)?;
         return Ok(0);
     }
     if args.first().is_some_and(|value| value == "build") {
         let request = build::BuildRequest::parse(&args[1..])?;
         let report = build::run(&caller_home()?, &request)?;
-        writeln!(io::stdout().lock(), "{report}")
-            .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+        print_json_report(io::stdout().lock(), &report)?;
         return Ok(0);
     }
     if args.first().is_some_and(|value| value == "install") {
         if args.iter().any(|value| value == "--move-proxy") {
             let request = install::ProxyMoveRequest::parse(&args[1..])?;
             let report = install::run_proxy_move(&caller_home()?, &request)?;
-            writeln!(io::stdout().lock(), "{report}")
-                .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+            print_json_report(io::stdout().lock(), &report)?;
             return Ok(0);
         }
         let request = install::InstallRequest::parse(&args[1..])?;
         let report = install::run(&caller_home()?, &request)?;
-        writeln!(io::stdout().lock(), "{report}")
-            .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+        print_json_report(io::stdout().lock(), &report)?;
         return Ok(0);
     }
     if args
@@ -496,15 +489,13 @@ fn run(args: &[String]) -> Result<i32, LaneError> {
         .is_some_and(|value| value == "register-door-node")
     {
         let report = superloop_lane::door_node::run(&caller_home()?, &args[1..])?;
-        writeln!(io::stdout().lock(), "{report}")
-            .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+        print_json_report(io::stdout().lock(), &report)?;
         return Ok(0);
     }
     if args.first().is_some_and(|value| value == "install-door") {
         let request = install_door::DoorRequest::parse(&args[1..])?;
         let report = install_door::run(&caller_home()?, &request)?;
-        writeln!(io::stdout().lock(), "{report}")
-            .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+        print_json_report(io::stdout().lock(), &report)?;
         return Ok(0);
     }
     if args
@@ -524,15 +515,13 @@ fn run(args: &[String]) -> Result<i32, LaneError> {
         .is_some_and(|value| value == "_install-door-private")
     {
         let report = install_door::run_private_entry(&args[1..], &io::stdin())?;
-        writeln!(io::stdout().lock(), "{report}")
-            .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+        print_json_report(io::stdout().lock(), &report)?;
         return Ok(0);
     }
     if args.first().is_some_and(|value| value == "repair") {
         let request = repair::RepairRequest::parse(&args[1..])?;
         let report = repair::run(&caller_home()?, &request)?;
-        writeln!(io::stdout().lock(), "{report}")
-            .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+        print_json_report(io::stdout().lock(), &report)?;
         return Ok(0);
     }
     if args.first().is_some_and(|value| value == "requests") {
@@ -558,7 +547,7 @@ fn run(args: &[String]) -> Result<i32, LaneError> {
         let report = launch::run_with_failure_report(&caller_home()?, &request, &mut |unsaved| {
             print_unsaved_launch_report(io::stdout().lock(), unsaved);
         })?;
-        print_launch_report(io::stdout().lock(), &report)?;
+        print_json_report(io::stdout().lock(), &report)?;
         return Ok(0);
     }
     if args
@@ -576,7 +565,7 @@ fn run(args: &[String]) -> Result<i32, LaneError> {
             }
         };
         let report = launch::report::rewrite(&caller_home()?, loop_name, dry_run)?;
-        print_launch_report(io::stdout().lock(), &report)?;
+        print_json_report(io::stdout().lock(), &report)?;
         return Ok(0);
     }
     if args
@@ -600,7 +589,7 @@ fn run(args: &[String]) -> Result<i32, LaneError> {
             }
         };
         let report = launch::report::read(&caller_home()?, loop_name, run, step)?;
-        print_launch_report(io::stdout().lock(), &report)?;
+        print_json_report(io::stdout().lock(), &report)?;
         return Ok(0);
     }
     if args.first().is_some_and(|value| value == "settle") {
@@ -609,8 +598,7 @@ fn run(args: &[String]) -> Result<i32, LaneError> {
             launch::settle::run_with_failure_report(&caller_home()?, &request, &mut |unsaved| {
                 print_unsaved_launch_report(io::stdout().lock(), unsaved);
             })?;
-        writeln!(io::stdout().lock(), "{report}")
-            .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+        print_json_report(io::stdout().lock(), &report)?;
         return Ok(0);
     }
     if args
@@ -619,8 +607,7 @@ fn run(args: &[String]) -> Result<i32, LaneError> {
     {
         let request = launch::steering::Request::parse(&args[1..])?;
         let report = launch::steering::run(&caller_home()?, &request, args[0] == "bind-reply")?;
-        writeln!(io::stdout().lock(), "{report}")
-            .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+        print_json_report(io::stdout().lock(), &report)?;
         return Ok(0);
     }
 
@@ -654,21 +641,18 @@ fn run(args: &[String]) -> Result<i32, LaneError> {
             );
         }
         let report = launch::rotation::run(&caller_home()?, &request)?;
-        writeln!(io::stdout().lock(), "{report}")
-            .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+        print_json_report(io::stdout().lock(), &report)?;
         return Ok(0);
     }
     if args.first().is_some_and(|value| value == "census") {
         if args.get(1).is_some_and(|value| value == "rewrite-replies") {
             let report = launch::census::reply_rewrite::run(&caller_home()?, &args[2..])?;
-            writeln!(io::stdout().lock(), "{report}")
-                .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+            print_json_report(io::stdout().lock(), &report)?;
             return Ok(0);
         }
         if args.get(1).is_some_and(|value| value == "rewrite") {
             let report = launch::census::rewrite::run(&caller_home()?, &args[2..])?;
-            writeln!(io::stdout().lock(), "{report}")
-                .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+            print_json_report(io::stdout().lock(), &report)?;
             return Ok(0);
         }
         let report = match args {
@@ -683,8 +667,7 @@ fn run(args: &[String]) -> Result<i32, LaneError> {
                 ));
             }
         };
-        writeln!(io::stdout().lock(), "{report}")
-            .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+        print_json_report(io::stdout().lock(), &report)?;
         return Ok(0);
     }
     if args
@@ -694,8 +677,7 @@ fn run(args: &[String]) -> Result<i32, LaneError> {
         let mut input = io::stdin().lock();
         let report = launch::network_evidence::run(&caller_home()?, args, &mut input)?;
         drop(input);
-        writeln!(io::stdout().lock(), "{report}")
-            .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+        print_json_report(io::stdout().lock(), &report)?;
         return Ok(0);
     }
     if args.first().is_some_and(|value| value == "exercise") {
@@ -711,14 +693,12 @@ fn run(args: &[String]) -> Result<i32, LaneError> {
         {
             let report = launch::exercise::run_case(&caller_home()?, loop_name, run, case)?;
             let status = launch::exercise::case_status(&report)?;
-            writeln!(io::stdout().lock(), "{report}")
-                .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+            print_json_report(io::stdout().lock(), &report)?;
             return Ok(status);
         }
         let (backend, dry_run) = launch::exercise::parse_options(rest)?;
         let report = launch::exercise::run(&caller_home()?, loop_name, dry_run, backend)?;
-        writeln!(io::stdout().lock(), "{report}")
-            .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+        print_json_report(io::stdout().lock(), &report)?;
         return Ok(0);
     }
     if args
@@ -732,50 +712,43 @@ fn run(args: &[String]) -> Result<i32, LaneError> {
             ));
         };
         let report = launch::admission::set(&caller_home()?, loop_name, command == "pause")?;
-        writeln!(io::stdout().lock(), "{report}")
-            .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+        print_json_report(io::stdout().lock(), &report)?;
         return Ok(0);
     }
     if args.first().is_some_and(|value| value == "retire") {
         let request = launch::retire::RetireRequest::parse(&args[1..])?;
         let report = launch::retire::run(&caller_home()?, &request)?;
-        writeln!(io::stdout().lock(), "{report}")
-            .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+        print_json_report(io::stdout().lock(), &report)?;
         return Ok(0);
     }
     if args.first().is_some_and(|value| value == "checkpoint") {
         let request = launch::checkpoint::CheckpointRequest::parse(&args[1..])?;
         let report = launch::checkpoint::run(&caller_home()?, &request)?;
-        writeln!(io::stdout().lock(), "{report}")
-            .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+        print_json_report(io::stdout().lock(), &report)?;
         return Ok(0);
     }
     if args.first().is_some_and(|value| value == "checkout") {
         let request = launch::checkout::CheckoutRequest::parse(&args[1..])?;
         let report = launch::checkout::run(&caller_home()?, &request)?;
-        writeln!(io::stdout().lock(), "{report}")
-            .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+        print_json_report(io::stdout().lock(), &report)?;
         return Ok(0);
     }
     if args.first().is_some_and(|value| value == "mark-imported") {
         let request = launch::imports::MarkImportedRequest::parse(&args[1..])?;
         let report = launch::imports::run(&caller_home()?, &request)?;
-        writeln!(io::stdout().lock(), "{report}")
-            .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+        print_json_report(io::stdout().lock(), &report)?;
         return Ok(0);
     }
     if args.first().is_some_and(|value| value == "harvest") {
         let request = launch::harvest::HarvestRequest::parse(&args[1..])?;
         let report = launch::harvest::run(&caller_home()?, &request)?;
-        writeln!(io::stdout().lock(), "{report}")
-            .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+        print_json_report(io::stdout().lock(), &report)?;
         return Ok(0);
     }
     if args.first().is_some_and(|value| value == "record-hosts") {
         let request = launch::RecordHostsRequest::parse(&args[1..])?;
         let report = launch::record_hosts(&caller_home()?, &request)?;
-        writeln!(io::stdout().lock(), "{report}")
-            .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+        print_json_report(io::stdout().lock(), &report)?;
         return Ok(0);
     }
     if args.first().is_some_and(|value| value == "_choose-uid") {
@@ -824,8 +797,7 @@ fn run(args: &[String]) -> Result<i32, LaneError> {
                 window_start,
                 window_end,
             )?;
-            writeln!(io::stdout().lock(), "{report}")
-                .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+            print_json_report(io::stdout().lock(), &report)?;
             return Ok(0);
         }
         if let [
@@ -850,8 +822,7 @@ fn run(args: &[String]) -> Result<i32, LaneError> {
             words.extend_from_slice(rest);
             let request = launch::settle::SettleRequest::parse(&words)?;
             let report = launch::settle::private_recover(Path::new(owner_home), &request)?;
-            writeln!(io::stdout().lock(), "{report}")
-                .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+            print_json_report(io::stdout().lock(), &report)?;
             return Ok(0);
         }
         let [_, loop_name, run, option, owner_home] = args else {
@@ -867,8 +838,7 @@ fn run(args: &[String]) -> Result<i32, LaneError> {
             ));
         }
         let report = launch::private_settle(Path::new(owner_home), loop_name, run)?;
-        writeln!(io::stdout().lock(), "{report}")
-            .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+        print_json_report(io::stdout().lock(), &report)?;
         return Ok(0);
     }
     if args
@@ -888,16 +858,14 @@ fn run(args: &[String]) -> Result<i32, LaneError> {
             .parse::<u32>()
             .map_err(|error| LaneError::input("exercise-layout-canary", error.to_string()))?;
         let report = launch::exercise::worker_layout_canary(directory, worker, group)?;
-        writeln!(io::stdout().lock(), "{report}")
-            .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+        print_json_report(io::stdout().lock(), &report)?;
         return Ok(0);
     }
     if args.first().is_some_and(|word| {
         loop_home::mail::steering::BindingSelection::from_private(word, None).is_some()
     }) {
         let report = launch::reply_entry::serve(args)?;
-        writeln!(io::stdout().lock(), "{report}")
-            .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+        print_json_report(io::stdout().lock(), &report)?;
         return Ok(0);
     }
     if args.first().is_some_and(|value| value == "_proxy") {
@@ -1098,8 +1066,7 @@ fn run(args: &[String]) -> Result<i32, LaneError> {
             }
         }
         let report = install_private::with_sign_in(report, sign_in)?;
-        writeln!(io::stdout().lock(), "{report}")
-            .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+        print_json_report(io::stdout().lock(), &report)?;
         return Ok(0);
     }
     let (command, loop_name, run, letter) = match args {
@@ -1131,8 +1098,7 @@ fn run(args: &[String]) -> Result<i32, LaneError> {
     let letter_path = Path::new(letter.unwrap_or_default());
     let bytes = home::read_letter(letter_path, caller.0)?;
     let report = home::make_home(&plan, &settings, &bytes, caller)?;
-    writeln!(io::stdout().lock(), "{report}")
-        .map_err(|error| LaneError::operation("stdout", error.to_string()))?;
+    print_json_report(io::stdout().lock(), &report)?;
     Ok(0)
 }
 
@@ -1224,7 +1190,7 @@ fn claude_provider_entry(raw: &[std::ffi::OsString]) -> std::process::ExitCode {
     };
     match result {
         Ok(report) => {
-            if writeln!(io::stdout().lock(), "{report}").is_ok() {
+            if superloop_machine_output::emit_result(&report).is_ok() {
                 std::process::ExitCode::SUCCESS
             } else {
                 std::process::ExitCode::from(1)
@@ -1241,7 +1207,7 @@ fn claude_provider_entry(raw: &[std::ffi::OsString]) -> std::process::ExitCode {
 fn claude_provider_error(error: &LaneError, pool_request: bool) -> std::process::ExitCode {
     let (status, report) = claude_provider_error_report(error, pool_request);
     if let Some(report) = report {
-        let _written = writeln!(io::stdout().lock(), "{report}");
+        let _written = superloop_machine_output::emit_result(&report);
     }
     let _written = writeln!(io::stderr().lock(), "{error}");
     std::process::ExitCode::from(status)
@@ -1357,7 +1323,7 @@ fn codex_pool_renew_private(raw: &[std::ffi::OsString]) -> std::process::ExitCod
     }
     match superloop_lane::credential::private_codex_member_renew(member, renew_now) {
         Ok(report) => {
-            if writeln!(io::stdout().lock(), "{report}").is_err() {
+            if superloop_machine_output::emit_result(&report).is_err() {
                 return std::process::ExitCode::from(3);
             }
             std::process::ExitCode::from(codex_renewal_exit_code(&report))
@@ -1648,7 +1614,7 @@ mod tests {
     }
 
     use super::{
-        USAGE, bind_private_launch_args, parse_follow_options, print_launch_report,
+        USAGE, bind_private_launch_args, parse_follow_options, print_json_report,
         print_unsaved_launch_report, refusal_line, run,
     };
     use std::fs;
@@ -1742,17 +1708,21 @@ mod tests {
     #[test]
     fn launch_print_broken_pipe_names_stdout() {
         let report = serde_json::json!({"schema":1,"command":"launch","dry_run":false});
-        let refusal = print_launch_report(BrokenOutput, &report).expect_err("stdout closed");
+        let refusal = print_json_report(BrokenOutput, &report).expect_err("stdout closed");
         assert_eq!(refusal.kind, "stdout");
     }
 
     /// ´test:unit:unsaved-report-writer-prints-when-open-and-ignores-closed-pipe´
     #[test]
     fn unsaved_report_writer_prints_when_open_and_ignores_closed_pipe() {
-        let report = serde_json::json!({"schema":1,"command":"launch","dry_run":false});
+        let report =
+            serde_json::json!({"schema":1,"command":"launch","dry_run":false,"detail":"\u{9b}"});
         let mut output = Vec::new();
         print_unsaved_launch_report(&mut output, &report);
-        assert_eq!(output, format!("{report}\n").as_bytes());
+        assert!(String::from_utf8_lossy(&output).contains(r"\u009b"));
+        assert_eq!(output.last(), Some(&b'\n'));
+        let decoded: serde_json::Value = serde_json::from_slice(&output).expect("report");
+        assert_eq!(decoded, report);
         print_unsaved_launch_report(BrokenOutput, &report);
     }
 

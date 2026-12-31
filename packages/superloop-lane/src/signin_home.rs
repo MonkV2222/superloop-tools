@@ -540,16 +540,20 @@ fn registry_account(
 }
 
 fn worker_stanza(settings: &Settings, node: &Node) -> Result<String> {
-    route_stanza(settings, node, &home_key(settings)?, &settings.home)
+    route_stanza(settings, node, Some(&home_key(settings)?), &settings.home)
 }
 
-/// The Claude lane file's form of the shared stanza: the canonical worker key and the
-/// Claude home's own pinned `known_hosts.routes`, as `render-routes` writes it.
+/// Claude uses the registry path even when it names a symbolic link.
 fn claude_worker_stanza(settings: &Settings, node: &Node) -> Result<String> {
-    route_stanza(settings, node, &settings.key, &settings.claude_home)
+    route_stanza(settings, node, None, &settings.claude_home)
 }
 
-fn route_stanza(settings: &Settings, node: &Node, identity: &Path, home: &Path) -> Result<String> {
+fn route_stanza(
+    settings: &Settings,
+    node: &Node,
+    local_key: Option<&Path>,
+    home: &Path,
+) -> Result<String> {
     let mut row = settings
         .routes
         .iter()
@@ -561,7 +565,7 @@ fn route_stanza(settings: &Settings, node: &Node, identity: &Path, home: &Path) 
     Ok(crate::routes::stanza(
         &row,
         "worker_alias",
-        identity,
+        local_key.unwrap_or_else(|| Path::new(&row["worker_identity"])),
         &home.join("known_hosts.routes"),
         "yes",
     ))
@@ -964,17 +968,23 @@ fn verify_ssh(settings: &mut Settings, folder: &repair::SelectedHome) -> Result<
 }
 
 fn verification_report(settings: &Settings) -> (u8, String) {
+    let field = |value: serde_json::Value| {
+        superloop_machine_output::encode_json(&value).expect("verification field")
+    };
     let cleanup = if settings.cleanup_roots.is_empty() {
         String::new()
     } else {
-        format!(",\"cleanup_roots\":{}", json!(settings.cleanup_roots))
+        format!(
+            ",\"cleanup_roots\":{}",
+            field(json!(settings.cleanup_roots))
+        )
     };
     let location = if settings.locations.is_empty() {
         String::new()
     } else {
         format!(
             ",\"location\":{}",
-            json!(
+            field(json!(
                 settings
                     .locations
                     .iter()
@@ -983,7 +993,7 @@ fn verification_report(settings: &Settings) -> (u8, String) {
                         "expected": lane_home(&settings.owner, &settings.name),
                     }))
                     .collect::<Vec<_>>()
-            )
+            ))
         )
     };
     let observation = if settings.nodes.is_empty() && settings.route_refusal.is_none() {
@@ -994,20 +1004,23 @@ fn verification_report(settings: &Settings) -> (u8, String) {
     let refused = if settings.refused_roots.is_empty() {
         String::new()
     } else {
-        format!(",\"refused_roots\":{}", json!(settings.refused_roots))
+        format!(
+            ",\"refused_roots\":{}",
+            field(json!(settings.refused_roots))
+        )
     };
     let ok = settings.missing.is_empty() && settings.refused_roots.is_empty();
     (
         u8::from(!ok),
         format!(
             "{{\"loop\":{},\"home\":{},\"charter\":{},\"ok\":{},\"missing\":{},\"varied\":{},\"varied_lines\":{}{location}{observation}{cleanup}{refused}}}",
-            json!(settings.name),
-            json!(settings.home),
-            json!(settings.charter),
+            field(json!(settings.name)),
+            field(json!(settings.home)),
+            field(json!(settings.charter)),
             ok,
-            json!(settings.missing),
-            json!(settings.varied),
-            json!(
+            field(json!(settings.missing)),
+            field(json!(settings.varied)),
+            field(json!(
                 settings
                     .varied_lines
                     .iter()
@@ -1017,7 +1030,7 @@ fn verification_report(settings: &Settings) -> (u8, String) {
                         "actual": null,
                     }))
                     .collect::<Vec<_>>()
-            )
+            ))
         ),
     )
 }
@@ -1199,7 +1212,12 @@ fn claude_overview() -> Result<(u8, String)> {
     let (active, evidence) = claude_scan::overview();
     let mut rows = vec![format!("process-evidence={evidence}")];
     let mut status = 0;
-    for row in registry.rows(&owner) {
+    let records = registry.rows(&owner);
+    let names = records
+        .iter()
+        .map(|row| row.name.clone())
+        .collect::<Vec<_>>();
+    for row in records {
         let host = if loop_home::workers_settings::read_host_execution_settings(
             &owner, &row, None, "claude", None,
         )
@@ -1211,8 +1229,8 @@ fn claude_overview() -> Result<(u8, String)> {
         };
         let name = row.name;
         let home = claude_home(&owner, &name);
-        let result = match claude::require_exclusions(&home, &name) {
-            Ok(()) => "exclusions-ready".to_owned(),
+        let result = match claude::exclusion_report(&home, &name, &names) {
+            Ok(report) => report,
             Err(error) => {
                 status = 1;
                 let reason = error

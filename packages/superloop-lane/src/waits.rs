@@ -358,6 +358,9 @@ fn describe(wait: &Wait, place: Place, observation: &Evidence, now: &Instant) ->
             let _written = write!(text, "   {} of {budget}", duration(wall));
         }
     } else if !observation.ended {
+        let _written = write!(text, "   {} of {budget}", duration(elapsed));
+    }
+    if !observation.ended {
         let when = if wait.deadline <= *now {
             "overdue since"
         } else {
@@ -365,8 +368,7 @@ fn describe(wait: &Wait, place: Place, observation: &Evidence, now: &Instant) ->
         };
         let _written = write!(
             text,
-            "   {} of {budget}   {when} {}",
-            duration(elapsed),
+            "   {when} {}",
             loop_home::waits::short_time(&wait.deadline)
         );
     }
@@ -386,6 +388,12 @@ fn describe(wait: &Wait, place: Place, observation: &Evidence, now: &Instant) ->
             "   put off {} {times}, first due {}",
             wait.postponements,
             loop_home::waits::short_time(first)
+        );
+    } else if observation.ended {
+        let _note = write!(
+            text,
+            "   first due {}",
+            loop_home::waits::short_time(&wait.deadline)
         );
     }
     if place == Place::Seen {
@@ -854,7 +862,10 @@ pub fn run(args: &[String]) -> Result<(i32, String), LaneError> {
         .map_or_else(|| record.home.join("runs"), Path::to_owned);
     if command == "_wait-look" && tail.is_empty() {
         let view = scan(&record, &root, false)?;
-        return Ok((0, serde_json::to_string(&view).map_err(problem)?));
+        return Ok((
+            0,
+            superloop_machine_output::encode_json(&view).map_err(problem)?,
+        ));
     }
     if command == "wait" {
         return poll(&record, tail);

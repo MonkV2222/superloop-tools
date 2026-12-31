@@ -134,7 +134,7 @@ fn directory_diagnostic(arguments: &[std::ffi::OsString]) -> Option<Vec<u8>> {
             break;
         }
         if bytes.starts_with(b"--") {
-            if bytes != b"--ignore-pool" {
+            if !matches!(bytes, b"--ignore-pool" | b"--client-offer") {
                 arguments.next()?;
             }
             continue;

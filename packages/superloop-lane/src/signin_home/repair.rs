@@ -630,10 +630,10 @@ pub(super) fn run(mut settings: Settings) -> Result<String> {
         + links.iter().filter(|l| l.changed()).count()
         + usize::from(moving);
     if settings.dry_run {
-        return Ok(
-            json!({"charter":settings.charter,"plan":plan,"digest":digest,"changed":changed})
-                .to_string(),
-        );
+        return superloop_machine_output::encode_json(
+            &json!({"charter":settings.charter,"plan":plan,"digest":digest,"changed":changed}),
+        )
+        .map_err(|error| error.to_string());
     }
     if settings.digest.to_ascii_lowercase() != digest {
         return Err("repair digest mismatch; repeat --dry-run".into());
@@ -677,10 +677,10 @@ pub(super) fn run(mut settings: Settings) -> Result<String> {
         file.apply(&home)?;
     }
     home.file.sync_all().map_err(|error| error.to_string())?;
-    Ok(
-        json!({"charter":settings.charter,"outcome":"applied","digest":digest,"changed":changed})
-            .to_string(),
+    superloop_machine_output::encode_json(
+        &json!({"charter":settings.charter,"outcome":"applied","digest":digest,"changed":changed}),
     )
+    .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -706,6 +706,7 @@ pub(super) mod tests {
                     ("port", "22"),
                     ("account", "worker"),
                     ("worker_alias", "node-worker"),
+                    ("worker_identity", "/owner/worker-key"),
                     ("host_key_algorithm", "ssh-ed25519"),
                     ("host_key", "AAAA"),
                 ]

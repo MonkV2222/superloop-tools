@@ -74,9 +74,11 @@ We can stop a worker, upgrade and clear old records once we’ve shown that no s
 
 **Protect the live installation**
 
+**Problem (Read the remaining JSON reports safely in a terminal)** · `prob:output:terminal-controls-in-remaining-reports` **OPEN.** When I check an environment, inspect a registry, migrate a cache or review a topology verdict, a path or captured program reply can send a control sequence to my terminal. The same can happen when an installation, release or request report quotes JSON inside prose. Done when those reports escape U+007F–U+009F, preserve the decoded text and existing indentation, and tests show that a terminal receives the escape spelling even for U+009B in outside text.
+
 **Problem (Can a failed install have replaced a file?)** · `prob:build:install-exit-effects` **OPEN.** Statuses 7 to 10 can follow a replacement. Done when the exit table says for each status whether any target may already have changed.
 
-**Problem (An absolute install root still needs HOME)** · `prob:build:installer-resolves-home-only-for-home-paths` **OPEN.** Without HOME the installer reports an invalid root even with an explicit --root. Done when absolute and substituted paths work without HOME and a path requiring home expansion names the missing input.
+**Problem (Tell me when an install path needs HOME)** · `prob:build:installer-resolves-home-only-for-home-paths` **OPEN.** An absolute map root works without `HOME` since `fix(install): accept absolute map roots without HOME`. A `~/` root or a registry lookup without `HOME` still gives me `invalid_root`. Done when the diagnostic names the missing `HOME` and tests show whether an explicit `--root` needs it.
 
 **Reconnect after a reboot**
 
@@ -118,6 +120,8 @@ We can stop a worker, upgrade and clear old records once we’ve shown that no s
 
 **Limit retired records** · waits for retention decision
 
+**Problem (Clear temporary directories after retiring Claude runs)** · `prob:lanes:retire-claude-temporary-directories` **OPEN.** Each ordinary host Claude run leaves a directory named `_` and four characters under its `TMPDIR`, and no tool removes it. Done when I can see which runs still need them and clear only retired runs’ directories without disturbing a resume.
+
 **Problem (Retired records keep lengthening the runs directory)** · `prob:lanes:retired-run-records-are-pruned` **OPEN.** Retirement records accumulate beside preparation locks without a pruning rule. A runs directory can grow past a thousand retired entries. The census lists and sorts every entry. Exercise an interrupted cleanup and a concurrent launch. Done when an agreed retention rule supports a preview and repeatable pruning of eligible records, protects evidence and pending recovery, keeps an occupied lock from being replaced, and measurements show ordinary lookups stay bounded as retirement history grows.
 
 ### Pick up interrupted work · `sec:toolsbacklog:pick-up-interrupted-work`
@@ -140,9 +144,9 @@ We stop here when a loop can find a wait or step by name and both readers can co
 
 **Remember waits** · waits for launch records
 
-**Problem (A watch says finished while the work runs)** · `prob:watchers:service-status-refusal-is-not-completion` **OPEN.** After a user-manager reload a transient unit's status query can be refused, and a watch that reads every nonzero `is-active` exit as finished reports completion while the step still runs; after a restart every watch is set up again by hand. Done when a watch tells a refused status from an inactive unit, survives a session restart during a wait and reports one completion once.
+**Problem (A watch says finished while the work runs)** · `prob:watchers:service-status-refusal-is-not-completion` **OPEN.** After a service-manager reload a refused status query can make a watch report completion while work continues. For named host steps, listing and rearming survive a fresh session and a changed boot identity. Done when each affected route distinguishes refusal from inactivity and reports completion once. Keep watcher coverage until wake-up and refused queries are proved.
 
-**Problem (My waits disappear when the application or host restarts)** · `prob:watchers:a-wait-outlives-its-session` **OPEN.** For named host steps the deadline survives a restart, but the session must start its wait again. Other launch forms lose both. Done when startup shows outstanding work, one background wait covers host steps, a reader can take a result or defer a live alert, and completion breaks through deferral. Prove rearming after timeout and restart, including recovery after a lost receipt. Keep independent inbox coverage and the existing watcher wherever wake-up is unproved.
+**Problem (My waits disappear when the application or host restarts)** · `prob:watchers:a-wait-outlives-its-session` **OPEN.** For named host steps, listing and rearming survive a fresh session and a changed boot identity. Other launches can still lose their waits. Done when startup shows outstanding work, one background wait covers host steps, a reader can take a result or defer a live alert, and completion breaks through deferral. Prove rearming after timeout and restart, including recovery after a lost receipt. Keep watcher coverage until wake-up and refused service queries have been proved on the routes that use them.
 
 **Problem (A worker awaiting its loop's answer is recorded as stalled)** · `prob:lanes:read-back-wait-is-credited-by-monitor` **OPEN.** Past budget and 120 seconds without new events the monitor records `stalled`, and past four budgets `runaway`; it credits an approved gateway run but not a delivered read-back awaiting its loop's reply, which the budget rule now credits. Done when a delivered read-back's wait counts as progress, recorded apart from the loop's later choice to stop.
 
@@ -188,7 +192,7 @@ We stop here when a loop can find a wait or step by name and both readers can co
 
 **Problem (An empty step can look successful)** · `prob:lanes:work-observed-in-run-report` **OPEN.** A refused command, an unwritable clone and an idle round can all end cleanly. Done when reports distinguish ‘work observed: none’ from observed effects and missing evidence, readers show the distinction and older reports remain readable.
 
-**Problem (A step whose every command was refused reads as ok)** · `prob:driver:command-refusals-have-countable-events` **OPEN.** A step in which the sandbox refused every command ended `verdict=ok`, because the worker reported the fault and exited 0. Agy reports carry `denied_actions=N` since 0.31.0; Codex events have no stable refusal event and the Claude fixture is synthetic. Try the common report field ‘work observed: none’. Done when real Codex and Claude streams with refused tools are captured and each report counts refusals beside the verdict, or states that its backend cannot, without reading worker prose.
+**Problem (A step whose every command was refused reads as ok)** · `prob:driver:command-refusals-have-countable-events` **OPEN.** A step in which the sandbox refused every command ended `verdict=ok`, because the worker reported the fault and exited 0. With Claude the message was “Sandbox is required but failed to initialize”. Agy reports carry `denied_actions=N` since 0.31.0; Codex events have no stable refusal event and the Claude fixture is synthetic. Try the common report field ‘work observed: none’. Done when real Codex and Claude streams with refused tools are captured and each report counts refusals beside the verdict, or states that its backend cannot, without reading worker prose.
 
 **Keep the selected effort**
 
@@ -254,7 +258,7 @@ We can widen unattended work once the intended worker gets the right rules, can 
 
 **Problem (Claude preparation accepts a missing worker key)** · `prob:homes:claude-home-preparation-checks-worker-identity` **OPEN.** Claude home preparation succeeds when the worker key that its ssh stanza names is missing, while Codex preparation refuses that absence, so the first node call fails instead. Done when Claude preparation refuses or reports a missing worker identity file by path, as Codex does.
 
-**Open Question (Who supplies a new Claude home’s missing settings?)** · `open:homes:claude-lane-settings-creation-owner` **OPEN.** A new Claude lane home still lacks the automatic allowance for sandboxed shell calls, the default permission mode and the temporary directory, and its first review lane asked approval for every shell call beyond plain reads. `prepare-signin-home --dry-run` reports `owner-settings-drift` but offers no apply, and refuses while a lane carries the home; drift needs a manual merge in each home. Done when creation writes complete settings or names who supplies them, and reported drift has a digest-bound apply.
+**Open Question (Who supplies a new Claude home’s missing settings?)** · `open:homes:claude-lane-settings-creation-owner` **OPEN.** Ordinary host runs supply their own temporary directory. Reconciliation applies missing Read rules. My first review lane asked approval for every shell call beyond plain reads. Done when creation sets the policy for automatic approval of sandboxed shell calls and the default permission mode or names who supplies them.
 
 **Problem (The Claude settings byte editor has no exact insertion test)** · `prob:homes:claude-settings-preserves-surrounding-json` **OPEN.** The lane guide says Claude home preparation adds missing entries while preserving the surrounding JSON text, but no test compares bytes after an insertion; the final parse checks only validity, so a reformatted owner file would pass unseen. Done when a case table inserts into owner files that differ in spacing, member order and nesting and asserts every byte outside the insertion unchanged.
 
@@ -281,6 +285,8 @@ We can widen unattended work once the intended worker gets the right rules, can 
 **Problem (Three spec-authority hook fixtures carry an expected stdout no test compares)** · `prob:hooks:spec-fixture-stdout-unchecked` **OPEN.** The orchestrator hook fixtures ``spec-nonstring-source.json``, ``spec-nonstring-cwd.json`` and ``spec-nonstring-prompt.json`` record the bytes the hook must print, but their tests check only status and state, so a wrong injection for those inputs would pass unseen. Done when both tests compare stdout with `expected_stdout`.
 
 **Preserve heartbeat choices**
+
+**Problem (A message changes whether a wakeup counts as prompted)** · `prob:hooks:wakeup-authorization-across-a-message` **OPEN.** In `session-core`, reconcile prompt authorization across a message arriving between Stop feedback and a `schedule` call. PreToolUse can admit the call using the outstanding prompt marker while Stop treats the same call as unprompted after the message starts a new turn. Done when a test sends a prompt, a message and a timer request through both hooks and both agree when authorization expires.
 
 **Problem (heartbeat guard: a paused loop's OFF state does not survive a compaction)** · `prob:hooks:heartbeat-off-does-not-survive-compaction` **OPEN.** `superloop heartbeat off` run from another directory removes a flag the hooks never read, because the toggle keys it by the shell's working directory while the hooks key it by the payload's, so a paused loop's stale wakeup still fires; and the OFF warning's text invites an `on` from that stale tick. Done when the toggle prints the hooks' key when it differs or takes an explicit root, and the OFF warning no longer invites re-arming.
 
@@ -668,9 +674,9 @@ We can leave operations in charge when every account reaches the intended server
 
 **Problem (Steering and submission name an unavailable mailbox differently)** · `prob:mail:loop-home-mail-follows-the-stated-record-bound-and-endpoint-refusal` **OPEN.** A steering letter to an unavailable worker mailbox is refused `invalid-directory: ... endpoint unavailable`, while submission names the same condition `io-failure`, the code the mail part reserves for it. Done when both paths name an unavailable endpoint alike, with a test.
 
-**Place a worker key**
+**Move server checks to the workers’ own identity**
 
-**Problem (For every new loop I copy a private key by hand)** · `prob:homes:worker-key-placement-tool` **OPEN.** `superloop account keygen` makes the worker key inside the loop, but the homes of the workers want it in the owner’s worker key directory, which belongs to me. No command brings it there, a session refuses to do it as a credential placement, and with a wrong place the repair stops at `codex-repair-key: … is a link to …`. Done when one command run by the owner creates or moves the key to that place with owner and mode 0600, prints the public part only, and a second run changes nothing.
+**Problem (How do I move server checks to the workers’ own account?)** · `prob:homes:host-worker-key-migration` **OPEN.** Host workers reach a server with their loop’s worker key, which the operator provisions for that route. Its place is the loop’s private tier under (`[ORCHESTRATION-rule:environment:private-credential-custody]`). I can leave the workers without a server key and run their checks from the loop when they hand in their work. Before moving a route, I need the loop’s distinct worker identity registered, a key home for each worker and a way to enrol its public key on the server under (`[ORCHESTRATION-def:lanes:host-worker]`). Done when I can verify a check from a fresh worker under that identity, retire the old server authorization, verify that the server refuses the old key and remove the desktop account’s copy and its links. Overtakes ``prob:homes:worker-key-placement-tool``.
 
 **Verify a bridged signature**
 

@@ -236,7 +236,7 @@ fn run_retained_install_verify(
                 Duration::from_secs(30),
             );
             let status = u8::from(report.outcome != "verified");
-            match serde_json::to_string(&report) {
+            match superloop_machine_output::encode_json(&report) {
                 Ok(text) => publish_control_text(
                     format!("{text}\n").as_bytes(),
                     started.elapsed(),
@@ -280,7 +280,7 @@ fn run_selection_root_establish(
                     } else {
                         "already-valid"
                     };
-                    let path = match serde_json::to_string(&report.path) {
+                    let path = match superloop_machine_output::encode_json(&report.path) {
                         Ok(path) => path,
                         Err(_error) => {
                             return publish_boundary_failure(

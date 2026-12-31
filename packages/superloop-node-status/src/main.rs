@@ -179,7 +179,11 @@ fn main() -> ExitCode {
     if let Some(Command::Storage { command }) = &args.command {
         let result = match command {
             StorageCommand::Sample { config, state_dir } => storage::sample(config, state_dir)
-                .and_then(|row| serde_json::to_vec(&row).map_err(io::Error::other)),
+                .and_then(|row| {
+                    superloop_machine_output::encode_json(&row)
+                        .map(String::into_bytes)
+                        .map_err(io::Error::other)
+                }),
             StorageCommand::Export {
                 state_dir,
                 after_sequence,

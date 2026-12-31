@@ -371,7 +371,7 @@ fn antigravity_subagent_restart_clears_timer() {
             assert!(
                 value["reason"]
                     .as_str()
-                    .is_some_and(|text| text.contains("no schedule wakeup is armed"))
+                    .is_some_and(|text| text.contains("no reliable schedule wakeup is armed"))
             );
         } else {
             assert_eq!(output.stdout, b"{}\n");
@@ -431,7 +431,7 @@ fn antigravity_captured_desktop_system_rows() {
         stop_value["reason"]
             .as_str()
             .expect("reason")
-            .contains("no schedule wakeup is armed")
+            .contains("no reliable schedule wakeup is armed")
     );
     {
         let mut file = std::fs::OpenOptions::new()
@@ -771,7 +771,7 @@ fn antigravity_call_kind_first_subprocess() {
             reason["reason"]
                 .as_str()
                 .expect("reason")
-                .contains("no schedule wakeup is armed")
+                .contains("no reliable schedule wakeup is armed")
         );
     }
 }
@@ -825,7 +825,7 @@ fn antigravity_multi_call_subprocess_pairing() {
         decision["reason"]
             .as_str()
             .expect("reason")
-            .contains("no schedule wakeup is armed")
+            .contains("no reliable schedule wakeup is armed")
     );
 
     let (_fixture, home, cwd, _state) = enabled_fixture();
@@ -921,7 +921,7 @@ fn antigravity_measured_step_result_subprocess() {
             value["reason"]
                 .as_str()
                 .expect("reason")
-                .contains("no schedule wakeup is armed")
+                .contains("no reliable schedule wakeup is armed")
         );
     }
     for (result, armed) in [
@@ -1096,11 +1096,102 @@ fn antigravity_meson_binds_built_adapter() {
     assert_eq!(output.stderr, b"");
 }
 
+/// The argument spelling comes from a real transcript with the prompt redacted.
+/// ´claim:superloopantigravityhook:only-usable-one-shot-calls-arm´
+/// ´test:integration:antigravity-transcript-timer-conditions´
+#[test]
+fn antigravity_transcript_timer_conditions() {
+    use serde_json::json;
+
+    let never = r#"{"name": "schedule", "args": {"DurationSeconds": "600", "Prompt": "\"<prompt>\"", "TimerCondition": "\"never\""}}"#;
+    let any = r#"{"name": "schedule", "args": {"DurationSeconds": "120", "Prompt": "\"<prompt>\"", "TimerCondition": "\"any\""}}"#;
+    for (call, reliable) in [(never, true), (any, false)] {
+        let (_fixture, home, cwd, _state) = enabled_fixture();
+        let transcript = cwd.join("transcript.jsonl");
+        let call: serde_json::Value = serde_json::from_str(call).expect("schedule call");
+        for row in [
+            json!({"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-01-01T00:00:00Z"}),
+            json!({"source":"SYSTEM","type":"SYSTEM_MESSAGE","created_at":"2026-01-01T00:00:01Z","content":"<SYSTEM_MESSAGE>\nStop hook feedback: request\n</SYSTEM_MESSAGE>"}),
+            json!({"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-01-01T00:00:02Z","tool_calls":[call]}),
+            json!({"source":"MODEL","type":"GENERIC","created_at":"2026-01-01T00:00:03Z","content":"Tool is running as a background task with task id: task-A"}),
+        ] {
+            append_row(&transcript, &row);
+        }
+        let output = run_at_fixed(
+            &stop_payload(&cwd, &transcript, false),
+            "stop",
+            home.to_str().expect("home"),
+            cwd.to_str().expect("cwd"),
+        );
+        assert!(output.status.success());
+        if reliable {
+            assert_eq!(output.stdout, b"{}\n");
+        } else {
+            let reply: serde_json::Value = serde_json::from_slice(&output.stdout).expect("Stop");
+            assert_eq!(reply["decision"], "continue");
+            let reason = reply["reason"].as_str().expect("prompt");
+            assert!(reason.contains("TimerCondition=\"never\""));
+        }
+    }
+}
+
+/// A conditional timer cannot prevent Stop from authorizing a reliable replacement.
+/// ´claim:superloopantigravityhook:prompt-authorizes-schedule´
+/// ´test:integration:antigravity-conditional-timer-replacement´
+#[test]
+fn antigravity_conditional_timer_replacement() {
+    use serde_json::json;
+    use session_core::heartbeat::prompt_marker_file;
+
+    for (condition, message) in [("any", true), ("sender-A", true), ("any", false)] {
+        let (_fixture, home, cwd, state) = enabled_fixture();
+        let transcript = cwd.join("transcript.jsonl");
+        let stop = stop_payload(&cwd, &transcript, false);
+        let home = home.to_str().expect("home");
+        let cwd = cwd.to_str().expect("cwd");
+        let args = json!({"DurationSeconds":120,"TimerCondition":condition});
+        for row in [
+            json!({"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-01-01T00:00:00Z"}),
+            json!({"source":"SYSTEM","type":"SYSTEM_MESSAGE","created_at":"2026-01-01T00:00:01Z","content":"<SYSTEM_MESSAGE>\nStop hook feedback: request\n</SYSTEM_MESSAGE>"}),
+            json!({"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-01-01T00:00:02Z","tool_calls":[{"name":"schedule","args":args.to_string()}]}),
+            json!({"source":"MODEL","type":"GENERIC","created_at":"2026-01-01T00:00:03Z","content":"Tool is running as a background task with task id: task-A"}),
+        ] {
+            append_row(&transcript, &row);
+        }
+        if message {
+            append_row(
+                &transcript,
+                &json!({"source":"SYSTEM","type":"SYSTEM_MESSAGE","created_at":"2026-01-01T00:00:04Z","content":"<SYSTEM_MESSAGE>\n[Message] sender=sender-A content=done\n</SYSTEM_MESSAGE>"}),
+            );
+        }
+        let blocked = run_at_fixed(&stop, "stop", home, cwd);
+        let reply: serde_json::Value = serde_json::from_slice(&blocked.stdout).expect("Stop");
+        assert_eq!(reply["decision"], "continue");
+        let reason = reply["reason"].as_str().expect("prompt");
+        assert!(reason.contains("TimerCondition=\"never\""));
+        let replacement = json!({"DurationSeconds":120,"TimerCondition":"never"});
+        // PreToolUse checks freshness against the system clock. Check the fixed-time
+        // marker here and exercise its consumption in antigravity_prompt_authorizes_schedule.
+        assert!(state.join(prompt_marker_file("session")).is_file());
+        for row in [
+            json!({"source":"SYSTEM","type":"SYSTEM_MESSAGE","created_at":"2026-01-01T00:00:05Z","content":format!("<SYSTEM_MESSAGE>\n{reason}\n</SYSTEM_MESSAGE>")}),
+            json!({"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-01-01T00:00:06Z","tool_calls":[{"name":"schedule","args":replacement}]}),
+            json!({"source":"MODEL","type":"GENERIC","created_at":"2026-01-01T00:00:07Z","content":"Tool is running as a background task with task id: task-B"}),
+            json!({"source":"SYSTEM","type":"SYSTEM_MESSAGE","created_at":"2026-01-01T00:00:08Z","content":"<SYSTEM_MESSAGE>\n[Message] sender=task-A content=done\n</SYSTEM_MESSAGE>"}),
+        ] {
+            append_row(&transcript, &row);
+        }
+        assert_eq!(run_at_fixed(&stop, "stop", home, cwd).stdout, b"{}\n");
+    }
+}
+
 /// A prompt admits the next schedule call while an earlier unprompted call is denied.
 /// ´claim:superloopantigravityhook:prompt-authorizes-schedule´
 /// ´test:integration:antigravity-prompt-authorizes-schedule´
 #[test]
 fn antigravity_prompt_authorizes_schedule() {
+    use serde_json::json;
+
     let fixture = Fixture::new();
     let home = fixture.0.join("home");
     let cwd = home.join("project");
@@ -1123,7 +1214,7 @@ fn antigravity_prompt_authorizes_schedule() {
     .expect("transcript");
     let home = home.to_str().expect("home UTF-8");
     let cwd = cwd.to_str().expect("cwd UTF-8");
-    let tool = serde_json::json!({"hookEventName":"PreToolUse","conversationId":"session","rootConversationId":"session","transcriptPath":transcript,"cwd":cwd,"toolCall":{"name":"schedule"}});
+    let mut tool = serde_json::json!({"hookEventName":"PreToolUse","conversationId":"session","rootConversationId":"session","transcriptPath":transcript,"cwd":cwd,"toolCall":{"name":"schedule","args":{"DurationSeconds":120,"TimerCondition":"any"}}});
     let denied = run_at(&tool, "pre-tool-use", home, cwd);
     assert_eq!(denied.status.code(), Some(0));
     assert_eq!(
@@ -1139,6 +1230,25 @@ fn antigravity_prompt_authorizes_schedule() {
     );
     let allowed = run_at(&tool, "pre-tool-use", home, cwd);
     assert_eq!(allowed.stdout, b"{\"decision\":\"allow\"}\n");
+    let reply: serde_json::Value = serde_json::from_slice(&blocked.stdout).expect("Stop");
+    let reason = reply["reason"].as_str().expect("feedback");
+    for row in [
+        json!({"source":"SYSTEM","type":"SYSTEM_MESSAGE","created_at":"2026-01-01T00:00:01Z", "content":format!("<SYSTEM_MESSAGE>\n{reason}\n</SYSTEM_MESSAGE>")}),
+        json!({"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-01-01T00:00:02Z","tool_calls":[{"name":"schedule","args":tool["toolCall"]["args"]}]}),
+        json!({"source":"MODEL","type":"GENERIC","created_at":"2026-01-01T00:00:03Z","content":"Tool is running as a background task with task id: task-A"}),
+    ] {
+        append_row(&transcript, &row);
+    }
+    tool["toolCall"]["args"]["TimerCondition"] = serde_json::json!("never");
+    let refused = run_at(&tool, "pre-tool-use", home, cwd);
+    let decision: serde_json::Value = serde_json::from_slice(&refused.stdout).expect("denial");
+    assert_eq!(decision["decision"], "deny");
+    let retry = run_at(&stop, "stop", home, cwd);
+    let prompt: serde_json::Value = serde_json::from_slice(&retry.stdout).expect("retry");
+    assert_eq!(prompt["decision"], "continue");
+    assert_eq!(prompt["reason"], reply["reason"]);
+    let admitted = run_at(&tool, "pre-tool-use", home, cwd);
+    assert_eq!(admitted.stdout, b"{\"decision\":\"allow\"}\n");
 }
 
 /// A missing transcript and an invalid retry field fail open without a fabricated arm.
@@ -1509,7 +1619,7 @@ fn antigravity_desktop_created_at_explicit_turns_subprocess() {
     let response: serde_json::Value = serde_json::from_slice(&output.stdout).expect("response");
     assert_eq!(response["decision"], "continue");
     let reason = response["reason"].as_str().expect("reason");
-    assert!(reason.contains("no schedule wakeup is armed"));
+    assert!(reason.contains("no reliable schedule wakeup is armed"));
     assert!(!reason.contains("armed before Stop hook feedback"));
 }
 

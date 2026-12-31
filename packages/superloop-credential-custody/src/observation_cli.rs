@@ -245,9 +245,10 @@ fn publish(
         wall_us: start.elapsed().as_micros(),
         evidence,
     };
-    let mut bytes = serde_json::to_vec(&envelope).map_err(|_| "result-encoding")?;
-    bytes.push(b'\n');
-    receipt::publish(root, receipt_name, &bytes)?;
+    let mut bytes =
+        superloop_machine_output::encode_json(&envelope).map_err(|_| "result-encoding")?;
+    bytes.push('\n');
+    receipt::publish(root, receipt_name, bytes.as_bytes())?;
     superloop_machine_output::emit_result(&envelope).map_err(|_| "output-write")
 }
 

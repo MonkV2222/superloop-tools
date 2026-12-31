@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{self, IsTerminal as _, Write as _};
+use std::io::{self, IsTerminal as _};
 #[cfg(test)]
 use std::path::Path;
 use std::path::PathBuf;
@@ -57,7 +57,7 @@ fn scan_with_reader(
 
 fn diagnostic(kind: &str, status: u8) -> ExitCode {
     let report = json!({"schema": 1, "command": "superloop-lane bound-roots", "class": if status == 2 { "usage" } else { "runtime" }, "kind": kind});
-    let _written = writeln!(std::io::stderr().lock(), "{report}");
+    let _written = superloop_machine_output::emit_stderr_json(&report);
     ExitCode::from(status)
 }
 
@@ -76,9 +76,9 @@ pub fn command(args: &[OsString]) -> ExitCode {
         Err(kind) => return diagnostic(kind, 1),
     };
     let published = if status == 1 {
-        writeln!(std::io::stderr().lock(), "{report}")
+        superloop_machine_output::emit_stderr_json(&report)
     } else {
-        writeln!(std::io::stdout().lock(), "{report}")
+        superloop_machine_output::emit_result(&report)
     };
     if published.is_err() {
         return diagnostic("bound-roots-publication", 1);

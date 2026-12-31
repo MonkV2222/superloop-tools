@@ -129,13 +129,10 @@ impl Harness {
     #[must_use]
     /// # Panics
     /// Panics if TMPDIR is unset, inaccessible or resolves under /tmp, or fixture creation fails.
-    pub fn new(label: &str) -> Self {
+    pub fn new(_label: &str) -> Self {
         let sequence = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
         let temporary_root = temporary_root::temporary_root();
-        let root = temporary_root.join(format!(
-            "claude-lane-test-{}-{sequence}-{label}",
-            std::process::id()
-        ));
+        let root = temporary_root.join(format!("ct-{}-{sequence}", std::process::id()));
         let repo = root.join("repo");
         let worktree = repo.join("worktree");
         let home = root.join("home");
@@ -184,7 +181,7 @@ impl Harness {
         )
         .expect("write fake executable");
         Self {
-            temporary_root,
+            temporary_root: root.clone(),
             argv: root.join("argv"),
             stdin: root.join("stdin"),
             cwd: root.join("cwd"),
@@ -220,6 +217,7 @@ impl Harness {
             .env("LANE_SETTINGS_EVIDENCE", serde_json::json!({"path":self.root.join("workers.toml"),"driver_argv":[driver],"backend_argv":{"claude":[self.root.join("bin/claude")]}}).to_string())
             .env("CLAUDECODE", "outer-session")
             .env("CLAUDE_CODE_ENTRYPOINT", "outer-entry")
+            .env("CLAUDE_CODE_TMPDIR", "/outer")
             .env("LANE_RUNS_ROOT", self.repo.join("runs"))
             .env("CODEX_LANE_TEST_UTC_STAMP", "20260912T120000Z")
             .env("CODEX_LANE_TEST_CLOCK", "0")
@@ -234,12 +232,22 @@ impl Harness {
     }
 
     pub fn run(&self, arguments: &[&OsStr]) -> Output {
+        self.run_with_root(arguments, Some(&self.temporary_root))
+    }
+
+    pub fn run_with_root(&self, arguments: &[&OsStr], root: Option<&Path>) -> Output {
         let action = if arguments.iter().any(|word| *word == OsStr::new("-r")) {
             "resume"
         } else {
             "start"
         };
-        self.command_for(Path::new(env!("CARGO_BIN_EXE_superloop-lane")), action)
+        let mut command = self.command_for(Path::new(env!("CARGO_BIN_EXE_superloop-lane")), action);
+        if let Some(path) = root {
+            command.env("TMPDIR", path);
+        } else {
+            command.env_remove("TMPDIR");
+        }
+        command
             .args(arguments)
             .output_serialized()
             .expect("claude-lane subprocess runs")

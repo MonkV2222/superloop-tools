@@ -6,6 +6,55 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-31
+
+### Upgrading from 0.36.0
+
+**Compatibility.** Pause dispatch at idle. Stage the verified release and set `STAGE` to the staged installation’s absolute path. Keep `superloop-lint` at 0.34.0 for building and checking this release. JSON plans and receipts containing U+007F–U+009F change in bytes. Decode the JSON to compare text. Preview repairs again before applying them.
+
+1. **Survey Claude homes.** Run ``"$STAGE/bin/superloop-lane" check-signin-home --backend claude --all``. Stop on an incomplete list or exit 2. Exit 1 means that at least one row names a home that would refuse to launch. Resolve those rows before replacing the programs. Skip `claude-home-absent` for a loop that does not use host Claude. Existing homes can still launch with `owner-settings-drift`. The `missing=` count tells you how many recommended Read rules they lack, even at exit 0.
+
+   For each existing home that needs rules, wait for `activity=idle`. Then run ``"$STAGE/bin/superloop-lane" prepare-signin-home --backend claude LOOP --reconcile --dry-run``. Review the additions, then replace `--dry-run` with `--expect-digest HEX` using the preview’s `digest` field.
+
+2. **Check the shell socket.** Set the driver's `TMPDIR` to the loop's scratch root, `$HOME/.cache/loops/LOOP/tmp/lanes`. It must be writable, and its resolved path may take at most 68 bytes. Do not pass on a Claude session's `TMPDIR`: other workers can write there and could replace the run's directory. If reservation fails, read the driver’s warning and check the client’s `TMPDIR`. The home’s `env.TMPDIR` takes precedence over the caller’s path. Above 74 bytes the worker has no shell, though the report can still say `verdict=ok` and `waits` can show `ok`.
+
+3. **Most operators can keep the new defaults.** If a lane needs the previous client defaults, mark it for step 5. Leave `driver_argv` alone for now. Version 0.36.0 refuses `--client-offer`.
+
+4. Install `superloop-lane` and `superloop-runtime` together from the same release. Use the matching `superloop` entry. If you use the harness hooks, install `superloop-antigravity-hook`, `superloop-claude-hook` and `permission-triage-hook` from this release too. The heartbeat fix is in the first. For each door loop, review the artifact digests and run `superloop-lane install-door LOOP --dry-run`. If bytes or protected inputs differ, follow the lane guide’s door rollout, including repinning retained runs.
+
+5. **Restore client defaults where needed.** For one lane, pass `--client-offer` on every start and resume. Client permissions still apply. Agy accepts the option and ignores it.
+
+   To cover every host lane of a loop on both Claude and Codex, append `--client-offer` to `driver_argv` in that loop’s `workers.toml` only after finishing and retiring all boxed runs kept from before the edit. `superloop driver-host` reads it there. A direct `superloop-lane driver start` does not. Boxed launches receive the option too. Their tools stay the same, but the edit blocks the next step and repinning of retained boxed runs with `plan-read`. If you must keep those runs, use the per-lane option. Remove the option before returning to 0.36.0.
+
+6. **Resume dispatch.** Repeat the Claude survey after registering another loop. After an ordinary host Claude run’s last step, read `env.TMPDIR` in its ``claude-session-settings.json`` and delete that directory. If the field is absent, there is nothing to delete.
+
+### Added
+
+- After returning, run `superloop-lane waits LOOP` to see which steps need attention. Both `waits LOOP` and `wait LOOP` show the first deadline beside completed steps and steps cut by a restart.
+- Claude’s `session-load.json` records requested and observed inventories. The report says `offer=as-requested` or `offer=differs` after comparing the lists, `offer=unknown` when the start record lacks a usable list, and `offer=client` when you passed `--client-offer` and nothing is compared. Without a start record, a limited run has no `offer` field. New in the file are `offer`, `requested_tools`, `requested_skills`, `tools`, `agents`, `client_version` and `builtin_plugins`. Built-in plugins are excluded from report names and counts. A difference leaves the verdict intact.
+
+### Changed
+
+- Ordinary host Claude workers now start and resume with Read, Bash, Edit, Write and TaskStop. The driver disables slash commands and automatic memory and requests empty commit and pull request credit lines. Host Codex workers start and resume with apps switched off. Replacing the driver changes the next resume, including for older runs. If the previous step used `--client-offer` and the next one omits it, the driver prints a reminder and uses the new defaults.
+- Control records, tracing events, hook replies, sign-in repair previews and most JSON reports write U+007F–U+009F as `\u007f`–`\u009f` to keep terminals from acting on them. Bulk and run replies count the escaped bytes and final line feed against the limit. Environment verification, registry, cache migration and topology reports still pass these characters through, as does JSON quoted inside installation, release and request reports. View those reports through `cat -v`.
+- The shared library `superloop-machine-output` changed. The shared changelog explains what this means for its users.
+- New Read rules deny Claude's file tools the configuration of other registered loops and this loop's key directory. Reconcile existing homes to add the rules.
+
+### Fixed
+
+- The Antigravity heartbeat guard now asks for another timer if a message could cancel the only one. When Stop asks for a wakeup, use `schedule` with numeric `DurationSeconds` and `TimerCondition="never"`. The client defaults to `"never"` when you omit the condition. The guard recognizes both plain and JSON-quoted conditions in transcripts. Put delayed retries in their own background tasks.
+- When a route named a worker key through a symbolic link, Codex and Claude could undo each other’s SSH repairs. Preview and apply reconciliation for both homes in either order, then check that both previews show `changed` equal to zero. An explicit `--key` applies only to Codex.
+- A long socket path could leave Claude without a shell. Ordinary host runs now give the shell and file tools one private temporary directory per run. Private, pure and boxed runs keep their own settings. If reservation fails, the driver warns and starts with inherited settings.
+
+### Security
+
+- The release build uses `serde_json` 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659) and `url` 2.5.9 (RUSTSEC-2026-0592). The public source ships without a lockfile. If you reuse a lockfile, run `cargo update -p serde_json -p url -p form_urlencoded -p serde -p serde_core -p serde_derive` before building. Check for at least those versions, `form_urlencoded` 1.2.3 and all three Serde crates at 1.0.230 or later.
+
+### Backlog
+
+- Since 0.36.0, four items arrived and one left. The backlog holds 321 items. The new work covers terminal controls in remaining reports (``prob:output:terminal-controls-in-remaining-reports``), cleanup after Claude runs (``prob:lanes:retire-claude-temporary-directories``), wakeup authorization across messages (``prob:hooks:wakeup-authorization-across-a-message``) and worker identities (``prob:homes:host-worker-key-migration``).
+- “For every new loop I copy a private key by hand” (``prob:homes:worker-key-placement-tool``), including ``codex-repair-key: … is a link to …``, now goes to ``prob:homes:host-worker-key-migration``.
+
 ## [0.36.0] - 2026-12-29
 
 ### Upgrading from 0.35.0
@@ -1880,7 +1929,8 @@ If you are upgrading from 0.31.0, follow the 0.34.0 procedure below with tools 0
 - `superloop-claude-hook` and `permission-triage-hook` for handling harness events and command permissions.
 - GPL-3.0-or-later code and CC0-1.0 documents, with no backwards compatibility before 1.0.
 
-[Unreleased]: https://github.com/coraxloop/superloop-tools/compare/v0.36.0...HEAD
+[Unreleased]: https://github.com/coraxloop/superloop-tools/compare/v0.37.0...HEAD
+[0.37.0]: https://github.com/coraxloop/superloop-tools/compare/v0.36.0...v0.37.0
 [0.36.0]: https://github.com/coraxloop/superloop-tools/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/coraxloop/superloop-tools/compare/v0.34.1...v0.35.0
 [0.34.1]: https://github.com/coraxloop/superloop-tools/compare/v0.34.0...v0.34.1

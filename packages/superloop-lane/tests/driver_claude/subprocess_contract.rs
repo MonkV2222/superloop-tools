@@ -1056,6 +1056,150 @@ fn usage_error_diagnostic_uses_claude_lane_prefix() {
     assert_eq!(harness.read("argv"), Vec::<u8>::new());
 }
 
+/// At the socket limit the client gets one grant. Longer or absent roots inherit settings.
+/// # Panics
+/// Panics if setup fails or the handoff crosses the measured limit.
+/// ´test:integration:claude-counts-socket-bytes-before-launch´
+#[test]
+fn claude_counts_socket_bytes_before_launch() {
+    let harness = Harness::new("socket");
+    let parent = harness.home().parent().expect("fixture root");
+    for (name, length) in [
+        ("fits", 68_usize),
+        ("long", 69),
+        ("absent", 0),
+        ("missing", 1),
+        ("closed", 2),
+    ] {
+        let root = parent.join("x".repeat(length.saturating_sub(parent.as_os_str().len() + 1)));
+        let root = match name {
+            "missing" => parent.join("missing"),
+            "closed" => {
+                let file = parent.join("file");
+                fs::write(&file, "closed").expect("unusable root");
+                file
+            }
+            _ => {
+                fs::create_dir_all(&root).expect("fixture root");
+                root
+            }
+        };
+        let supplied = (length != 0).then_some(root.as_path());
+        let output = harness.run_with_root(
+            &[
+                OsStr::new("-t60"),
+                OsStr::new("-n"),
+                OsStr::new(name),
+                OsStr::new("prompt"),
+            ],
+            supplied,
+        );
+        assert!(output.status.success(), "{output:?}");
+        let settings = temporary_settings(&harness.run_dir(name));
+        if name == "fits" {
+            let path = settings["env"]["TMPDIR"].as_str().expect("scratch");
+            assert_eq!(path.len() + 34, 108);
+            let leaf = Path::new(path).file_name().expect("leaf");
+            assert!(leaf.as_encoded_bytes().starts_with(b"_"));
+            assert_eq!(Path::new(path).parent(), supplied);
+        } else {
+            assert!(settings.get("env").is_none());
+            assert!(settings.get("permissions").is_none());
+            let warning = String::from_utf8_lossy(&output.stderr);
+            if name == "long" {
+                assert!(warning.contains("109 bytes"), "{warning}");
+            }
+            assert!(
+                warning.contains("68") && warning.contains("108"),
+                "{warning}"
+            );
+        }
+    }
+}
+
+fn temporary_settings(run: &Path) -> serde_json::Value {
+    let bytes = fs::read(run.join("claude-session-settings.json")).expect("run settings");
+    serde_json::from_slice(&bytes).expect("settings JSON")
+}
+
+/// A resume keeps temporary files and refuses a replacement link before spawn.
+/// # Panics
+/// Panics if setup fails or the child sees a different grant on resume.
+/// ´test:integration:claude-temporary-grant-follows-the-run´
+#[test]
+fn claude_temporary_grant_follows_the_run() {
+    let harness = Harness::new("temporary");
+    let source = harness.config().join("settings.json");
+    let mut user: serde_json::Value =
+        serde_json::from_slice(&fs::read(&source).expect("home settings")).expect("JSON");
+    user["env"] = serde_json::json!({"TMPDIR": "/old-root"});
+    let original = user.to_string();
+    fs::write(&source, &original).expect("old home override");
+    let old = harness.home().join("old");
+    fs::create_dir(&old).expect("original root");
+    for name in ["one", "two"] {
+        let output = harness.run_with_root(
+            &[
+                OsStr::new("-t60"),
+                OsStr::new("-n"),
+                OsStr::new(name),
+                OsStr::new("prompt"),
+            ],
+            Some(&old),
+        );
+        assert!(output.status.success(), "{output:?}");
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("env.TMPDIR"));
+    }
+    assert_eq!(
+        fs::read_to_string(source).expect("owner settings"),
+        original
+    );
+    let run = harness.run_dir("one");
+    let first = temporary_settings(&run);
+    let other = temporary_settings(&harness.run_dir("two"));
+    assert_ne!(first["env"]["TMPDIR"], other["env"]["TMPDIR"]);
+    let path = Path::new(first["env"]["TMPDIR"].as_str().expect("scratch"));
+    assert_ne!(path, Path::new("/old-root"));
+    assert_eq!(path.parent(), Some(old.as_path()));
+    fs::write(path.join("keep"), "saved").expect("temporary file");
+    let thread = fs::read_to_string(run.join("thread-id.txt")).expect("thread id");
+    let resume = |step: &str| {
+        harness.run_with_root(
+            &[
+                OsStr::new("-t60"),
+                OsStr::new("-r"),
+                OsStr::new(thread.trim()),
+                OsStr::new("-d"),
+                argument(&run),
+                OsStr::new("-n"),
+                OsStr::new(step),
+                OsStr::new("prompt"),
+            ],
+            Some(harness.home()),
+        )
+    };
+    let resumed = resume("next");
+    assert!(resumed.status.success(), "{resumed:?}");
+    assert_eq!(temporary_settings(&run), first);
+    assert_eq!(fs::read(path.join("keep")).expect("retained"), b"saved");
+    fs::rename(&old, old.with_extension("gone")).expect("retire original root");
+    let moved = resume("move");
+    assert!(moved.status.success(), "{moved:?}");
+    let replacement = temporary_settings(&run);
+    let path = Path::new(replacement["env"]["TMPDIR"].as_str().expect("new grant"));
+    assert_eq!(path.parent(), Some(harness.home()));
+    assert!(path.is_dir());
+    let saved = path.with_extension("saved");
+    fs::rename(path, &saved).expect("move directory");
+    std::os::unix::fs::symlink(&saved, path).expect("replace with link");
+    let refused = resume("link");
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stdout).contains(path.to_str().expect("path")),
+        "{refused:?}"
+    );
+}
+
 /// Fresh workspace write has exact arguments and result.
 /// ´claim:claudelane:a-fresh-step-streams-durable-input-and-recovers-the-terminal-result´
 /// ´test:integration:fresh-workspace-write-has-exact-argv-and-result´
@@ -1083,23 +1227,39 @@ fn fresh_workspace_write_has_exact_argv_and_result() {
     assert_eq!(
         argv(&harness),
         format!(
-            "-p\n--output-format\nstream-json\n--verbose\n--strict-mcp-config\n--settings\n{}\n--permission-mode\nacceptEdits\n--model\nmodel-x\n--effort\nhigh\n",
+            "-p\n--output-format\nstream-json\n--verbose\n--strict-mcp-config\n--settings\n{}\n--permission-mode\nacceptEdits\n--model\nmodel-x\n--effort\nhigh\n--tools\nRead,Bash,Edit,Write,TaskStop\n--disable-slash-commands\n",
             harness
                 .run_dir("normal")
                 .join("claude-session-settings.json")
                 .display()
         )
     );
+    let run = harness.run_dir("normal");
+    let settings = temporary_settings(&run);
+    let scratch = Path::new(settings["env"]["TMPDIR"].as_str().expect("temporary path"));
+    let metadata = scratch.symlink_metadata().expect("private directory");
+    assert!(metadata.is_dir());
+    assert_eq!(metadata.mode() & 0o7777, 0o700);
+    assert_eq!(metadata.uid(), nix::unistd::geteuid().as_raw());
     assert_eq!(
-        fs::read(
-            harness
-                .run_dir("normal")
-                .join("claude-session-settings.json")
-        )
-        .expect("run-local settings"),
-        b"{\"syncClaudeAiPlugins\":false,\"disableClaudeAiConnectors\":true,\"sandbox\":{\"enabled\":true,\"failIfUnavailable\":true}}\n"
+        settings["env"]["CLAUDE_CODE_TMPDIR"],
+        settings["env"]["TMPDIR"]
     );
+    assert_eq!(
+        settings["permissions"],
+        serde_json::json!({"additionalDirectories": [scratch]})
+    );
+    assert_eq!(
+        settings["sandbox"],
+        serde_json::json!({"enabled": true, "failIfUnavailable": true})
+    );
+    assert_eq!(settings["syncClaudeAiPlugins"], false);
+    assert_eq!(settings["disableClaudeAiConnectors"], true);
     let environment = String::from_utf8(harness.read("environment")).expect("UTF-8 environment");
+    for key in ["TMPDIR", "CLAUDE_CODE_TMPDIR"] {
+        let expected = format!("{key}={}", scratch.display());
+        assert!(environment.lines().any(|line| line == expected));
+    }
     assert!(
         environment
             .lines()
@@ -1117,12 +1277,150 @@ fn fresh_workspace_write_has_exact_argv_and_result() {
     );
 }
 
+/// Each invocation chooses its own tools, including both directions of a resume.
+/// # Panics
+/// Panics only if the fixture fails or the recorded settings or arguments differ.
+/// ´test:integration:client-offer-is-chosen-on-each-step´
+#[test]
+fn client_offer_is_chosen_on_each_step() {
+    let harness = Harness::new("client-offer");
+    let run = harness.run_dir("client");
+    let path = run.join("claude-session-settings.json");
+    let start = harness.run(&[
+        OsStr::new("--client-offer"),
+        OsStr::new("-t60"),
+        OsStr::new("-nclient"),
+        OsStr::new("prompt"),
+    ]);
+    assert!(start.status.success(), "{start:?}");
+    assert!(String::from_utf8_lossy(&start.stdout).contains("offer=client"));
+    let original = format!(
+        "-p\n--output-format\nstream-json\n--verbose\n--strict-mcp-config\n--settings\n{}\n--permission-mode\nacceptEdits\n",
+        path.display()
+    );
+    assert_eq!(argv(&harness), original);
+    let bytes = fs::read(&path).expect("initial settings");
+    let settings = temporary_settings(&run);
+    let scratch = settings["env"]["TMPDIR"].as_str().expect("scratch");
+    assert_eq!(
+        settings,
+        serde_json::json!({
+            "syncClaudeAiPlugins": false,
+            "disableClaudeAiConnectors": true,
+            "sandbox": {"enabled": true, "failIfUnavailable": true},
+            "env": {"TMPDIR": scratch, "CLAUDE_CODE_TMPDIR": scratch},
+            "permissions": {"additionalDirectories": [scratch]}
+        })
+    );
+
+    let thread = fs::read_to_string(run.join("thread-id.txt")).expect("thread");
+    let thread = thread.trim();
+    let resume = |step: &str, client: bool| {
+        let mut args = vec![OsStr::new("-t60")];
+        if client {
+            args.push(OsStr::new("--client-offer"));
+        }
+        args.extend([
+            OsStr::new("-r"),
+            OsStr::new(thread),
+            OsStr::new("-d"),
+            argument(&run),
+            OsStr::new("-n"),
+            OsStr::new(step),
+            OsStr::new("prompt"),
+        ]);
+        harness.run(&args)
+    };
+    let tail = format!("--model\nclaude-haiku-4-5-20251001\n--resume\n{thread}\n");
+    let limited = resume("short", false);
+    assert!(limited.status.success(), "{limited:?}");
+    let warning = "the last step ran with --client-offer; this one does not";
+    assert_eq!(
+        String::from_utf8_lossy(&limited.stderr)
+            .lines()
+            .filter(|line| *line == warning)
+            .count(),
+        1
+    );
+    assert_eq!(
+        argv(&harness),
+        format!(
+            "{original}--model\nclaude-haiku-4-5-20251001\n--tools\nRead,Bash,Edit,Write,TaskStop\n--disable-slash-commands\n--resume\n{thread}\n"
+        )
+    );
+    let limited_settings = temporary_settings(&run);
+    assert_eq!(limited_settings["autoMemoryEnabled"], false);
+    assert_eq!(
+        limited_settings["attribution"],
+        serde_json::json!({"commit": "", "pr": ""})
+    );
+
+    let restored = resume("again", true);
+    assert!(restored.status.success(), "{restored:?}");
+    assert!(!String::from_utf8_lossy(&restored.stderr).contains(warning));
+    assert_eq!(argv(&harness), format!("{original}{tail}"));
+    assert_eq!(fs::read(path).expect("resumed settings"), bytes);
+}
+
+fn assert_worker_inventory() {
+    for (case, tools, skills, expected) in [
+        (
+            "exact",
+            r#"["Edit","Bash","Write","TaskStop","Read"]"#,
+            "[]",
+            "as-requested",
+        ),
+        (
+            "extra",
+            r#"["Read","Bash","Edit","Write","TaskStop","WebSearch"]"#,
+            "[]",
+            "differs",
+        ),
+        (
+            "missing",
+            r#"["Read","Bash","Edit","Write"]"#,
+            "[]",
+            "differs",
+        ),
+        (
+            "rename",
+            r#"["Read","Bash","Edit","Write","Stop"]"#,
+            "[]",
+            "differs",
+        ),
+        (
+            "skill",
+            r#"["Read","Bash","Edit","Write","TaskStop"]"#,
+            r#"["extra"]"#,
+            "differs",
+        ),
+        ("unknown", "null", "[]", "unknown"),
+        ("malformed", "[]", "[false]", "unknown"),
+    ] {
+        let harness = Harness::new(case);
+        let mut command = harness.command();
+        command.env("ORACLE_MODE", "session-load");
+        command.env("ORACLE_TOOLS", tools);
+        command.env("ORACLE_SKILLS", skills);
+        let result = output(&mut command, &[OsStr::new("-t60"), OsStr::new("prompt")]);
+        assert!(result.status.success(), "{case}");
+        let line = String::from_utf8_lossy(&result.stdout);
+        let offer = line
+            .split_whitespace()
+            .find_map(|word| word.strip_prefix("offer="));
+        assert_eq!(offer, Some(expected), "{case} {line}");
+        assert!(line.contains("verdict=ok"));
+    }
+}
+
 /// The first stream record names extensions, while an absent record remains unmeasured.
 /// # Panics
 /// Panics only if the fixture or its evidence cannot be read, or the driver loses a record.
 /// ´test:integration:session-start-names-extensions-and-absence´
 #[test]
 fn session_start_names_extensions_and_absence() {
+    assert_worker_inventory();
+
     let loaded = Harness::new("session-load");
     let mut command = loaded.command();
     command.env("ORACLE_MODE", "session-load");
@@ -1138,9 +1436,10 @@ fn session_start_names_extensions_and_absence() {
     let report = String::from_utf8_lossy(&result.stdout);
     assert!(report.contains("session_load=measured"), "{report}");
     assert!(
-        report.contains("loaded_plugins=bundled-one,other-one"),
+        report.contains("loaded_plugins=other-one,bundled-one"),
         "{report}"
     );
+    assert!(!report.contains("loaded_plugins_omitted"));
     assert!(report.contains("loaded_mcp_servers=remote-one"), "{report}");
     let evidence: serde_json::Value = serde_json::from_slice(
         &fs::read(loaded.run_dir("loaded").join("session-load.json")).expect("session load"),
@@ -1148,7 +1447,17 @@ fn session_start_names_extensions_and_absence() {
     .expect("JSON evidence");
     assert_eq!(
         evidence["plugins"],
-        serde_json::json!(["bundled-one", "other-one"])
+        serde_json::json!(["bundled-one", "other-one", "bundled-one"])
+    );
+    assert_eq!(
+        evidence["builtin_plugins"],
+        serde_json::json!(["bundled-one"])
+    );
+    assert_eq!(evidence["client_version"], "fixture");
+    assert_eq!(evidence["agents"], serde_json::json!(["Task"]));
+    assert_eq!(
+        evidence["requested_tools"].as_array().expect("tools").len(),
+        5
     );
     assert_eq!(evidence["mcp_servers"], serde_json::json!(["remote-one"]));
     assert_eq!(
@@ -1174,6 +1483,7 @@ fn session_start_names_extensions_and_absence() {
     )
     .expect("JSON evidence");
     assert_eq!(evidence["state"], "unmeasured");
+    assert!(evidence.get("offer").is_none());
     assert!(evidence.get("plugins").is_none());
     assert!(
         !absent
@@ -1265,7 +1575,7 @@ fn a_host_suspend_leaves_the_child_alive_and_names_its_gap() {
     .expect("JSON evidence");
     let report = String::from_utf8_lossy(&result.stdout);
     let expected = format!(
-        "RUN-REPORT lane=slept exit=0 wall=2s budget=60s verdict=ok suspend_gap=900s dir={} backend_program={} settings={} settings_sha256={} session_load=partial model=claude-haiku-4-5-20251001\n",
+        "RUN-REPORT lane=slept exit=0 wall=2s budget=60s verdict=ok suspend_gap=900s dir={} backend_program={} settings={} settings_sha256={} session_load=partial offer=unknown model=claude-haiku-4-5-20251001\n",
         run_dir.display(),
         evidence["program"].as_str().expect("program"),
         evidence["settings"]["path"].as_str().expect("path"),
@@ -1424,7 +1734,7 @@ fn a_rejected_dispatch_reports_rate_limited_with_its_reset_time() {
     assert_eq!(
         report_with_normalized_wall(report.as_bytes()),
         format!(
-            "RUN-REPORT lane=limited exit=1 wall=Ns budget=1800s verdict=RATE-LIMITED dir={} cause=rate-limit backend_program={} settings={} settings_sha256={digest} session_load=partial model=fixture-claude\n",
+            "RUN-REPORT lane=limited exit=1 wall=Ns budget=1800s verdict=RATE-LIMITED dir={} cause=rate-limit backend_program={} settings={} settings_sha256={digest} session_load=partial offer=unknown model=fixture-claude\n",
             harness.run_dir("limited").display(),
             evidence["program"].as_str().expect("program"),
             evidence["settings"]["path"].as_str().expect("path")
@@ -1715,7 +2025,7 @@ fn resume_has_exact_argv_and_refuses_thread_mismatch() {
     assert_eq!(
         argv(&harness),
         format!(
-            "-p\n--output-format\nstream-json\n--verbose\n--strict-mcp-config\n--settings\n{}\n--permission-mode\nacceptEdits\n--model\nfixture-claude\n--resume\nsession-1\n",
+            "-p\n--output-format\nstream-json\n--verbose\n--strict-mcp-config\n--settings\n{}\n--permission-mode\nacceptEdits\n--model\nfixture-claude\n--tools\nRead,Bash,Edit,Write,TaskStop\n--disable-slash-commands\n--resume\nsession-1\n",
             run_dir.join("claude-session-settings.json").display()
         )
     );
@@ -3029,6 +3339,7 @@ fn permission_mode_mappings_are_exact() {
         let harness = Harness::new(sandbox);
         let result = harness.run(&[
             OsStr::new("-t60"),
+            OsStr::new("-ntools"),
             OsStr::new("-s"),
             OsStr::new(sandbox),
             OsStr::new("prompt"),
@@ -3038,6 +3349,16 @@ fn permission_mode_mappings_are_exact() {
             .lines()
             .map(str::to_owned)
             .collect::<Vec<_>>();
+        assert!(
+            argv(&harness)
+                .contains("--tools\nRead,Bash,Edit,Write,TaskStop\n--disable-slash-commands\n")
+        );
+        let settings = temporary_settings(&harness.run_dir("tools"));
+        assert_eq!(settings["autoMemoryEnabled"], false);
+        assert_eq!(
+            settings["attribution"],
+            serde_json::json!({"commit": "", "pr": ""})
+        );
         assert!(
             lines
                 .windows(expected.len())
@@ -3055,23 +3376,25 @@ fn environment_scrubs_markers_and_keeps_config_directory() {
     let result = harness.run(&[OsStr::new("-t60"), OsStr::new("prompt")]);
     assert_eq!(result.status.code(), Some(0));
     let environment = String::from_utf8(harness.read("environment")).expect("UTF-8 environment");
-    let temporary_root = format!(
-        "TMPDIR={}",
-        Path::new(&std::env::var_os("TMPDIR").expect("lane TMPDIR"))
-            .canonicalize()
-            .expect("resolved lane TMPDIR")
-            .display()
+    let temporary = environment
+        .lines()
+        .find_map(|line| line.strip_prefix("TMPDIR="))
+        .expect("child TMPDIR");
+    assert!(Path::new(temporary).is_dir());
+    assert!(
+        environment
+            .lines()
+            .any(|line| line == format!("CLAUDE_CODE_TMPDIR={temporary}"))
     );
-    assert!(environment.lines().any(|line| line == temporary_root));
     assert!(
         !environment
             .lines()
             .any(|line| line.starts_with("CLAUDECODE="))
     );
     assert!(
-        !environment
-            .lines()
-            .any(|line| line.starts_with("CLAUDE_CODE_"))
+        !environment.lines().any(
+            |line| line.starts_with("CLAUDE_CODE_") && !line.starts_with("CLAUDE_CODE_TMPDIR=")
+        )
     );
     assert!(
         environment
@@ -3279,10 +3602,12 @@ fn pure_mode_constructs_and_refuses_contaminated_homes() {
     fs::write(&lane_charter, "lane charter sentinel").expect("lane charter");
     let charter_before = fs::symlink_metadata(&lane_charter).expect("lane charter metadata");
     let result = harness.run(&[
+        OsStr::new("--client-offer"),
         OsStr::new("-Pt60"),
         OsStr::new("-npure"),
         OsStr::new("prompt"),
     ]);
+    assert!(!String::from_utf8_lossy(&result.stdout).contains("offer="));
     assert_eq!(result.status.code(), Some(0));
     assert_eq!(
         fs::symlink_metadata(&lane_charter)

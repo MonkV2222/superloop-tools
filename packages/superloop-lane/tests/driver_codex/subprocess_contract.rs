@@ -452,7 +452,7 @@ fn unenrolled_codex_command_keeps_ordinary_vector() {
         };
         assert_eq!(result.stderr, expected_stderr, "{case}");
         let run = harness.run_dir("probe");
-        assert_eq!(normalize(&harness, &run, &harness.read("argv")), b"exec\n--json\n--skip-git-repo-check\n-C\n$REPO\n-s\nworkspace-write\n-o\n$RUN_DIR/last-message.txt\n-m\nfixture-model\n-\n", "{case}");
+        assert_eq!(normalize(&harness, &run, &harness.read("argv")), b"exec\n--json\n--skip-git-repo-check\n-c\nfeatures.apps=false\n-C\n$REPO\n-s\nworkspace-write\n-o\n$RUN_DIR/last-message.txt\n-m\nfixture-model\n-\n", "{case}");
         let expected_home = match case {
             "unnamed-home" | "unnamed-unreadable" => {
                 harness.root().join("unregistered").display().to_string()
@@ -1617,11 +1617,21 @@ fn assert_oracle_roles(harness: &Harness, run_dir: &Path, case: &str) {
         format!("{}\n", harness.home().join(".codex").display()).as_bytes()
     );
     for role in ["argv", "stdin", "cwd"] {
-        assert_eq!(
-            normalize(harness, run_dir, &harness.read(role)),
-            fixture(case, role),
-            "case {case} role {role}"
-        );
+        let actual = normalize(harness, run_dir, &harness.read(role));
+        // The captured shell predates the host app override. Check its position
+        // and compare every other byte, including any repeated override.
+        let expected = fixture(case, role);
+        if role == "argv" {
+            let prefix = b"exec\n--json\n--skip-git-repo-check\n";
+            let rest = expected.strip_prefix(prefix).expect("shell prefix");
+            assert_eq!(
+                actual,
+                [prefix.as_slice(), b"-c\nfeatures.apps=false\n", rest].concat(),
+                "{case}"
+            );
+            continue;
+        }
+        assert_eq!(actual, expected, "case {case} role {role}");
     }
 }
 
@@ -1836,6 +1846,16 @@ fn codex_fresh_launch_refuses_missing_or_relative_runs_root_before_allocation() 
 /// ´test:integration:normal-completion-matches-shell-oracle´
 #[test]
 fn normal_completion_matches_shell_oracle() {
+    let client = Harness::new("client-offer");
+    let result = client.run(&[
+        OsStr::new("--client-offer"),
+        OsStr::new("-t60"),
+        OsStr::new("hello"),
+    ]);
+    assert!(result.status.success(), "{result:?}");
+    let args = normalize(&client, &client.run_dir("lane"), &client.read("argv"));
+    assert_eq!(args, fixture("normal-completion", "argv"));
+
     let harness = Harness::new("normal");
     let run_dir = harness.run_dir("lane");
     let result = harness.run(&[OsStr::new("-t"), OsStr::new("60"), OsStr::new("hello")]);

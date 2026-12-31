@@ -2582,6 +2582,12 @@ fn check_bulk_membership(saved: &Collection, preimages: &[NamedPreimage]) -> Res
     Ok(())
 }
 
+// The helper publishes one encoded value and a final line feed.
+fn reply_line_bytes(answer: &Value) -> Result<u64, Error> {
+    let line = superloop_machine_output::encode_json(answer).map_err(failure)?;
+    Ok(line.len() as u64 + 1)
+}
+
 fn check_bulk_size_with_caps(
     answer: &Value,
     published: &[u8],
@@ -2589,9 +2595,9 @@ fn check_bulk_size_with_caps(
     answer_cap: u64,
     replacement_cap: u64,
 ) -> Result<(), Error> {
-    let answer_bytes = serde_json::to_vec(answer).map_err(failure)?.len();
+    let answer_bytes = reply_line_bytes(answer)?;
     let replacement_bytes = published.len();
-    if answer_bytes as u64 > answer_cap || replacement_bytes as u64 > replacement_cap {
+    if answer_bytes > answer_cap || replacement_bytes as u64 > replacement_cap {
         return Err(Error::new(
             "requests-bulk-size",
             format!(
@@ -2834,8 +2840,8 @@ impl super::ReviewJournal {
         let selected = rows.len();
         let answer = json!({"schema":1,"revision":collection.revision,"complete":true,
             "selected":selected,"rows":rows});
-        let bytes = serde_json::to_vec(&answer).map_err(failure)?.len();
-        if bytes as u64 > request_core::OWNER_INPUT_CAP {
+        let bytes = reply_line_bytes(&answer)?;
+        if bytes > request_core::OWNER_INPUT_CAP {
             return Err(Error::new(
                 "requests-run-size",
                 format!(
@@ -7223,13 +7229,13 @@ mod token_tests {
     /// ´test:unit:bulk-size-refuses-answer-and-replacement-before-publication´
     #[test]
     fn bulk_size_refuses_answer_and_replacement_before_publication() {
-        let answer = json!({"schema":1,"selection":[]});
+        let answer = json!({"schema":1,"selection":[],"detail":"\u{9b}"});
         let next = Collection {
             schema: 1,
             revision: 1,
             requests: Vec::new(),
         };
-        let answer_bytes = serde_json::to_vec(&answer).expect("answer bytes").len() as u64;
+        let answer_bytes = br#"{"schema":1,"selection":[],"detail":"\u009b"}"#.len() as u64 + 1;
         let retained = b"{\"schema\":\"permission-case\",\"event_id\":\"retained\"}\n";
         let published = publication_bytes(retained, &next, &next, &CallerRole::Unknown)
             .expect("publication with retained permission");

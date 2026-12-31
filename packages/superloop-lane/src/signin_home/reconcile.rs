@@ -556,10 +556,10 @@ pub(super) fn run(settings: &Settings) -> Result<String> {
         + usize::from(settings.record.is_some())
         + usize::from(charter.changed());
     if settings.dry_run {
-        return Ok(
-            json!({"charter":settings.charter,"plan":plan,"digest":digest,"changed":changed})
-                .to_string(),
-        );
+        return superloop_machine_output::encode_json(
+            &json!({"charter":settings.charter,"plan":plan,"digest":digest,"changed":changed}),
+        )
+        .map_err(|error| error.to_string());
     }
     if digest != settings.digest.to_ascii_lowercase() {
         return Err("reconcile digest mismatch; repeat --dry-run".into());
@@ -628,8 +628,8 @@ pub(super) fn run(settings: &Settings) -> Result<String> {
         }
         homes[0].check()?;
         charter.publish(&homes[0].held)?;
-        Ok(json!({"charter":settings.charter,"outcome":"applied","digest":digest,
-            "replaced":staged.len() + usize::from(settings.record.is_some()) + usize::from(charter.changed())}).to_string())
+        superloop_machine_output::encode_json(&json!({"charter":settings.charter,"outcome":"applied","digest":digest,
+            "replaced":staged.len() + usize::from(settings.record.is_some()) + usize::from(charter.changed())})).map_err(|error| error.to_string())
     })();
     for (index, name) in &staged {
         let _removed = nix::unistd::unlinkat(

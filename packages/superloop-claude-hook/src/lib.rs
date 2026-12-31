@@ -27,7 +27,7 @@ impl Reply {
 
     fn refusal(reason: &str) -> Self {
         let reason = format!("infrastructure-failure: {reason}; no policy judgment was made");
-        let quoted = serde_json::to_string(&reason).unwrap_or_default();
+        let quoted = superloop_machine_output::encode_json(&reason).unwrap_or_default();
         Self {
             status: 2,
             stdout: format!("{{\"hookSpecificOutput\":{{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":{quoted},\"additionalContext\":{quoted}}}}}\n").into_bytes(),
@@ -187,7 +187,9 @@ fn compose_pre_tool(heartbeat: Reply, mut permission: Reply) -> Reply {
                 |message| format!("{message}\n{warning}"),
             );
         value["systemMessage"] = Value::String(message);
-        permission.stdout = serde_json::to_vec(&value).unwrap_or_default();
+        permission.stdout = superloop_machine_output::encode_json(&value)
+            .unwrap_or_default()
+            .into_bytes();
         permission.stdout.push(b'\n');
     } else if !deny {
         permission.status = heartbeat.status;
@@ -212,7 +214,8 @@ fn combine_context(event: &str, rulebook: Option<Vec<u8>>, letters: Option<Vec<u
     match (context(rulebook), context(letters)) {
         (Some(rulebook), Some(letters)) => {
             let combined =
-                serde_json::to_string(&format!("{rulebook}\n\n{letters}")).unwrap_or_default();
+                superloop_machine_output::encode_json(&format!("{rulebook}\n\n{letters}"))
+                    .unwrap_or_default();
             Reply::context(Some(format!("{{\"hookSpecificOutput\":{{\"hookEventName\":\"{event}\",\"additionalContext\":{combined}}}}}").into_bytes()))
         }
         _ => Reply::refusal("invalid context response"),

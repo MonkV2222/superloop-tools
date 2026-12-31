@@ -624,10 +624,10 @@ fn apply(
                 .ok_or("claude-pool-import-layout: loop encoding")?,
             expected,
         )?;
-        return Ok(
-            json!({"outcome":"unchanged","digest":expected,"members":journal.inventory.members})
-                .to_string(),
-        );
+        return superloop_machine_output::encode_json(
+            &json!({"outcome":"unchanged","digest":expected,"members":journal.inventory.members}),
+        )
+        .map_err(|error| error.to_string());
     }
     if journal.stamps.len() != journal.inventory.members.len() {
         return Err("claude-pool-import-journal: stamp count mismatch".into());
@@ -769,7 +769,10 @@ fn apply(
         if metadata(&source.join(".pool-staging").join(&row.member))?.is_some()
             || pending_place.as_deref() == Some(row.member.as_str())
         {
-            return Ok(json!({"next":"place","member":row.member}).to_string());
+            return superloop_machine_output::encode_json(
+                &json!({"next":"place","member":row.member}),
+            )
+            .map_err(|error| error.to_string());
         }
     }
     let source_lock = locked_file(&source_fd, ".refresh.lock", uid)?;
@@ -798,7 +801,10 @@ fn apply(
     drop(intent_lock);
     drop(source_lock);
     if metadata(&private.join("lanes/.claude-private-active"))?.is_none() {
-        return Ok(json!({"next":"init","member":journal.inventory.active}).to_string());
+        return superloop_machine_output::encode_json(
+            &json!({"next":"init","member":journal.inventory.active}),
+        )
+        .map_err(|error| error.to_string());
     }
     let _source_lock = locked_file(&source_fd, ".refresh.lock", uid)?;
     let _intent_lock = locked_file(&source_fd, ".pool-intent.lock", uid)?;
@@ -825,11 +831,11 @@ fn apply(
     )?;
     "complete".clone_into(&mut journal.phase);
     write_journal(host, &journal)?;
-    Ok(
-        json!({"outcome":"imported","digest":expected,"members":journal.inventory.members,
-        "active":journal.inventory.active})
-        .to_string(),
+    superloop_machine_output::encode_json(
+        &json!({"outcome":"imported","digest":expected,"members":journal.inventory.members,
+        "active":journal.inventory.active}),
     )
+    .map_err(|error| error.to_string())
 }
 
 fn scan_pool_carriers(options: &Options, roster: Option<&Inventory>) -> Result<()> {
@@ -1014,11 +1020,11 @@ pub fn private_entry(args: &[String]) -> Result<String> {
     }
     if dry_run {
         let (preview_digest, _, _) = preview(&host, &private, &roster, uid)?;
-        return Ok(
-            json!({"outcome":"preview","digest":preview_digest,"members":roster.members,
-            "active":roster.active,"host":host,"private":private})
-            .to_string(),
-        );
+        return superloop_machine_output::encode_json(
+            &json!({"outcome":"preview","digest":preview_digest,"members":roster.members,
+            "active":roster.active,"host":host,"private":private}),
+        )
+        .map_err(|error| error.to_string());
     }
     apply(
         &host,
@@ -1735,7 +1741,10 @@ fn rollback_apply(
     };
     if record.phase == "complete" {
         clear_returning(&source, uid, loop_name, expected)?;
-        return Ok(json!({"outcome":"unchanged","digest":record.digest}).to_string());
+        return superloop_machine_output::encode_json(
+            &json!({"outcome":"unchanged","digest":record.digest}),
+        )
+        .map_err(|error| error.to_string());
     }
     if !fresh {
         ensure_returning(&source, uid, gid, loop_name, expected)?;
@@ -1995,9 +2004,9 @@ fn rollback_apply(
     clear_returning(&source, uid, loop_name, expected)?;
     drop(intent_lock);
     drop(source_lock);
-    Ok(json!({"outcome":"restored","digest":record.digest,
-        "active":bound.restore_active,"members":imported.inventory.members})
-    .to_string())
+    superloop_machine_output::encode_json(&json!({"outcome":"restored","digest":record.digest,
+        "active":bound.restore_active,"members":imported.inventory.members}))
+    .map_err(|error| error.to_string())
 }
 
 fn rollback_reopen(
@@ -2084,7 +2093,8 @@ fn rollback_reopen(
         save_rollback(&host, &record)?;
     }
     clear_returning(&source, uid, loop_name, expected)?;
-    Ok(json!({"outcome":"reopened","digest":expected}).to_string())
+    superloop_machine_output::encode_json(&json!({"outcome":"reopened","digest":expected}))
+        .map_err(|error| error.to_string())
 }
 
 pub(super) fn rollback_run(options: &Options, bound_path: &Path) -> Result<String> {
@@ -2170,10 +2180,10 @@ pub fn rollback_private_entry(args: &[String]) -> Result<String> {
                     })
                 })
                 .collect();
-            Ok(json!({"outcome":"preview","digest":digest,
+            superloop_machine_output::encode_json(&json!({"outcome":"preview","digest":digest,
                 "active":record.bound.restore_active,"destination":record.destination,
-                "members":members,"privately_enrolled":record.privately_enrolled})
-            .to_string())
+                "members":members,"privately_enrolled":record.privately_enrolled}))
+            .map_err(|error| error.to_string())
         }
         [flag, expected]
             if flag == "--expect-digest"

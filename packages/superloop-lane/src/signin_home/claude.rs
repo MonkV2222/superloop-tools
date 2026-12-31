@@ -533,7 +533,7 @@ fn append_json_member(
     bytes.splice(at..at, entry.bytes());
 }
 
-fn validate_merged_settings(bytes: &[u8], expected: &Value) -> Result<()> {
+fn validate_merged_settings(bytes: &[u8], expected: &Value) -> Result<Value> {
     let merged: Value =
         serde_json::from_slice(bytes).map_err(|_| "claude-home-settings: merged JSON invalid")?;
     let deny = merged["permissions"]["deny"]
@@ -563,7 +563,7 @@ fn validate_merged_settings(bytes: &[u8], expected: &Value) -> Result<()> {
             return Err("claude-home-settings: merged entries absent".into());
         }
     }
-    Ok(())
+    Ok(merged)
 }
 
 fn merge_rules(
@@ -658,23 +658,54 @@ fn rule_changes(before: Option<&[u8]>, after: Option<&[u8]>) -> Result<Value> {
 }
 
 pub fn require_exclusions(home: &Path, name: &str) -> Result<()> {
+    validated_home(home, name).map(drop)
+}
+
+fn validated_home(home: &Path, name: &str) -> Result<Value> {
     let owner = crate::caller_home().map_err(|error| error.to_string())?;
     let directory = Directory::open(&owner, home, false)?;
     directory.check_home()?;
     let source = directory.read("settings.json")?;
-    let expected = routes::render(&[], &owner, name);
+    let expected = routes::render(&[], &owner, name, &[]);
     let rendered = expected
         .get("claude.owner-settings.json")
         .ok_or("Claude settings absent from renderer")?;
-    let settings: Value = serde_json::from_str(rendered).map_err(|error| error.to_string())?;
+    let mut settings: Value = serde_json::from_str(rendered).map_err(|error| error.to_string())?;
+    settings["permissions"]["deny"] = json!(routes::FileExclusions::Launch.rules(name, &[]));
     source
         .ok_or_else(|| String::from("claude-home-settings: settings.json absent"))
         .and_then(|bytes| validate_merged_settings(&bytes, &settings))
-        .map_err(|reason| {
-            let program = std::env::current_exe()
-                .map_or_else(|_| "STAGE/bin/superloop-lane".to_owned(), |path| routes::shell_word(&path.to_string_lossy()));
-            format!("{reason}; run {program} prepare-signin-home --backend claude {name} --reconcile --dry-run then replace --dry-run with --expect-digest HEX")
-        })
+        .map_err(|reason| format!("{reason}; {}", reconcile_command(name)))
+}
+
+pub(super) fn exclusion_report(home: &Path, name: &str, names: &[String]) -> Result<String> {
+    let current = validated_home(home, name)?;
+    let present = current["permissions"]["deny"]
+        .as_array()
+        .ok_or("claude-home-settings: permissions.deny array required")?;
+    let missing = routes::FileExclusions::Reconcile
+        .rules(name, names)
+        .into_iter()
+        .filter(|rule| !present.iter().any(|entry| entry == rule))
+        .count();
+    if missing == 0 {
+        Ok("exclusions-ready".to_owned())
+    } else {
+        Ok(format!(
+            "owner-settings-drift missing={missing} {}",
+            reconcile_command(name)
+        ))
+    }
+}
+
+fn reconcile_command(name: &str) -> String {
+    let program = std::env::current_exe().map_or_else(
+        |_| "STAGE/bin/superloop-lane".to_owned(),
+        |path| routes::shell_word(&path.to_string_lossy()),
+    );
+    format!(
+        "run {program} prepare-signin-home --backend claude {name} --reconcile --dry-run then replace --dry-run with --expect-digest HEX"
+    )
 }
 
 pub(super) fn narrowed_settings(before: Option<&[u8]>, rendered: &str) -> Result<Option<Vec<u8>>> {
@@ -858,12 +889,13 @@ pub(super) fn run(args: &[String], check: bool) -> Result<String> {
         home.charter_link_matches(&options.charter)?;
     }
     let (mut rows, retired) = selected(&options)?;
-    let all_routes = routes::render(&rows, &options.owner, &options.name);
+    let names = routes::registered_names(&options.owner)?;
+    let all_routes = routes::render(&rows, &options.owner, &options.name, &names);
     let known_hosts = all_routes["claude.known_hosts"].as_bytes().to_vec();
     if let Some(nodes) = &options.nodes {
         rows.retain(|row| nodes.contains(&row["node"]));
     }
-    let rendered = routes::render(&rows, &options.owner, &options.name);
+    let rendered = routes::render(&rows, &options.owner, &options.name, &names);
     let read = |name| {
         home.as_ref()
             .map(|home| home.read(name))
@@ -938,7 +970,7 @@ pub(super) fn run(args: &[String], check: bool) -> Result<String> {
             &preview_digest,
         )?;
     }
-    Ok(json!({"charter":options.charter,"plan":plan,"digest":preview_digest,"changed":changes.len() + usize::from(!exists) + usize::from(charter_link_change),"report":report,"outcome":if options.dry_run {"preview"} else {"applied"}}).to_string())
+    superloop_machine_output::encode_json(&json!({"charter":options.charter,"plan":plan,"digest":preview_digest,"changed":changes.len() + usize::from(!exists) + usize::from(charter_link_change),"report":report,"outcome":if options.dry_run {"preview"} else {"applied"}})).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

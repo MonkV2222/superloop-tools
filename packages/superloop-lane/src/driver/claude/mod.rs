@@ -79,7 +79,145 @@ pub(crate) fn private_settings(destination: &Path, codex_keeper: bool) -> Result
         .map_err(|error| format!("private settings serialization: {error}"))
 }
 
+// Claude Code 2.1.358 puts /claude-http-<16 hex digits>.sock directly under
+// TMPDIR. Recheck that suffix when changing clients.
+const SOCKET_SUFFIX: usize = 34;
+const SOCKET_LIMIT: usize = 108;
+
+fn inherited_temporary_directory(path: &Path) -> Option<PathBuf> {
+    use std::io::Write as _;
+
+    let _ignored = writeln!(
+        std::io::stderr().lock(),
+        "claude-lane: no temporary folder of its own for this run. TMPDIR must be absolute, writable and at most 68 bytes; tried \"{}\" ({} bytes with the client's socket, limit {SOCKET_LIMIT}). The home's TMPDIR applies, or else yours; over 74 bytes the worker has no shell, though the step ends ok.",
+        path.to_string_lossy().escape_default(),
+        path.as_os_str().len() + SOCKET_SUFFIX
+    );
+    None
+}
+
+fn recorded_directory(settings: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(settings)
+        .ok()?;
+    let record: Value = serde_json::from_reader(file).ok()?;
+    let path = Path::new(record["env"]["TMPDIR"].as_str()?);
+    let name = path.file_name()?.to_str()?.strip_prefix('_')?;
+    (path.is_absolute()
+        && name.len() == 4
+        && name.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        && record["permissions"]["additionalDirectories"] == json!([path]))
+    .then(|| path.to_owned())
+}
+
+fn temporary_directory(settings: &Path) -> Result<Option<PathBuf>, String> {
+    let uid = nix::unistd::geteuid().as_raw();
+    if let Some(path) = recorded_directory(settings).filter(|path| {
+        path.parent()
+            .is_some_and(|root| root.canonicalize().is_ok_and(|real| real == root))
+    }) {
+        if path.as_os_str().len() + SOCKET_SUFFIX > SOCKET_LIMIT {
+            return Ok(inherited_temporary_directory(&path));
+        }
+        private_temporary_directory(&path, uid)?;
+        return Ok(Some(path));
+    }
+    let root = std::env::var_os("TMPDIR").unwrap_or_default();
+    let root = Path::new(&root);
+    if !root.is_absolute() {
+        return Ok(inherited_temporary_directory(root));
+    }
+    let Ok(real) = root.canonicalize() else {
+        return Ok(inherited_temporary_directory(root));
+    };
+    reserve_directory(&real, uid)
+}
+
+fn reserve_directory(root: &Path, uid: u32) -> Result<Option<PathBuf>, String> {
+    const LEAF_BYTES: usize = 4;
+
+    if root.join("_0000").as_os_str().len() + SOCKET_SUFFIX > SOCKET_LIMIT {
+        return Ok(inherited_temporary_directory(&root.join("_0000")));
+    }
+    let Ok(directory) = tempfile::Builder::new()
+        .prefix("_")
+        .rand_bytes(LEAF_BYTES)
+        .tempdir_in(root)
+    else {
+        return Ok(inherited_temporary_directory(root));
+    };
+    private_temporary_directory(directory.path(), uid)?;
+    Ok(Some(directory.keep()))
+}
+
+fn private_temporary_directory(path: &Path, uid: u32) -> Result<(), String> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+
+    let diagnostic = |error| format!("Claude temporary directory {}: {error}", path.display());
+    match fs::DirBuilder::new().mode(0o700).create(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(diagnostic(error)),
+    }
+    let directory = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(diagnostic)?;
+    let owner = directory.metadata().map_err(diagnostic)?.uid();
+    if owner != uid {
+        return Err(format!(
+            "{} belongs to uid {owner}, expected {uid}",
+            path.display()
+        ));
+    }
+    directory
+        .set_permissions(fs::Permissions::from_mode(0o700))
+        .map_err(diagnostic)
+}
+
+const WORKER_TOOLS: &str = "Read,Bash,Edit,Write,TaskStop";
+
+fn session_bytes(
+    command: &mut lane_lifecycle::Prepared,
+    settings_file: &Path,
+    worker_offer: bool,
+) -> Result<Vec<u8>, String> {
+    let temporary = temporary_directory(settings_file)?;
+    if temporary.is_none() && !worker_offer {
+        return Ok(SESSION_SETTINGS.as_bytes().to_vec());
+    }
+    let mut settings: Value =
+        serde_json::from_str(SESSION_SETTINGS).map_err(|error| error.to_string())?;
+    if worker_offer {
+        settings["autoMemoryEnabled"] = json!(false);
+        settings["attribution"] = json!({"commit": "", "pr": ""});
+    }
+    if let Some(directory) = temporary {
+        let path = directory
+            .to_str()
+            .ok_or("Claude temporary path is not UTF-8")?;
+        settings["env"] = json!({"TMPDIR": path, "CLAUDE_CODE_TMPDIR": path});
+        settings["permissions"] = json!({"additionalDirectories": [path]});
+        command.env("TMPDIR", path).env("CLAUDE_CODE_TMPDIR", path);
+    }
+    superloop_machine_output::encode_json(&settings)
+        .map(String::into_bytes)
+        .map_err(|error| error.to_string())
+}
+
 impl ClaudeBackend {
+    fn worker_offer(&self, config: &Config) -> bool {
+        !self.private_custody
+            && !config.pure()
+            && std::env::var_os("LANE_RUN_DIR").is_none()
+            && !config.client_offer()
+    }
+
     fn private_execution_home(&self, config: &Config, run_dir: &Path) -> Result<PathBuf, String> {
         let entry = std::env::var_os("LANE_CLAUDE_ENTRY")
             .map(PathBuf::from)
@@ -293,11 +431,22 @@ impl Backend for ClaudeBackend {
             || run_dir.join("claude-session-settings.json"),
             |home| home.join("session-settings.json"),
         );
+        let mut command = super::launcher::claude()?;
+        for (name, _value) in std::env::vars_os() {
+            if name == "CLAUDECODE" || name.as_encoded_bytes().starts_with(b"CLAUDE_CODE_") {
+                command.env_remove(name);
+            }
+        }
+        let worker_offer = self.worker_offer(config);
         if private_home.is_none() {
-            lane_lifecycle::atomic_write(&session_settings, SESSION_SETTINGS.as_bytes())
+            let bytes = if config.pure() || std::env::var_os("LANE_RUN_DIR").is_some() {
+                SESSION_SETTINGS.as_bytes().to_vec()
+            } else {
+                session_bytes(&mut command, &session_settings, worker_offer)?
+            };
+            lane_lifecycle::atomic_write(&session_settings, &bytes)
                 .map_err(|error| format!("session settings: {error}"))?;
         }
-        let mut command = super::launcher::claude()?;
         command
             .args([
                 "-p",
@@ -354,13 +503,11 @@ impl Backend for ClaudeBackend {
         if let Some(effort) = config.effort() {
             command.arg("--effort").arg(effort);
         }
+        if worker_offer {
+            command.args(["--tools", WORKER_TOOLS, "--disable-slash-commands"]);
+        }
         if let Some(session) = config.session() {
             command.arg("--resume").arg(session);
-        }
-        for (name, _value) in std::env::vars_os() {
-            if name == "CLAUDECODE" || name.as_encoded_bytes().starts_with(b"CLAUDE_CODE_") {
-                command.env_remove(name);
-            }
         }
         if config.pure() && !self.private_custody {
             let home = std::env::var_os("HOME")
@@ -450,13 +597,22 @@ impl Backend for ClaudeBackend {
             .or(assistant)
     }
 
-    fn session_start_evidence(&self, events: &[u8]) -> Option<Value> {
+    fn session_start_evidence(&self, config: &Config, events: &[u8]) -> Option<Value> {
         let init = events.split(|byte| *byte == b'\n').find_map(|line| {
             let event: Value = serde_json::from_slice(line).ok()?;
             (event["type"] == "system" && event["subtype"] == "init").then_some(event)
         });
+        let mut evidence = json!({});
+        if self.worker_offer(config) {
+            evidence["requested_tools"] = json!(WORKER_TOOLS.split(',').collect::<Vec<_>>());
+            evidence["requested_skills"] = json!([]);
+        } else if config.client_offer() && !config.pure() {
+            evidence["offer"] = json!("client");
+        }
         let Some(init) = init else {
-            return Some(json!({"state": "unmeasured", "reason": "start-record-absent"}));
+            evidence["state"] = json!("unmeasured");
+            evidence["reason"] = json!("start-record-absent");
+            return Some(evidence);
         };
         let names = |field: &str| -> Option<Vec<String>> {
             init.get(field)?
@@ -477,9 +633,44 @@ impl Backend for ClaudeBackend {
         } else {
             "partial"
         };
-        Some(
-            json!({"state": state, "plugins": plugins, "mcp_servers": mcp_servers, "skills": skills}),
-        )
+        let tools = names("tools");
+        if self.worker_offer(config) {
+            evidence["offer"] = json!("unknown");
+        }
+        if let Some(names) = &plugins
+            && let Some(items) = init["plugins"].as_array()
+        {
+            let mut builtin = Vec::new();
+            let mut visible = Vec::new();
+            for (name, item) in names.iter().zip(items) {
+                if item["path"] == "builtin" {
+                    builtin.push(name);
+                } else {
+                    visible.push(name);
+                }
+            }
+            evidence["builtin_plugins"] = json!(builtin);
+            evidence["report_plugins"] = json!(visible);
+        }
+        if let Some(requested) = evidence["requested_tools"].as_array()
+            && let Some(actual) = &tools
+            && let Some(loaded) = &skills
+        {
+            let matches = loaded.is_empty()
+                && actual.len() == requested.len()
+                && requested
+                    .iter()
+                    .all(|tool| actual.iter().any(|name| tool == name));
+            evidence["offer"] = json!(if matches { "as-requested" } else { "differs" });
+        }
+        evidence["state"] = json!(state);
+        evidence["client_version"] = json!(init["claude_code_version"].as_str());
+        evidence["tools"] = json!(tools);
+        evidence["agents"] = json!(names("agents"));
+        evidence["plugins"] = json!(plugins);
+        evidence["mcp_servers"] = json!(mcp_servers);
+        evidence["skills"] = json!(skills);
+        Some(evidence)
     }
 
     fn terminal_result(&self, events: &[u8]) -> Option<TerminalResult> {
@@ -704,6 +895,48 @@ pub fn execute(backend: &ClaudeBackend, config: &Config, prompt: &[u8]) -> LaneR
 
 #[cfg(test)]
 mod tests {
+    /// A taken candidate belongs to its first creator.
+    /// # Panics
+    /// Panics if setup fails or the second allocation reuses the first.
+    /// ´test:unit:claude-skips-occupied-temporary-names´
+    #[test]
+    fn claude_skips_occupied_temporary_names() {
+        let root = tempfile::tempdir().expect("root");
+        let uid = nix::unistd::geteuid().as_raw();
+        let allocate = || {
+            super::reserve_directory(root.path(), uid)
+                .expect("reservation")
+                .expect("socket fits")
+        };
+        let first = allocate();
+        let second = allocate();
+        assert_ne!(first, second);
+        assert!(first.is_dir());
+        assert!(second.is_dir());
+    }
+
+    /// A foreign directory keeps its mode when the caller fails the owner check.
+    /// # Panics
+    /// Panics if the fixture fails or the driver accepts a mismatched owner.
+    /// ´test:unit:claude-temporary-owner-check-precedes-mode-change´
+    #[test]
+    fn claude_temporary_owner_check_precedes_mode_change() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let root = tempfile::tempdir().expect("private fixture");
+        let path = root.path().join("foreign");
+        std::fs::create_dir(&path).expect("existing directory");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o750)).expect("mode");
+        let before = path.metadata().expect("initial metadata");
+        let error =
+            super::private_temporary_directory(&path, before.uid() ^ 1).expect_err("other caller");
+        assert!(error.contains(path.to_str().expect("fixture path")));
+        assert_eq!(
+            path.metadata().expect("after refusal").mode(),
+            before.mode()
+        );
+    }
+
     /// # Panics
     /// Panics if the fixed settings template or its keeper rendering is invalid.
     /// ´test:unit:codex-keeper-exclusion-changes-only-keeper-settings´

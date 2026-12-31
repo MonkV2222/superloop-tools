@@ -99,7 +99,8 @@ fn rewrites(
             .unwrap_or_default();
         // Preview and replay must agree on the fully narrowed bytes.
         if name == "settings.json" && bytes.is_some() {
-            let rendered = crate::routes::render(&[], &options.owner, &options.name);
+            let names = crate::routes::registered_names(&options.owner)?;
+            let rendered = crate::routes::render(&[], &options.owner, &options.name, &names);
             if let Some(merged) = super::claude::narrowed_settings(
                 Some(&rewritten),
                 &rendered["claude.owner-settings.json"],
@@ -290,5 +291,5 @@ pub(super) fn run(options: &Options, source: &Path) -> Result<String> {
             home.replace("move-record.json", record.to_string().as_bytes())?;
         }
     }
-    Ok(json!({"charter":options.charter,"plan":plan,"digest":preview_digest,"changed":changed,"environ_unreadable":environ_unreadable,"sign_in":if credential_metadata.is_some() {"present"} else {"absent"},"credential_metadata":credential_metadata,"old_home_spellings_remaining":0,"outcome":if options.dry_run {"preview"} else {"applied"}}).to_string())
+    superloop_machine_output::encode_json(&json!({"charter":options.charter,"plan":plan,"digest":preview_digest,"changed":changed,"environ_unreadable":environ_unreadable,"sign_in":if credential_metadata.is_some() {"present"} else {"absent"},"credential_metadata":credential_metadata,"old_home_spellings_remaining":0,"outcome":if options.dry_run {"preview"} else {"applied"}})).map_err(|error| error.to_string())
 }
