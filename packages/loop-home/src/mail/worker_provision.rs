@@ -1300,24 +1300,32 @@ mod tests {
         std::fs::remove_dir_all(root).expect("cleanup");
     }
 
-    /// Repeating retirement keeps one private copy of the evidence and refuses to archive a new home over it.
+    /// An unsafe home keeps its UID reserved, and after repair a retry preserves the evidence in a private directory.
     ///
     /// ´claim:loophome:closed-execution-home-is-sealed-before-uid-release´
     /// ´test:unit:closed-execution-home-is-sealed-before-uid-release´
     #[test]
     fn closed_execution_home_is_sealed_before_uid_release() {
-        let root =
-            std::env::temp_dir().join(format!("execution-retirement-{}", std::process::id()));
-        std::fs::create_dir(&root).expect("fixture");
-        let parent = File::open(&root).expect("parent");
+        let fixture = Fixture::new();
+        let root = &fixture.loop_home;
+        let parent = File::open(root).expect("parent");
         let owner = Uid::effective().as_raw();
         let group = Gid::effective().as_raw();
         let (homes, _) =
             provision::directory(&parent, "worker-homes", owner, group, 0o710).expect("homes");
-        let (lane, _) = provision::directory(&homes, "lane", owner, group, 0o750).expect("lane");
+        let (lane, _) = provision::directory(&homes, "lane", owner, group, 0o755).expect("lane");
         std::fs::write(root.join("worker-homes/lane/evidence"), [0, 255]).expect("retained bytes");
+        let identity = Identity::for_reservation(3000, "worker-run:lane:3000:1".into());
+        receipt(&fixture.receipts(), &identity).expect("live reservation");
+        archive_execution(&parent, "lane", &identity, owner).expect_err("unsafe home");
+        assert!(
+            reserved_uids(&fixture.root, "alpha")
+                .expect("reservation after refusal")
+                .contains(&identity.uid)
+        );
+        lane.set_permissions(fs::Permissions::from_mode(0o750))
+            .expect("restore home mode");
         drop(lane);
-        let identity = Identity::for_reservation(owner, "worker-run:lane:1:1".into());
         archive_execution(&parent, "lane", &identity, owner).expect("retirement");
         archive_execution(&parent, "lane", &identity, owner).expect("retry");
         let retained = root.join(".worker-history").join(&identity.name);
@@ -1332,7 +1340,6 @@ mod tests {
         assert!(!root.join("worker-homes/lane").exists());
         provision::directory(&homes, "lane", owner, group, 0o750).expect("next preparation");
         assert!(archive_execution(&parent, "lane", &identity, owner).is_err());
-        std::fs::remove_dir_all(root).expect("cleanup");
     }
 
     /// A second retirement succeeds, but a new reservation for that retired identity tells the operator the worker has already retired.

@@ -2059,7 +2059,7 @@ fn mail_address_boundaries_are_unambiguous() {
     }
 }
 
-/// Failed mail retirement keeps the prepared row intact until a successful retry frees the UID.
+/// A failed home transfer keeps the UID out of the next lane, and failed mail retirement keeps the original row for another close.
 ///
 /// ´claim:runworker:close-releases-the-row-only-after-mail-retirement´
 /// ´test:crate:close-releases-the-row-only-after-mail-retirement´
@@ -2078,11 +2078,37 @@ fn close_releases_the_row_only_after_mail_retirement() {
     let close = parse_invocation(["close", "alpha", "rw1"]).expect("close grammar");
     let prepared = table::read_rows(&fixture.table()).expect("prepared row");
     assert_eq!(prepared.len(), 1);
+    runner.statuses.push_back(2);
+    let error = execute(&close, &fixture.environment(), &mut runner, &mut Vec::new())
+        .expect_err("home transfer failed");
+    assert_eq!(error.message(), "mail-birth-retire-home exited 2");
+    assert_eq!(table::read_rows(&fixture.table()).expect("held"), prepared);
+
+    let mut other = fixture.prepare_arguments();
+    other[2] = String::from("rw2");
+    let next = parse_invocation(other).expect("second lane");
+    let mut second = FakeNamespace::head("abc123\n");
+    execute(&next, &fixture.environment(), &mut second, &mut Vec::new()).expect("second lane");
+    let rows = table::read_rows(&fixture.table()).expect("both lanes");
+    assert_eq!(rows.len(), 2);
+    assert_ne!(rows[1].uid, prepared[0].uid);
+    let cleanup = parse_invocation(["close", "alpha", "rw2"]).expect("second close");
+    execute(
+        &cleanup,
+        &fixture.environment(),
+        &mut second,
+        &mut Vec::new(),
+    )
+    .expect("close rw2");
+
     runner.statuses.extend([0, 2]);
     let error = execute(&close, &fixture.environment(), &mut runner, &mut Vec::new())
         .expect_err("mail retirement failed");
     assert_eq!(error.message(), "mail-birth-retire exited 2");
-    assert_eq!(table::read_rows(&fixture.table()).expect("retained"), prepared);
+    assert_eq!(
+        table::read_rows(&fixture.table()).expect("retained"),
+        prepared
+    );
 
     let mut output = Vec::new();
     execute(&close, &fixture.environment(), &mut runner, &mut output).expect("retired");
