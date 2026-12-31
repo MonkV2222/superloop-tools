@@ -222,15 +222,11 @@ fn measure(root: &Path, cargo: &Path, configured_ledger: &Path) -> Result<Value>
     let (lock_trace, unexplained_lock) = lock_census(&root, &workspace, &metadata)?;
     findings.extend(unexplained_lock.iter().cloned());
     declaration_checks(&root, &workspace, &metadata, &roster, &mut findings)?;
-    let programs = crate::census_programs::check(&root, &ledger, &metadata, &mut findings)?;
     let source_imports = crate::census_sources::check(&root, &roster, &mut findings)?;
-    let installations =
-        crate::census_install::inventory(&root, configured_ledger, &ledger, &mut findings)?;
-    crate::census_install::programs(&programs, &installations, &mut findings);
     let result = json!({"schema":1,"packages":roster,"internal_edges":internal_edges,
         "tier_debt":tier_debt,"unaccounted":findings,"unexplained_lock":unexplained_lock,
         "lockfile": "present",
-        "lock_trace":lock_trace,"programs":programs,"installations":installations,"source_imports":source_imports});
+        "lock_trace":lock_trace,"source_imports":source_imports});
     Ok(result)
 }
 
@@ -254,7 +250,7 @@ fn cargo_metadata(root: &Path, cargo: &Path) -> Result<Value> {
 fn ledger_kinds(ledger: &[Value], findings: &mut Vec<String>) -> Result<()> {
     for row in ledger {
         let kind = string(row, "kind")?;
-        if !["program", "vendored", "installation", "installation-inputs"].contains(&kind) {
+        if !["vendored"].contains(&kind) {
             findings.push(format!("unknown dependency ledger kind: {kind}"));
         }
     }
@@ -600,7 +596,7 @@ fn package_census(
         let version = string(package, "version")?;
         if !matches!(authority["tier"].as_u64(), Some(0..=3))
             || document["package"]["name"] != name
-            || crate::census_programs::manifest_version(root, &document)? != version
+            || crate::identity::manifest_version(root, &document)? != version
         {
             findings.push(format!(
                 "package identity, tier or version authority differs: {name}"

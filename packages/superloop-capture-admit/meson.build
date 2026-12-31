@@ -13,8 +13,3 @@ pkg_superloop_capture_admit_install = []
 pkg_superloop_capture_admit_excluded_rust = []
 pkg_superloop_capture_admit_excluded_prose = []
 pkg_superloop_capture_admit_excluded_toml = []
-
-# Machine-readable Meson ledger rows.
-dependency_ledger += ['''
-{"kind":"program","identity":"bin/superloop-capture-admit","output":"superloop-capture-admit","package":"superloop-capture-admit","version_authority":"packages/superloop-capture-admit/Cargo.toml","form":"rust","installation_class":"bin","cargo_binary":"superloop-capture-admit"}
-''']

@@ -104,13 +104,8 @@ impl Fixture {
         ledger(
             &root.path().join("meson.build"),
             &[
-                json!({"kind":"installation-inputs","owner":"fixture","maps":[],"document_roots":["docs/arch","docs/spec"]}),
             ],
         );
-        let ledger_path = root.path().join("meson.build");
-        let mut source = fs::read_to_string(&ledger_path).expect("ledger");
-        source.push_str("\nrust_version_roster = {\n}\nscript_version_roster = {\n}\npassthrough_roster = {\n}\n");
-        fs::write(ledger_path, source).expect("rosters");
         let metadata = json!({"workspace_members":["base","tool"],"packages":packages,
         "resolve":{"nodes":[
             {"id":"base","deps":[],"features":[]},
@@ -125,11 +120,19 @@ impl Fixture {
         Self { root, metadata }
     }
 
+    fn installations(&self) -> Value {
+        self.invoke(self.root.path(), None, true)
+    }
+
     fn run(&self) -> Value {
         self.run_at(self.root.path(), None)
     }
 
     fn run_at(&self, build: &Path, expected_error: Option<&str>) -> Value {
+        self.invoke(build, expected_error, false)
+    }
+
+    fn invoke(&self, build: &Path, expected_error: Option<&str>, documents: bool) -> Value {
         fs::write(
             self.root.path().join("metadata.json"),
             self.metadata.to_string(),
@@ -162,6 +165,7 @@ impl Fixture {
         let output = output_serialized(
             Command::new(env!("CARGO_BIN_EXE_build-sync"))
                 .arg("census")
+                .args(documents.then_some("--installations-only"))
                 .arg("--root")
                 .arg(self.root.path())
                 .arg("--cargo")
@@ -429,15 +433,6 @@ fn census_refuses_missing_package_destination() {
     );
 }
 
-/// A Cargo binary absent from the version roster has no publishable identity.
-/// ´test:integration:census-refuses-unregistered-binary´
-#[test]
-fn census_refuses_unregistered_binary() {
-    let mut fixture = Fixture::new();
-    fixture.metadata["packages"][1]["targets"] = json!([{"name":"extra","kind":["bin"]}]);
-    assert!(fixture.run()["unaccounted"].to_string().contains("extra"));
-}
-
 /// A misspelled ledger kind cannot silently bypass the relevant check.
 /// ´test:integration:census-refuses-unknown-ledger-kind´
 #[test]
@@ -494,11 +489,21 @@ fn census_retains_report_before_metadata_can_start() {
     assert!(diagnostic.contains("cargo metadata"), "{diagnostic}");
 }
 
+fn declare_inputs(root: &Path) {
+    ledger(
+        &root.join("meson.build"),
+        &[
+            json!({"kind":"installation-inputs","owner":"fixture","maps":[],"document_roots":["docs/arch","docs/spec"]}),
+        ],
+    );
+}
+
 /// A new native install destination must be represented in the dependency ledger.
 /// ´test:integration:census-refuses-unaccounted-native-install´
 #[test]
 fn census_refuses_unaccounted_native_install() {
     let fixture = Fixture::new();
+    declare_inputs(fixture.root.path());
     fs::write(
         fixture.root.path().join("meson-info/intro-installed.json"),
         json!({fixture.root.path().join("tool").display().to_string():"/prefix/bin/tool"})
@@ -506,7 +511,7 @@ fn census_refuses_unaccounted_native_install() {
     )
     .expect("native output");
     assert!(
-        fixture.run()["unaccounted"]
+        fixture.installations()["unaccounted"]
             .to_string()
             .contains("unaccounted installation: native:/prefix/bin/tool")
     );
@@ -517,6 +522,7 @@ fn census_refuses_unaccounted_native_install() {
 #[test]
 fn census_refuses_unaccounted_map_install() {
     let fixture = Fixture::new();
+    declare_inputs(fixture.root.path());
     let path = fixture.root.path().join("meson.build");
     let source = fs::read_to_string(&path)
         .expect("ledger")
@@ -526,7 +532,7 @@ fn census_refuses_unaccounted_map_install() {
     fs::write(fixture.root.path().join("maps/bin.toml"),
         "root = \"~/.local/bin\"\n[[targets]]\nkind = \"build\"\noutput = \"tool\"\ndestination = \"tool\"\nmode = \"0755\"\n").expect("map");
     assert!(
-        fixture.run()["unaccounted"]
+        fixture.installations()["unaccounted"]
             .to_string()
             .contains("unaccounted installation: map:~/.local/bin/tool")
     );
@@ -534,6 +540,7 @@ fn census_refuses_unaccounted_map_install() {
 
 fn document_fixture(map: Option<&str>, destination: &str) -> Fixture {
     let fixture = Fixture::new();
+    declare_inputs(fixture.root.path());
     let root = fixture.root.path();
     fs::create_dir_all(root.join("docs/arch")).expect("architecture directory");
     fs::create_dir_all(root.join("docs/spec")).expect("specification directory");
@@ -584,7 +591,7 @@ fn document_fixture(map: Option<&str>, destination: &str) -> Fixture {
 fn census_refuses_uninstalled_docs_prose() {
     for (map, destination) in [(None, ""), (Some("maps/share-map.toml"), "elsewhere/")] {
         let fixture = document_fixture(map, destination);
-        let report = fixture.run();
+        let report = fixture.installations();
         let findings = report["unaccounted"].as_array().expect("findings");
         assert_eq!(findings.len(), 2, "{report}");
         for document in ["docs/arch/example.md", "docs/spec/example.md"] {
@@ -604,7 +611,7 @@ fn census_refuses_uninstalled_docs_prose() {
 fn census_admits_installed_docs_prose() {
     for map in ["maps/share-map.toml", "deploy/tools/maps/documents.toml"] {
         let fixture = document_fixture(Some(map), "");
-        assert_eq!(fixture.run()["unaccounted"], json!([]));
+        assert_eq!(fixture.installations()["unaccounted"], json!([]));
     }
 }
 
@@ -666,12 +673,13 @@ fn census_refuses_invalid_installation_inputs() {
         (r#"["maps/absent.toml"]"#, "map maps/absent.toml:"),
     ] {
         let fixture = Fixture::new();
+        declare_inputs(fixture.root.path());
         let path = fixture.root.path().join("meson.build");
         let source = fs::read_to_string(&path)
             .expect("ledger")
             .replace("\"maps\":[]", &format!("\"maps\":{maps}"));
         fs::write(path, source).expect("invalid declaration");
-        fixture.run_at(fixture.root.path(), Some(error));
+        fixture.invoke(fixture.root.path(), Some(error), true);
     }
 }
 
@@ -702,28 +710,6 @@ fn census_refuses_sideways_source_import() {
         fixture.run()["unaccounted"]
             .to_string()
             .contains("source inclusion violates downward rule:")
-    );
-}
-
-/// Shell release groups must agree with their one Meson version authority.
-/// ´test:integration:census-refuses-shell-group-drift´
-#[test]
-fn census_refuses_shell_group_drift() {
-    let fixture = Fixture::new();
-    let path = fixture.root.path().join("meson.build");
-    let mut source = fs::read_to_string(&path).expect("ledger").replace(
-        "script_version_roster = {\n}",
-        "script_version_roster = {\n  'bin/example': ['', '0.1.0', 'example'],\n}",
-    );
-    let row = json!({"kind":"program","identity":"bin/example","output":"versioned-bin-example",
-        "package":"example","version_authority":"meson.build:script_version_roster","release_group":"wrong",
-        "form":"shell","installation_class":"build","callers":[]});
-    writeln!(source, "\ndependency_ledger += ['''\n{row}\n''']").expect("declaration");
-    fs::write(path, source).expect("ledger");
-    assert!(
-        fixture.run()["unaccounted"]
-            .to_string()
-            .contains("script version authority differs from roster")
     );
 }
 
@@ -759,7 +745,7 @@ fn census_documents_use_evaluated_paths() {
             let fixture = document_fixture(map, "");
             fs::write(fixture.root.path().join("docs/meson.build"), declaration)
                 .expect("Meson expression");
-            let report = fixture.run();
+            let report = fixture.installations();
             let findings = report["unaccounted"].as_array().expect("findings");
             assert_eq!(
                 findings.len(),
@@ -786,9 +772,10 @@ fn census_documents_use_evaluated_paths() {
 #[test]
 fn census_documents_refuse_missing_list() {
     let fixture = Fixture::new();
+    declare_inputs(fixture.root.path());
     let path = fixture.root.path().join("declared-paths.txt");
     fs::remove_file(&path).expect("remove evaluated list");
-    let report = fixture.run_at(fixture.root.path(), Some("docs-prose-unreadable:"));
+    let report = fixture.invoke(fixture.root.path(), Some("docs-prose-unreadable:"), true);
     assert!(
         report["error"]
             .as_str()
@@ -806,6 +793,7 @@ fn census_documents_refuse_missing_list() {
 fn census_documents_refuse_unreadable_list() {
     for directory in [false, true] {
         let fixture = Fixture::new();
+        declare_inputs(fixture.root.path());
         let path = fixture.root.path().join("declared-paths.txt");
         if directory {
             fs::remove_file(&path).expect("remove evaluated list");
@@ -813,7 +801,7 @@ fn census_documents_refuse_unreadable_list() {
         } else {
             fs::write(&path, [0xff]).expect("non-UTF-8 list");
         }
-        let report = fixture.run_at(fixture.root.path(), Some("docs-prose-unreadable:"));
+        let report = fixture.invoke(fixture.root.path(), Some("docs-prose-unreadable:"), true);
         assert!(
             report["error"]
                 .as_str()
@@ -840,10 +828,12 @@ fn census_documents_refuse_invalid_paths() {
         "\n",
     ] {
         let fixture = Fixture::new();
+        declare_inputs(fixture.root.path());
         fs::write(fixture.root.path().join("declared-paths.txt"), path).expect("invalid path");
-        fixture.run_at(
+        fixture.invoke(
             fixture.root.path(),
             Some("docs-prose-unreadable: line 1 is not a normalized relative path in "),
+            true,
         );
     }
 }
@@ -858,7 +848,7 @@ fn census_documents_require_ledger_parent() {
     let fixture = document_fixture(Some("maps/share-map.toml"), "");
     let build = fixture.root.path().join("other-build");
     fs::create_dir(&build).expect("other build");
-    let report = fixture.run_at(&build, Some("docs-prose-unreadable:"));
+    let report = fixture.invoke(&build, Some("docs-prose-unreadable:"), true);
     assert!(
         report["error"]
             .as_str()

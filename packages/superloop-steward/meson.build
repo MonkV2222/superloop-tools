@@ -14,10 +14,3 @@ pkg_superloop_steward_install = []
 pkg_superloop_steward_excluded_rust = []
 pkg_superloop_steward_excluded_prose = []
 pkg_superloop_steward_excluded_toml = []
-
-dependency_ledger += ['''
-{"kind":"program","identity":"bin/superloop-steward","output":"superloop-steward","package":"superloop-steward","version_authority":"packages/superloop-steward/Cargo.toml","form":"rust","installation_class":"bin","cargo_binary":"superloop-steward"}
-{"kind":"program","identity":"infra/steward/transcript-export","source":"infra/steward/transcript-export","output":"versioned-infra-steward-transcript-export","package":"superloop-steward","version_authority":"packages/superloop-steward/Cargo.toml","release_group":"steward","form":"shell","installation_class":"infra"}
-{"kind":"program","identity":"infra/steward/steward-runner","source":"infra/steward/steward-runner","output":"versioned-infra-steward-steward-runner","package":"superloop-steward","version_authority":"packages/superloop-steward/Cargo.toml","release_group":"steward","form":"shell","installation_class":"infra"}
-{"kind":"program","identity":"infra/steward/steward-spool-append","source":"infra/steward/steward-spool-append","output":"versioned-infra-steward-steward-spool-append","package":"superloop-steward","version_authority":"packages/superloop-steward/Cargo.toml","release_group":"steward","form":"shell","installation_class":"infra"}
-''']

@@ -258,18 +258,10 @@ pkg_superloop_lane_prose += files(
   'tests/driver_status/fixtures/README.md',
 )
 
-dependency_ledger += ['''
-{"kind":"program","identity":"bin/superloop-lane","output":"superloop-lane","package":"superloop-lane","version_authority":"packages/superloop-lane/Cargo.toml","form":"rust","installation_class":"bin","cargo_binary":"superloop-lane"}
-{"kind":"program","identity":"libexec/vendor-proxy","output":"vendor-proxy","package":"superloop-lane","version_authority":"packages/superloop-lane/Cargo.toml","form":"rust","installation_class":"libexec","cargo_binary":"superloop-lane-vendor-proxy"}
-{"kind":"program","identity":"libexec/door-ssh","output":"door-ssh","package":"superloop-lane","version_authority":"packages/superloop-lane/Cargo.toml","form":"rust","installation_class":"libexec","cargo_binary":"superloop-lane-door-ssh"}
-{"kind":"program","identity":"libexec/door-service","output":"door-service","package":"superloop-lane","version_authority":"packages/superloop-lane/Cargo.toml","form":"rust","installation_class":"libexec","cargo_binary":"superloop-lane-door-service"}
-{"kind":"program","identity":"libexec/superloop-lane-node-exec","output":"superloop-lane-node-exec","package":"superloop-lane","version_authority":"packages/superloop-lane/Cargo.toml","form":"rust","installation_class":"libexec","cargo_binary":"superloop-lane-node-exec"}
-''']
-
 # Scan the entire workspace release inventory, a superset of lane-linked binaries.
 # The program table supplies both this inventory and the staging targets.
 # Allow time for Cargo to rebuild the unit-test positive control under load.
 test('lane-release-fixture-admission-absent', python,
   args: ['-I', files('tests/test_release_admission.py'), '--root', meson.project_source_root(),
-    '--cargo', cargo.full_path(), '--build', meson.project_build_root()] + workspace_artifacts,
+    '--cargo', cargo.full_path(), '--build', meson.project_build_root() / 'packages/programs'] + workspace_artifacts,
   depends: workspace_build, suite: 'release', timeout: 3600, is_parallel: false)

@@ -38,7 +38,7 @@ if fs.exists(meson.project_source_root() / '.git')
   page_status = run_command(git, '-C', meson.project_source_root(), 'status', '--porcelain', '--untracked-files=all', check: true)
   page_state = page_status.stdout() == '' ? 'clean' : 'dirty'
 endif
-custom_target(
+installed_pages = custom_target(
   'installed-pages',
   output: 'INDEX.md',
   depends: staged['superloop-install'],
@@ -54,11 +54,3 @@ custom_target(
   install_dir: page_dir,
   install_mode: 'rw-r--r--',
 )
-
-dependency_ledger += ['''
-{"kind":"program","identity":"bin/superloop-install","output":"superloop-install","package":"superloop-install","version_authority":"packages/superloop-install/Cargo.toml","form":"rust","installation_class":"bin","cargo_binary":"superloop-install"}
-''']
-
-dependency_ledger += ['''
-{"kind":"installation","route":"native","source":"build:packages/superloop-install/INDEX.md","destination":"@datadir@/superloop-tools/docs/INDEX.md","owner":"TOOLS"}
-''']

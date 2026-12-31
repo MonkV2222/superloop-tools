@@ -14,7 +14,3 @@ pkg_superloop_antigravity_hook_install = []
 pkg_superloop_antigravity_hook_excluded_rust = []
 pkg_superloop_antigravity_hook_excluded_prose = []
 pkg_superloop_antigravity_hook_excluded_toml = []
-
-dependency_ledger += ['''
-{"kind":"program","identity":"libexec/superloop-antigravity-hook","output":"superloop-antigravity-hook","package":"superloop-antigravity-hook","version_authority":"packages/superloop-antigravity-hook/Cargo.toml","form":"rust","installation_class":"libexec","cargo_binary":"superloop-antigravity-hook"}
-''']

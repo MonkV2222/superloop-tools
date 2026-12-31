@@ -28,9 +28,3 @@ pkg_run_worker_excluded_rust = []
 pkg_run_worker_excluded_prose = []
 
 pkg_run_worker_excluded_toml = []
-
-dependency_ledger += ['''
-{"kind":"program","identity":"libexec/worker-run","output":"worker-run","package":"run-worker","version_authority":"packages/run-worker/Cargo.toml","form":"rust","installation_class":"libexec","cargo_binary":"worker-run"}
-{"kind":"installation","route":"native","source":"build:worker-run","destination":"@libexecdir@/superloop/worker-run","owner":"run-worker"}
-{"kind":"installation","route":"native","source":"build:worker-run.build.json","destination":"@datadir@/superloop/build-records/worker-run.build.json","owner":"run-worker"}
-''']

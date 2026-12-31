@@ -1,7 +1,6 @@
 pkg_build_sync_rust = files(
   'src/census.rs',
   'src/census_install.rs',
-  'src/census_programs.rs',
   'src/census_sources.rs',
   'src/lib.rs',
   'src/identity.rs',
@@ -21,14 +20,10 @@ pkg_build_sync_prose = files(
 
 pkg_build_sync_toml = []
 
-pkg_build_sync_install = files('dependency-ledger.jsonl.in')
+pkg_build_sync_install = files('dependency-ledger.jsonl.in', 'installed.txt')
 
 pkg_build_sync_excluded_rust = []
 
 pkg_build_sync_excluded_prose = []
 
 pkg_build_sync_excluded_toml = []
-
-dependency_ledger += ['''
-{"kind":"program","identity":"libexec/build-sync","output":"build-sync","package":"build-sync","version_authority":"packages/build-sync/Cargo.toml","form":"rust","installation_class":"libexec","cargo_binary":"build-sync"}
-''']

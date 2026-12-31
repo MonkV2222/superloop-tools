@@ -70,12 +70,3 @@ pkg_superloop_credential_custody_install = []
 pkg_superloop_credential_custody_excluded_rust = []
 pkg_superloop_credential_custody_excluded_prose = []
 pkg_superloop_credential_custody_excluded_toml = []
-
-# Machine-readable Meson ledger rows.
-dependency_ledger += ['''
-{"kind":"program","identity":"bin/superloop-credential-custody","output":"superloop-credential-custody","package":"superloop-credential-custody","version_authority":"packages/superloop-credential-custody/Cargo.toml","form":"rust","installation_class":"bin","cargo_binary":"superloop-credential-custody"}
-''']
-
-dependency_ledger += ['''
-{"kind":"program","identity":"build/credential-fixture","output":"credential-fixture","package":"superloop-credential-custody","version_authority":"packages/superloop-credential-custody/Cargo.toml","form":"rust","installation_class":"build","cargo_binary":"credential-fixture"}
-''']

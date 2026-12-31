@@ -231,7 +231,7 @@ def build(root, output, cargo, commit, release_tag, resolution):
 if __name__ == "__main__":
     mode, source, *arguments = sys.argv[1:]
     root = Path(source)
-    elif mode == "resolve":
+    if mode == "resolve":
         try:
             resolve(root, arguments)
         except subprocess.CalledProcessError as error:

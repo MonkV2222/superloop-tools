@@ -340,7 +340,11 @@ def test_release_producer_dependencies(builder, source):
         lock.write_text("version = 4\n")
         command = shlex.join([sys.executable, str(source / "packages/build-sync/workspace.py"),
                               "build", str(workspace), str(record), str(cargo), "a" * 40,
-                              "fixture-release", resolution])
+                              "fixture-release", resolution, "fixture"])
+        omitted = subprocess.run(shlex.split(command)[:-1], env=environment,
+                                 capture_output=True, text=True, check=False)
+        require(omitted.returncode != 0 and "missing ['fixture']" in omitted.stderr,
+                "a workspace program missing from the Meson table must refuse")
         # Quote the shell command, then escape Ninja's own dollar expansion.
         target = str(record).replace("$", "$$").replace(" ", "$ ").replace(":", "$:")
         (output / "build.ninja").write_text(

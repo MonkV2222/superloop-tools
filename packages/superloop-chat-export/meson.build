@@ -59,7 +59,3 @@ pkg_superloop_chat_export_excluded_rust = []
 pkg_superloop_chat_export_excluded_prose = []
 
 pkg_superloop_chat_export_excluded_toml = []
-
-dependency_ledger += ['''
-{"kind":"program","identity":"bin/superloop-chat-export","output":"superloop-chat-export","package":"superloop-chat-export","version_authority":"packages/superloop-chat-export/Cargo.toml","form":"rust","installation_class":"bin","cargo_binary":"superloop-chat-export"}
-''']

@@ -75,8 +75,6 @@ esac
             ])
             .arg("--source-root")
             .arg(self.root.path())
-            .arg("--ledger")
-            .arg(self.root.path().join("dependency-ledger.jsonl"))
             .arg("--domain")
             .arg("server")
             .arg(&self.cargo)
@@ -91,7 +89,7 @@ esac
         output_serialized(&mut command)
     }
 
-    fn record_generated(&self) -> Output {
+    fn record_with_row(&self) -> Output {
         let mut command = Command::new(BINARY);
         command
             .args([
@@ -104,6 +102,29 @@ esac
             .arg(self.root.path())
             .arg("--ledger")
             .arg(self.root.path().join("dependency-ledger.jsonl"))
+            .arg("--record")
+            .arg(&self.output)
+            .arg("--producer")
+            .arg(&self.cargo)
+            .args(["--domain", "server"]);
+        output_serialized(&mut command)
+    }
+
+    fn record_generated(&self) -> Output {
+        let mut command = Command::new(BINARY);
+        command
+            .args([
+                "--source-repository",
+                "fixture",
+                "--source-commit",
+                &"a".repeat(40),
+            ])
+            .arg("--source-root")
+            .arg(self.root.path())
+            .args(["--owner", "superloop-run-report"])
+            .args(["--release-group", "superloop-run-report"])
+            .args(["--installed-name", "superloop-run-report"])
+            .args(["--program-version", "0.1.1"])
             .arg("--record")
             .arg(&self.output)
             .arg("--producer")
@@ -128,8 +149,6 @@ esac
             ])
             .arg("--source-root")
             .arg(self.root.path())
-            .arg("--ledger")
-            .arg(self.root.path().join("dependency-ledger.jsonl"))
             .arg("--artifact")
             .arg(&self.artifact)
             .args(["--domain", "server"])
@@ -439,7 +458,23 @@ fn record_mode_writes_generated_record_beside_output() {
         .expect("output metadata")
         .modified()
         .expect("output mtime");
+    let ledger = fixture.root.path().join("dependency-ledger.jsonl");
+    let mut row: serde_json::Value =
+        serde_json::from_slice(&fs::read(&ledger).expect("old row")).expect("program row");
+    row["form"] = serde_json::json!("shell");
+    row["release_group"] = serde_json::json!("superloop-run-report");
+    fs::write(&ledger, row.to_string()).expect("generator row");
+    fs::write(
+        fixture.root.path().join("meson.build"),
+        "script_version_roster = {\n  'build/superloop-run-report': ['packages/superloop-run-report/Cargo.toml', '', 'superloop-run-report'],\n}\n",
+    )
+    .expect("old version table");
+    assert!(fixture.record_with_row().status.success());
+    let legacy = fs::read(fixture.record()).expect("legacy record");
+    fs::remove_file(ledger).expect("remove old input");
+    fs::remove_file(fixture.root.path().join("meson.build")).expect("remove old table");
     let run = fixture.record_generated();
+    assert_eq!(fs::read(fixture.record()).expect("direct record"), legacy);
     assert!(
         run.status.success(),
         "{}",
@@ -632,11 +667,12 @@ fn changed_release_identity_rewrites_record_only() {
 #[test]
 fn unregistered_build_output_preserves_published_bytes() {
     let fixture = Fixture::new();
-    assert!(fixture.sync("reviewed", 0, true).status.success());
+    fs::write(&fixture.output, b"reviewed").expect("generated program");
+    assert!(fixture.record_with_row().status.success());
     let record = fs::read(fixture.record()).expect("record");
     fs::write(fixture.root.path().join("dependency-ledger.jsonl"), "")
         .expect("remove registration");
-    let refused = fixture.sync("unreviewed", 0, true);
+    let refused = fixture.record_with_row();
     assert_eq!(refused.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&refused.stderr).contains("exactly one program identity"));
     assert_eq!(fs::read(&fixture.output).expect("output"), b"reviewed");

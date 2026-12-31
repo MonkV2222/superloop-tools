@@ -11,8 +11,3 @@ pkg_superloop_correspondence_install = []
 pkg_superloop_correspondence_excluded_rust = []
 pkg_superloop_correspondence_excluded_prose = []
 pkg_superloop_correspondence_excluded_toml = []
-
-dependency_ledger += ['''
-{"kind":"program","identity":"bin/superloop-correspondence","output":"superloop-correspondence","package":"superloop-correspondence","version_authority":"packages/superloop-correspondence/Cargo.toml","form":"rust","installation_class":"bin","cargo_binary":"superloop-correspondence"}
-{"kind":"program","identity":"infra/correspondence-watch/correspondence-scan","source":"infra/correspondence-watch/correspondence-scan","output":"versioned-infra-correspondence-watch-correspondence-scan","package":"superloop-correspondence","version_authority":"packages/superloop-correspondence/Cargo.toml","release_group":"correspondence","form":"shell","installation_class":"infra"}
-''']

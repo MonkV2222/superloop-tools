@@ -1,8 +1,7 @@
 #![doc = include_str!("../README.md")]
 
 pub mod census;
-mod census_install;
-mod census_programs;
+pub mod census_install;
 mod census_sources;
 pub mod identity;
 

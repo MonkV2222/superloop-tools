@@ -1,29 +1,44 @@
 project('superloop-tools', version: '0.37.0', meson_version: '>=1.12.0')
 
-# Programs by destination and package. An empty key gives each name its own package.
+# Meson chooses the programs to build and where to install them.
+# Cargo builds the workspace once. Each program travels with its build record.
 programs = {
-  'bin': {
-    '': [
-      'superloop', 'superloop-capture-admit', 'superloop-chat-export', 'superloop-claude-desktop',
-      'superloop-correspondence', 'superloop-credential-custody', 'superloop-gate-submit',
-      'superloop-install', 'superloop-lane', 'superloop-node-status', 'superloop-pack',
-      'superloop-runtime', 'superloop-steward',
-    ],
-    'superloop': ['superloop-mail'],
-  },
-  'libexec': {
-    '': ['build-sync'],
-    'lane-gateway': ['gateway-service'],
-    'run-worker': ['worker-run'],
-    'staff-provision': ['account'],
-    'superloop-lane': ['vendor-proxy', 'door-ssh', 'door-service', 'superloop-lane-node-exec'],
-  },
-  'libexec-private': {'permission-triage': ['permission-triage-assemble', 'permission-triage-topology', 'requests-helper']},
-  'hooks': {
-    '': ['superloop-antigravity-hook', 'superloop-claude-hook'],
-    'permission-triage': ['permission-triage-hook'],
-  },
-  'build': {'': ['superloop-run-report'], 'superloop-credential-custody': ['credential-fixture']},
+  'bin': [
+    'superloop', 'superloop-capture-admit', 'superloop-chat-export', 'superloop-claude-desktop',
+    'superloop-correspondence', 'superloop-credential-custody', 'superloop-gate-submit',
+    'superloop-install', 'superloop-lane', 'superloop-node-status', 'superloop-pack',
+    'superloop-runtime', 'superloop-steward', 'superloop-mail',
+  ],
+  'libexec': [
+    'build-sync', 'gateway-service', 'worker-run', 'account', 'vendor-proxy', 'door-ssh',
+    'door-service', 'superloop-lane-node-exec',
+  ],
+  'libexec-private': [
+    'permission-triage-assemble', 'permission-triage-topology', 'requests-helper',
+  ],
+  'hooks': [
+    'superloop-antigravity-hook', 'superloop-claude-hook', 'permission-triage-hook',
+  ],
+  'build': [
+    'superloop-run-report', 'credential-fixture',
+  ],
+}
+
+# Installed name to package and, when different, Cargo binary.
+program_owners = {
+  'gateway-service': ['lane-gateway'],
+  'permission-triage-assemble': ['permission-triage'],
+  'permission-triage-topology': ['permission-triage'],
+  'permission-triage-hook': ['permission-triage'],
+  'requests-helper': ['permission-triage'],
+  'worker-run': ['run-worker'],
+  'account': ['staff-provision'],
+  'credential-fixture': ['superloop-credential-custody'],
+  'vendor-proxy': ['superloop-lane', 'superloop-lane-vendor-proxy'],
+  'door-ssh': ['superloop-lane', 'superloop-lane-door-ssh'],
+  'door-service': ['superloop-lane', 'superloop-lane-door-service'],
+  'superloop-lane-node-exec': ['superloop-lane'],
+  'superloop-mail': ['superloop'],
 }
 
 git = find_program('git')
@@ -131,7 +146,7 @@ if tools_source_commit == ''
   endif
   tools_source_commit = run_command(git, '-C', meson.project_source_root(), 'rev-parse', 'HEAD', check: true).stdout().strip()
 endif
-build_identity_args = ['--ledger', meson.project_build_root() / 'dependency-ledger.jsonl', '--source-root', meson.project_source_root(), '--source-repository', meson.project_name(), '--source-commit', tools_source_commit]
+build_identity_args = ['--source-root', meson.project_source_root(), '--source-repository', meson.project_name(), '--source-commit', tools_source_commit]
 
 # One compile environment for every deployed binary; staging never invokes Cargo.
 workspace_builder = files('packages/build-sync/workspace.py')
@@ -147,85 +162,7 @@ if fs.exists(meson.project_source_root() / '.git')
     endif
   endif
 endif
-libexec = get_option('libexecdir') / 'superloop'
-destinations = {
-  'bin': get_option('bindir'),
-  'libexec': libexec,
-  'libexec-private': libexec,
-  'hooks': libexec / 'hooks',
-}
-artifacts = {}
-workspace_artifacts = []
-foreach place, packages : programs
-  foreach owner, names : packages
-    foreach name : names
-      package = owner == '' ? name : owner
-      binary = name
-      if package == 'superloop-lane' and not name.startswith('superloop-lane')
-        binary = package + '-' + name
-      endif
-      artifacts += {binary: {'package': package, 'name': name, 'place': place}}
-      workspace_artifacts += 'cargo-' + binary
-    endforeach
-  endforeach
-endforeach
-workspace_environment = environment()
-workspace_environment.set('SUPERLOOP_ACCOUNT_BIN', get_option('prefix') / get_option('libexecdir') / 'superloop' / 'account')
-workspace_environment.set('SUPERLOOP_GATEWAY_SERVICE_BIN', get_option('prefix') / get_option('libexecdir') / 'superloop' / 'gateway-service')
-workspace_environment.set('SUPERLOOP_GATEWAY_REQUESTS_HELPER', get_option('prefix') / get_option('libexecdir') / 'superloop' / 'requests-helper')
-workspace_environment.set('SUPERLOOP_WORKER_RUN_BIN', get_option('prefix') / get_option('libexecdir') / 'superloop' / 'worker-run')
-workspace_environment.set('PERMISSION_TRIAGE_HOOK_BIN', get_option('prefix') / get_option('libexecdir') / 'superloop' / 'hooks' / 'permission-triage-hook')
-workspace_environment.set('PERMISSION_TRIAGE_ADAPTER_BIN', get_option('prefix') / get_option('libexecdir') / 'superloop' / 'hooks' / 'superloop-claude-hook')
-workspace_environment.set('RUN_WORKER_CLAUDE_HOOK_BIN', get_option('prefix') / get_option('libexecdir') / 'superloop' / 'hooks' / 'superloop-claude-hook')
-workspace_environment.set('SUPERLOOP_LANE_REQUESTS_HELPER', get_option('prefix') / get_option('libexecdir') / 'superloop' / 'requests-helper')
-workspace_environment.set('SUPERLOOP_LANE_DATA_DIR', get_option('prefix') / get_option('datadir') / 'superloop' / 'lane')
-workspace_environment.set('SUPERLOOP_LANE_PROXY_BIN', get_option('prefix') / get_option('libexecdir') / 'superloop' / 'vendor-proxy')
-workspace_environment.set('SUPERLOOP_LANE_DOOR_STUB_BIN', get_option('prefix') / get_option('libexecdir') / 'superloop' / 'door-ssh')
-workspace_environment.set('SUPERLOOP_LANE_DOOR_SERVICE_BIN', get_option('prefix') / get_option('libexecdir') / 'superloop' / 'door-service')
-workspace_build = custom_target(
-  'workspace-release',
-  input: workspace_builder + files('Cargo.toml') + workspace_lock,
-  output: ['workspace-build.json'] + workspace_artifacts,
-  depfile: 'workspace-build.d',
-  command: [python, workspace_builder, 'build', meson.project_source_root(), '@OUTPUT0@', cargo, get_option('tools_source_commit'), release_tag, resolution, artifacts.keys()],
-  env: workspace_environment,
-  build_by_default: true,
-  console: true,
-)
-workspace_sync = meson.project_build_root() / 'cargo-build-sync'
-
-staged = {}
-program_manifests = {}
-sync_outputs = []
-foreach binary, program : artifacts
-  name = program['name']
-  place = program['place']
-  install_args = {}
-  if place != 'build'
-    install_args = {
-      'install': true,
-      'install_dir': [destinations[place], get_option('datadir') / 'superloop' / 'build-records'],
-    }
-    if place in ['libexec-private', 'hooks']
-      install_args += {'install_tag': 'harness-private'}
-    endif
-  endif
-  target = custom_target(
-    'sync-' + binary,
-    output: [name, name + '.build.json'],
-    input: workspace_build,
-    command: [
-      find_program('env'), workspace_sync, '--artifact', meson.project_build_root() / 'cargo-' + binary,
-      build_identity_args, '--domain', domain, cargo.full_path(), root_manifest,
-      program['package'], binary, '@OUTPUT0@',
-    ],
-    build_by_default: true,
-    kwargs: install_args,
-  )
-  staged += {name: target}
-  program_manifests += {name: meson.project_source_root() / 'packages' / program['package'] / 'Cargo.toml'}
-  sync_outputs += target
-endforeach
+subdir('packages/programs')
 
 # Typed fixtures are declared by their members; this takes only build definitions and untyped fixture outputs and data.
 excluded_pattern = '(^|/)meson[.](build|options)$|^packages/[^/]+/(src/)?tests/(driver_(claude|codex|follow|status)/)?(fixtures|topology)/(.*/)?([^./]+|[^/]*[.]([^mrt./][^./]*|m|m[^d./][^./]*|md[^./]+|r|r[^s./][^./]*|rs[^./]+|t|t[^o./][^./]*|to|to[^m./][^./]*|tom|tom[^l./][^./]*|toml[^./]+))$'
@@ -301,8 +238,7 @@ foreach path : source_paths
   endif
 endforeach
 
-install_inputs = files(
-)
+install_inputs = []
 
 excluded_subjects = []
 
@@ -323,310 +259,53 @@ subdir('infra')
 prose_files += infra_documents
 install_inputs += infra_kits
 
-subdir('packages/superloop-correspondence')
-rust_files += pkg_superloop_correspondence_rust
-prose_files += pkg_superloop_correspondence_prose
-declaration_files += pkg_superloop_correspondence_toml
-install_inputs += pkg_superloop_correspondence_install
-excluded_subjects += pkg_superloop_correspondence_excluded_rust
-excluded_subjects += pkg_superloop_correspondence_excluded_prose
-excluded_subjects += pkg_superloop_correspondence_excluded_toml
-
-subdir('packages/superloop-steward')
-rust_files += pkg_superloop_steward_rust
-prose_files += pkg_superloop_steward_prose
-declaration_files += pkg_superloop_steward_toml
-install_inputs += pkg_superloop_steward_install
-excluded_subjects += pkg_superloop_steward_excluded_rust
-excluded_subjects += pkg_superloop_steward_excluded_prose
-excluded_subjects += pkg_superloop_steward_excluded_toml
-
-subdir('packages/superloop-node-status')
-rust_files += pkg_superloop_node_status_rust
-prose_files += pkg_superloop_node_status_prose
-declaration_files += pkg_superloop_node_status_toml
-install_inputs += pkg_superloop_node_status_install
-excluded_subjects += pkg_superloop_node_status_excluded_rust
-excluded_subjects += pkg_superloop_node_status_excluded_prose
-excluded_subjects += pkg_superloop_node_status_excluded_toml
-
-subdir('packages/superloop-claude-desktop')
-rust_files += pkg_superloop_claude_desktop_rust
-prose_files += pkg_superloop_claude_desktop_prose
-declaration_files += pkg_superloop_claude_desktop_toml
-install_inputs += pkg_superloop_claude_desktop_install
-excluded_subjects += pkg_superloop_claude_desktop_excluded_rust
-excluded_subjects += pkg_superloop_claude_desktop_excluded_prose
-excluded_subjects += pkg_superloop_claude_desktop_excluded_toml
-
-subdir('packages/build-sync')
-rust_files += pkg_build_sync_rust
-prose_files += pkg_build_sync_prose
-declaration_files += pkg_build_sync_toml
-install_inputs += pkg_build_sync_install
-excluded_subjects += pkg_build_sync_excluded_rust
-excluded_subjects += pkg_build_sync_excluded_prose
-excluded_subjects += pkg_build_sync_excluded_toml
-
-subdir('packages/superloop-chat-export')
-rust_files += pkg_superloop_chat_export_rust
-prose_files += pkg_superloop_chat_export_prose
-declaration_files += pkg_superloop_chat_export_toml
-install_inputs += pkg_superloop_chat_export_install
-excluded_subjects += pkg_superloop_chat_export_excluded_rust
-excluded_subjects += pkg_superloop_chat_export_excluded_prose
-excluded_subjects += pkg_superloop_chat_export_excluded_toml
-
-subdir('packages/superloop-cli-common')
-rust_files += pkg_superloop_cli_common_rust
-prose_files += pkg_superloop_cli_common_prose
-declaration_files += pkg_superloop_cli_common_toml
-install_inputs += pkg_superloop_cli_common_install
-excluded_subjects += pkg_superloop_cli_common_excluded_rust
-excluded_subjects += pkg_superloop_cli_common_excluded_prose
-excluded_subjects += pkg_superloop_cli_common_excluded_toml
-
-subdir('packages/superloop-byte-match')
-subdir('packages/superloop-source-identity')
-rust_files += pkg_superloop_byte_match_rust
-prose_files += pkg_superloop_byte_match_prose
-declaration_files += pkg_superloop_byte_match_toml
-install_inputs += pkg_superloop_byte_match_install
-excluded_subjects += pkg_superloop_byte_match_excluded_rust
-excluded_subjects += pkg_superloop_byte_match_excluded_prose
-excluded_subjects += pkg_superloop_byte_match_excluded_toml
-
-rust_files += pkg_superloop_source_identity_rust
-prose_files += pkg_superloop_source_identity_prose
-declaration_files += pkg_superloop_source_identity_toml
-install_inputs += pkg_superloop_source_identity_install
-excluded_subjects += pkg_superloop_source_identity_excluded_rust
-excluded_subjects += pkg_superloop_source_identity_excluded_prose
-excluded_subjects += pkg_superloop_source_identity_excluded_toml
-
-subdir('packages/superloop-file-publication')
-rust_files += pkg_superloop_file_publication_rust
-prose_files += pkg_superloop_file_publication_prose
-declaration_files += pkg_superloop_file_publication_toml
-install_inputs += pkg_superloop_file_publication_install
-excluded_subjects += pkg_superloop_file_publication_excluded_rust
-excluded_subjects += pkg_superloop_file_publication_excluded_prose
-excluded_subjects += pkg_superloop_file_publication_excluded_toml
-
-subdir('packages/superloop-machine-output')
-rust_files += pkg_superloop_machine_output_rust
-prose_files += pkg_superloop_machine_output_prose
-declaration_files += pkg_superloop_machine_output_toml
-install_inputs += pkg_superloop_machine_output_install
-excluded_subjects += pkg_superloop_machine_output_excluded_rust
-excluded_subjects += pkg_superloop_machine_output_excluded_prose
-excluded_subjects += pkg_superloop_machine_output_excluded_toml
-subdir('packages/superloop-publication-selection')
-rust_files += pkg_superloop_publication_selection_rust
-prose_files += pkg_superloop_publication_selection_prose
-declaration_files += pkg_superloop_publication_selection_toml
-install_inputs += pkg_superloop_publication_selection_install
-excluded_subjects += pkg_superloop_publication_selection_excluded_rust
-excluded_subjects += pkg_superloop_publication_selection_excluded_prose
-excluded_subjects += pkg_superloop_publication_selection_excluded_toml
-
-subdir('packages/superloop-test-support')
-rust_files += pkg_superloop_test_support_rust
-prose_files += pkg_superloop_test_support_prose
-declaration_files += pkg_superloop_test_support_toml
-install_inputs += pkg_superloop_test_support_install
-excluded_subjects += pkg_superloop_test_support_excluded_rust
-excluded_subjects += pkg_superloop_test_support_excluded_prose
-excluded_subjects += pkg_superloop_test_support_excluded_toml
-
-subdir('packages/superloop-execwrap')
-rust_files += pkg_superloop_execwrap_rust
-prose_files += pkg_superloop_execwrap_prose
-declaration_files += pkg_superloop_execwrap_toml
-install_inputs += pkg_superloop_execwrap_install
-excluded_subjects += pkg_superloop_execwrap_excluded_rust
-excluded_subjects += pkg_superloop_execwrap_excluded_prose
-excluded_subjects += pkg_superloop_execwrap_excluded_toml
-
-subdir('packages/lane-gateway')
-rust_files += pkg_lane_gateway_rust
-prose_files += pkg_lane_gateway_prose
-declaration_files += pkg_lane_gateway_toml
-install_inputs += pkg_lane_gateway_install
-excluded_subjects += pkg_lane_gateway_excluded_rust
-excluded_subjects += pkg_lane_gateway_excluded_prose
-excluded_subjects += pkg_lane_gateway_excluded_toml
-
-subdir('packages/superloop-claude-hook')
-rust_files += pkg_superloop_claude_hook_rust
-prose_files += pkg_superloop_claude_hook_prose
-declaration_files += pkg_superloop_claude_hook_toml
-install_inputs += pkg_superloop_claude_hook_install
-excluded_subjects += pkg_superloop_claude_hook_excluded_rust
-excluded_subjects += pkg_superloop_claude_hook_excluded_prose
-excluded_subjects += pkg_superloop_claude_hook_excluded_toml
-
-subdir('packages/superloop-antigravity-hook')
-rust_files += pkg_superloop_antigravity_hook_rust
-prose_files += pkg_superloop_antigravity_hook_prose
-declaration_files += pkg_superloop_antigravity_hook_toml
-install_inputs += pkg_superloop_antigravity_hook_install
-excluded_subjects += pkg_superloop_antigravity_hook_excluded_rust
-excluded_subjects += pkg_superloop_antigravity_hook_excluded_prose
-excluded_subjects += pkg_superloop_antigravity_hook_excluded_toml
-
-subdir('packages/execute-command')
-rust_files += pkg_execute_command_rust
-prose_files += pkg_execute_command_prose
-declaration_files += pkg_execute_command_toml
-install_inputs += pkg_execute_command_install
-excluded_subjects += pkg_execute_command_excluded_rust
-excluded_subjects += pkg_execute_command_excluded_prose
-excluded_subjects += pkg_execute_command_excluded_toml
-
-subdir('packages/request-core')
-rust_files += pkg_request_core_rust
-prose_files += pkg_request_core_prose
-declaration_files += pkg_request_core_toml
-install_inputs += pkg_request_core_install
-excluded_subjects += pkg_request_core_excluded_rust
-excluded_subjects += pkg_request_core_excluded_prose
-excluded_subjects += pkg_request_core_excluded_toml
-
-subdir('packages/session-core')
-rust_files += pkg_session_core_rust
-prose_files += pkg_session_core_prose
-declaration_files += pkg_session_core_toml
-install_inputs += pkg_session_core_install
-excluded_subjects += pkg_session_core_excluded_rust
-excluded_subjects += pkg_session_core_excluded_prose
-excluded_subjects += pkg_session_core_excluded_toml
-
-subdir('packages/lane-lifecycle')
-rust_files += pkg_lane_lifecycle_rust
-prose_files += pkg_lane_lifecycle_prose
-declaration_files += pkg_lane_lifecycle_toml
-install_inputs += pkg_lane_lifecycle_install
-excluded_subjects += pkg_lane_lifecycle_excluded_rust
-excluded_subjects += pkg_lane_lifecycle_excluded_prose
-excluded_subjects += pkg_lane_lifecycle_excluded_toml
-
-subdir('packages/superloop-gate-submit')
-rust_files += pkg_superloop_gate_submit_rust
-prose_files += pkg_superloop_gate_submit_prose
-declaration_files += pkg_superloop_gate_submit_toml
-install_inputs += pkg_superloop_gate_submit_install
-excluded_subjects += pkg_superloop_gate_submit_excluded_rust
-excluded_subjects += pkg_superloop_gate_submit_excluded_prose
-excluded_subjects += pkg_superloop_gate_submit_excluded_toml
-
-subdir('packages/superloop-capture-admit')
-subdir('packages/superloop-credential-custody')
-rust_files += pkg_superloop_capture_admit_rust
-rust_files += pkg_superloop_credential_custody_rust
-prose_files += pkg_superloop_capture_admit_prose
-prose_files += pkg_superloop_credential_custody_prose
-declaration_files += pkg_superloop_capture_admit_toml
-declaration_files += pkg_superloop_credential_custody_toml
-install_inputs += pkg_superloop_capture_admit_install
-install_inputs += pkg_superloop_credential_custody_install
-excluded_subjects += pkg_superloop_capture_admit_excluded_rust
-excluded_subjects += pkg_superloop_credential_custody_excluded_rust
-excluded_subjects += pkg_superloop_capture_admit_excluded_prose
-excluded_subjects += pkg_superloop_credential_custody_excluded_prose
-excluded_subjects += pkg_superloop_capture_admit_excluded_toml
-excluded_subjects += pkg_superloop_credential_custody_excluded_toml
-
-subdir('packages/loop-home')
-rust_files += pkg_loop_home_rust
-prose_files += pkg_loop_home_prose
-declaration_files += pkg_loop_home_toml
-install_inputs += pkg_loop_home_install
-excluded_subjects += pkg_loop_home_excluded_rust
-excluded_subjects += pkg_loop_home_excluded_prose
-excluded_subjects += pkg_loop_home_excluded_toml
-
-subdir('packages/superloop')
-rust_files += pkg_superloop_rust
-prose_files += pkg_superloop_prose
-declaration_files += pkg_superloop_toml
-install_inputs += pkg_superloop_install
-excluded_subjects += pkg_superloop_excluded_rust
-excluded_subjects += pkg_superloop_excluded_prose
-excluded_subjects += pkg_superloop_excluded_toml
-
-subdir('packages/permission-triage')
-rust_files += pkg_permission_triage_rust
-prose_files += pkg_permission_triage_prose
-declaration_files += pkg_permission_triage_toml
-install_inputs += pkg_permission_triage_install
-excluded_subjects += pkg_permission_triage_excluded_rust
-excluded_subjects += pkg_permission_triage_excluded_prose
-excluded_subjects += pkg_permission_triage_excluded_toml
-
-subdir('packages/superloop-pack')
-rust_files += pkg_superloop_pack_rust
-prose_files += pkg_superloop_pack_prose
-declaration_files += pkg_superloop_pack_toml
-install_inputs += pkg_superloop_pack_install
-excluded_subjects += pkg_superloop_pack_excluded_rust
-excluded_subjects += pkg_superloop_pack_excluded_prose
-excluded_subjects += pkg_superloop_pack_excluded_toml
-
-subdir('packages/superloop-install')
-rust_files += pkg_superloop_install_rust
-prose_files += pkg_superloop_install_prose
-declaration_files += pkg_superloop_install_toml
-install_inputs += pkg_superloop_install_install
-excluded_subjects += pkg_superloop_install_excluded_rust
-excluded_subjects += pkg_superloop_install_excluded_prose
-excluded_subjects += pkg_superloop_install_excluded_toml
-
-subdir('packages/superloop-run-report')
-rust_files += pkg_superloop_run_report_rust
-prose_files += pkg_superloop_run_report_prose
-declaration_files += pkg_superloop_run_report_toml
-install_inputs += pkg_superloop_run_report_install
-excluded_subjects += pkg_superloop_run_report_excluded_rust
-excluded_subjects += pkg_superloop_run_report_excluded_prose
-excluded_subjects += pkg_superloop_run_report_excluded_toml
-
-subdir('packages/superloop-runtime')
-rust_files += pkg_superloop_runtime_rust
-prose_files += pkg_superloop_runtime_prose
-declaration_files += pkg_superloop_runtime_toml
-install_inputs += pkg_superloop_runtime_install
-excluded_subjects += pkg_superloop_runtime_excluded_rust
-excluded_subjects += pkg_superloop_runtime_excluded_prose
-excluded_subjects += pkg_superloop_runtime_excluded_toml
-
-subdir('packages/run-worker')
-rust_files += pkg_run_worker_rust
-prose_files += pkg_run_worker_prose
-declaration_files += pkg_run_worker_toml
-install_inputs += pkg_run_worker_install
-excluded_subjects += pkg_run_worker_excluded_rust
-excluded_subjects += pkg_run_worker_excluded_prose
-excluded_subjects += pkg_run_worker_excluded_toml
-
-subdir('packages/staff-provision')
-rust_files += pkg_staff_provision_rust
-prose_files += pkg_staff_provision_prose
-declaration_files += pkg_staff_provision_toml
-install_inputs += pkg_staff_provision_install
-excluded_subjects += pkg_staff_provision_excluded_rust
-excluded_subjects += pkg_staff_provision_excluded_prose
-excluded_subjects += pkg_staff_provision_excluded_toml
-
-subdir('packages/superloop-lane')
-rust_files += pkg_superloop_lane_rust
-prose_files += pkg_superloop_lane_prose
-declaration_files += pkg_superloop_lane_toml
-install_inputs += pkg_superloop_lane_install
+foreach member : [
+  'superloop-correspondence',
+  'superloop-steward',
+  'superloop-node-status',
+  'superloop-claude-desktop',
+  'build-sync',
+  'superloop-chat-export',
+  'superloop-cli-common',
+  'superloop-byte-match',
+  'superloop-source-identity',
+  'superloop-file-publication',
+  'superloop-machine-output',
+  'superloop-publication-selection',
+  'superloop-test-support',
+  'superloop-execwrap',
+  'lane-gateway',
+  'superloop-claude-hook',
+  'superloop-antigravity-hook',
+  'execute-command',
+  'request-core',
+  'session-core',
+  'lane-lifecycle',
+  'superloop-gate-submit',
+  'superloop-capture-admit',
+  'superloop-credential-custody',
+  'loop-home',
+  'superloop',
+  'permission-triage',
+  'superloop-pack',
+  'superloop-install',
+  'superloop-run-report',
+  'superloop-runtime',
+  'run-worker',
+  'staff-provision',
+  'superloop-lane',
+]
+  subdir('packages' / member)
+  key = 'pkg_' + member.replace('-', '_') + '_'
+  rust_files += get_variable(key + 'rust')
+  prose_files += get_variable(key + 'prose')
+  declaration_files += get_variable(key + 'toml')
+  install_inputs += get_variable(key + 'install')
+  foreach kind : ['rust', 'prose', 'toml']
+    excluded_subjects += get_variable(key + 'excluded_' + kind)
+  endforeach
+endforeach
 install_inputs += pkg_superloop_lane_probe
-excluded_subjects += pkg_superloop_lane_excluded_rust
-excluded_subjects += pkg_superloop_lane_excluded_prose
-excluded_subjects += pkg_superloop_lane_excluded_toml
 
 declared_files = prose_files + rust_files + declaration_files + install_inputs + workspace_builder
 
@@ -728,67 +407,18 @@ test('release-python-docstring-carrier', python,
   args: ['-I', '-B', '-m', 'unittest', 'discover', '-s', meson.project_source_root() / 'ci', '-p', 'test_docstring_carrier.py'],
   suite: 'release', timeout: 900)
 test('release-census', pinned_linter, args: ['census', '--root', meson.project_source_root(), '--declared', declared_list, '--excluded', excluded_list, '--pattern', excluded_pattern], suite: 'release', timeout: 900)
-# Installed identity is the key; distinct private and hook destinations may share a basename.
-rust_version_roster = {
-  'bin/superloop-runtime': 'superloop-runtime',
-  'libexec/build-sync': 'build-sync',
-  'bin/superloop-chat-export': 'superloop-chat-export',
-  'libexec/gateway-service': 'gateway-service',
-  'bin/superloop-capture-admit': 'superloop-capture-admit',
-  'build/credential-fixture': 'credential-fixture',
-  'bin/superloop-credential-custody': 'superloop-credential-custody',
-  'bin/superloop-gate-submit': 'superloop-gate-submit',
-  'bin/superloop': 'superloop',
-  'bin/superloop-mail': 'superloop-mail',
-  'libexec/permission-triage-assemble': 'permission-triage-assemble',
-  'libexec/permission-triage-topology': 'permission-triage-topology',
-  'libexec/permission-triage-hook': 'permission-triage-hook',
-  'libexec/requests-helper': 'requests-helper',
-  'bin/superloop-pack': 'superloop-pack',
-  'bin/superloop-install': 'superloop-install',
-  'build/superloop-run-report': 'superloop-run-report',
-  'libexec/worker-run': 'worker-run',
-  'libexec/account': 'account',
-  'bin/superloop-claude-desktop': 'superloop-claude-desktop',
-  'libexec/superloop-claude-hook': 'superloop-claude-hook',
-  'libexec/superloop-antigravity-hook': 'superloop-antigravity-hook',
-  'bin/superloop-correspondence': 'superloop-correspondence',
-  'bin/superloop-lane': 'superloop-lane',
-  'libexec/vendor-proxy': 'vendor-proxy',
-  'libexec/door-ssh': 'door-ssh',
-  'libexec/door-service': 'door-service',
-  'libexec/superloop-lane-node-exec': 'superloop-lane-node-exec',
-  'bin/superloop-node-status': 'superloop-node-status',
-  'bin/superloop-steward': 'superloop-steward',
-}
-assert(rust_version_roster.keys().length() == sync_outputs.length(), 'version roster must cover every synced Rust program')
-version_seen = []
-foreach identity, path : rust_version_roster
-  matched = false
-  foreach synced : sync_outputs
-    binary = synced[0]
-    if fs.relative_to(binary.full_path(), meson.project_build_root()) == path
-      assert(not matched and not version_seen.contains(path), 'duplicate version roster output: ' + path)
-      matched = true
-      version_seen += path
-      package_manifest = program_manifests[fs.name(path)]
-      version_args = [version_smoke_checker[0], '--manifest', package_manifest, '--installed-name', fs.name(identity), '--binary', binary, '--record', synced[1], '--record-commit', tools_source_commit, '--repository', meson.project_name()]
-      if identity == 'bin/superloop-lane'
-        version_args += ['--commit', lane_source_commit]
-      endif
-      test('version-' + identity.replace('/', '-'), python, args: version_args, depends: synced, suite: 'release', timeout: 900)
-    endif
-  endforeach
-  assert(matched, 'version roster names an absent output: ' + path)
+foreach name, synced : staged
+  class = program_classes[name]
+  version_args = [
+    version_smoke_checker[0], '--manifest', program_manifests[name], '--installed-name', name,
+    '--binary', synced[0], '--record', synced[1], '--record-commit', tools_source_commit,
+    '--repository', meson.project_name(),
+  ]
+  if name == 'superloop-lane'
+    version_args += ['--commit', lane_source_commit]
+  endif
+  test('version-' + class + '-' + name, python, args: version_args, depends: synced, suite: 'release', timeout: 900)
 endforeach
-
-server_kit_programs = {
-  'infra/steward/transcript-export': 'server-steward',
-  'infra/steward/steward-runner': 'server-steward',
-  'infra/steward/steward-spool-append': 'server-steward',
-  'infra/correspondence-watch/correspondence-scan': 'server-correspondence',
-  'infra/cargo-clean/target-clean': 'server-target-clean',
-}
 
 steward_projects_root = get_option('steward_projects_root')
 assert(not get_option('server_kits') or steward_projects_root != '', 'server_kits requires -Dsteward_projects_root=PATH')
@@ -799,22 +429,27 @@ endif
 # Escape the configured path for the exporter's double-quoted shell literal.
 steward_projects_root_shell = steward_projects_root.replace('\\', '\\\\').replace('"', '\\"').replace('$', '\\$').replace('`', '\\`')
 
-# Shell-only groups own the explicit version here; Rust groups read their manifest.
-script_version_roster = {
-  'libexec/gateway-runner': ['packages/lane-gateway/Cargo.toml', '', 'lane-gateway'],
-  'infra/steward/transcript-export': ['packages/superloop-steward/Cargo.toml', '', 'steward'],
-  'infra/cargo-clean/target-clean': ['', '0.1.0', 'cargo-clean'],
-  'infra/correspondence-watch/correspondence-scan': ['packages/superloop-correspondence/Cargo.toml', '', 'correspondence'],
-  'infra/steward/steward-runner': ['packages/superloop-steward/Cargo.toml', '', 'steward'],
-  'infra/steward/steward-spool-append': ['packages/superloop-steward/Cargo.toml', '', 'steward'],
-  'infra/gate/run-slot.sh': ['', '0.1.0', 'gate-slot'],
+# The installed identity names the build record. A package supplies the version
+# unless the script has its own release. An empty tag means build only.
+scripts = {
+  'libexec/gateway-runner': ['lane-gateway', 'lane-gateway', '', 'runtime'],
+  'infra/steward/transcript-export': ['superloop-steward', 'steward', '', 'server-steward'],
+  'infra/cargo-clean/target-clean': ['cargo-clean', 'cargo-clean', '0.1.0', 'server-target-clean'],
+  'infra/correspondence-watch/correspondence-scan': ['superloop-correspondence', 'correspondence', '', 'server-correspondence'],
+  'infra/steward/steward-runner': ['superloop-steward', 'steward', '', 'server-steward'],
+  'infra/steward/steward-spool-append': ['superloop-steward', 'steward', '', 'server-steward'],
+  'infra/gate/run-slot.sh': ['gate-slot', 'gate-slot', '0.1.0', ''],
 }
-script_sources = {'libexec/gateway-runner': 'packages/lane-gateway/gateway-runner'}
-foreach identity, authority : script_version_roster
-  source = script_sources.get(identity, identity)
-  script_version = authority[1]
-  if authority[0] != ''
-    script_version = run_command(python, '-c', 'import sys,tomllib; v=tomllib.load(open(sys.argv[1], "rb"))["package"]["version"]; print(tomllib.load(open(sys.argv[2], "rb"))["workspace"]["package"]["version"] if v == {"workspace": True} else v)', files(authority[0]), root_manifest, check: true).stdout().strip()
+script_records = []
+foreach identity, script : scripts
+  source = identity == 'libexec/gateway-runner' ? 'packages/lane-gateway/gateway-runner' : identity
+  package = script[0]
+  release_group = script[1]
+  script_version = script[2]
+  tag = script[3]
+  if script_version == ''
+    manifest = files('packages' / package / 'Cargo.toml')
+    script_version = run_command(python, '-c', 'import sys,tomllib; v=tomllib.load(open(sys.argv[1], "rb"))["package"]["version"]; print(tomllib.load(open(sys.argv[2], "rb"))["workspace"]["package"]["version"] if v == {"workspace": True} else v)', manifest, root_manifest, check: true).stdout().strip()
   endif
   config = configuration_data()
   config.set('VERSION', script_version)
@@ -823,19 +458,23 @@ foreach identity, authority : script_version_roster
   config.set('PRIVATE_DIR', get_option('prefix') / get_option('libexecdir') / 'superloop')
   output_name = 'versioned-' + identity.replace('/', '-')
   program = configure_file(input: source, output: output_name, configuration: config)
+  installed = tag == 'runtime' or (tag != '' and get_option('server_kits'))
   record = custom_target('record-' + output_name,
     input: program, output: output_name + '.build.json',
-    command: [find_program('env'), staged['build-sync'][0].full_path(), build_identity_args, '--domain', domain, '--record', '@INPUT@', '--producer', meson_program.full_path()],
+    command: [find_program('env'), staged['build-sync'][0].full_path(), build_identity_args, '--domain', domain, '--record', '@INPUT@',
+      '--owner', package, '--release-group', release_group, '--program-version', script_version,
+      '--installed-name', fs.name(source), '--producer', meson_program.full_path()],
     depends: staged['build-sync'], build_by_default: true,
-    install: source == 'packages/lane-gateway/gateway-runner' or (get_option('server_kits') and source in server_kit_programs),
+    install: installed,
     install_dir: get_option('datadir') / 'superloop' / 'build-records',
-    install_tag: server_kit_programs.get(source, 'runtime'))
-  if source == 'packages/lane-gateway/gateway-runner' or (get_option('server_kits') and source in server_kit_programs)
+    install_tag: tag)
+  if installed
+    script_records += [record]
     install_data(program, install_dir: get_option('libexecdir') / 'superloop',
-      rename: fs.name(source), install_mode: 'rwxr-xr-x', install_tag: server_kit_programs.get(source, 'runtime'))
+      rename: fs.name(source), install_mode: 'rwxr-xr-x', install_tag: tag)
   endif
   test('version-' + source.replace('/', '-'), python,
-    args: [version_smoke_checker[0], '--binary', program, '--installed-name', fs.name(source), '--expected-version', script_version, '--release-group', authority[2], '--record', record, '--record-commit', tools_source_commit, '--repository', meson.project_name()],
+    args: [version_smoke_checker[0], '--binary', program, '--installed-name', fs.name(source), '--expected-version', script_version, '--release-group', release_group, '--record', record, '--record-commit', tools_source_commit, '--repository', meson.project_name()],
     depends: record, suite: 'release', timeout: 900)
 endforeach
 
@@ -870,123 +509,16 @@ install_data('infra/codex-publish/superloop-codex-publish@.timer',
   install_dir: get_option('datadir') / 'superloop-tools' / 'systemd' / 'user', install_tag: 'runtime')
 
 # Staging targets share one workspace build and retain the declared installed names.
-alias_target('binary-syncs', sync_outputs)
+alias_target('binary-syncs', staged.values())
 
 test('cargo-fmt', cargo_fmt, args: ['--all', '--check'], suite: 'cargo', workdir: meson.project_source_root(), timeout: 900, is_parallel: false)
 test('cargo-clippy', cargo, args: ['clippy', '--workspace', '--all-targets', '--locked', '--', '-D', 'warnings'], suite: 'cargo', workdir: meson.project_source_root(), timeout: 3600, is_parallel: false)
 test('cargo-test', cargo, args: ['test', '--profile', 'gate', '--workspace', '--locked', '--no-fail-fast'], env: {'SUPERLOOP_TEST_BINARY': staged['superloop'][0].full_path(), 'SUPERLOOP_TEST_CLAUDE_HOOK': staged['superloop-claude-hook'][0].full_path(), 'SUPERLOOP_TEST_ANTIGRAVITY_HOOK': staged['superloop-antigravity-hook'][0].full_path(), 'RUNTIME_TEST_BINARY': staged['superloop-runtime'][0].full_path(), 'STEWARD_TEST_EXPORTER': meson.project_build_root() / 'versioned-infra-steward-transcript-export', 'PUBLIC_PACK_TEST_LINTER': pinned_linter.full_path(), 'SUPERLOOP_TEST_REQUESTS_HELPER': staged['requests-helper'][0].full_path()}, depends: [staged['requests-helper'], staged['superloop'], staged['superloop-claude-hook'], staged['superloop-antigravity-hook'], staged['superloop-runtime'], staged['superloop-lane']], suite: 'cargo', workdir: meson.project_source_root(), timeout: 7200, is_parallel: false)
 
 dependency_ledger += ['''
-{"kind":"installation","route":"native","source":"source:docs/shared/CONTRIBUTING.md","destination":"@datadir@/superloop-tools/docs/shared/CONTRIBUTING.md","owner":"TOOLS"}
-{"kind":"installation","route":"native","source":"source:docs/spec/worker-contracts.md","destination":"@datadir@/superloop-tools/docs/spec/worker-contracts.md","owner":"TOOLS"}
-{"kind":"installation","route":"native","source":"source:docs/spec/command-contracts.md","destination":"@datadir@/superloop-tools/docs/spec/command-contracts.md","owner":"TOOLS"}
-{"kind":"installation","route":"native","source":"source:docs/spec/build-contracts.md","destination":"@datadir@/superloop-tools/docs/spec/build-contracts.md","owner":"TOOLS"}
-{"kind":"installation","route":"native","source":"source:docs/spec/executable-contracts.md","destination":"@datadir@/superloop-tools/docs/spec/executable-contracts.md","owner":"TOOLS"}
-{"kind":"installation","route":"native","source":"source:docs/spec/collection-journal.md","destination":"@datadir@/superloop-tools/docs/spec/collection-journal.md","owner":"TOOLS"}
-{"kind":"installation","route":"native","source":"source:docs/spec/request-store-concurrency.md","destination":"@datadir@/superloop-tools/docs/spec/request-store-concurrency.md","owner":"TOOLS"}
-{"kind":"installation-inputs","owner":"TOOLS","maps":[],"document_roots":["docs/spec"]}
-{"kind":"program","identity":"infra/cargo-clean/target-clean","source":"infra/cargo-clean/target-clean","output":"versioned-infra-cargo-clean-target-clean","package":"cargo-clean","version_authority":"meson.build:script_version_roster","release_group":"cargo-clean","form":"shell","installation_class":"infra"}
-{"kind":"program","identity":"infra/gate/run-slot.sh","source":"infra/gate/run-slot.sh","output":"versioned-infra-gate-run-slot.sh","package":"gate-slot","version_authority":"meson.build:script_version_roster","release_group":"gate-slot","form":"shell","installation_class":"infra"}
-{"kind":"installation","route":"native","source":"build:superloop-chat-export","destination":"@bindir@/superloop-chat-export","owner":"superloop-chat-export"}
-{"kind":"installation","route":"native","source":"build:superloop-chat-export.build.json","destination":"@datadir@/superloop/build-records/superloop-chat-export.build.json","owner":"superloop-chat-export"}
-{"kind":"installation","route":"native","source":"build:superloop-gate-submit","destination":"@bindir@/superloop-gate-submit","owner":"superloop-gate-submit"}
-{"kind":"installation","route":"native","source":"build:superloop-gate-submit.build.json","destination":"@datadir@/superloop/build-records/superloop-gate-submit.build.json","owner":"superloop-gate-submit"}
-{"kind":"installation","route":"native","source":"build:superloop-correspondence","destination":"@bindir@/superloop-correspondence","owner":"superloop-correspondence"}
-{"kind":"installation","route":"native","source":"build:superloop-correspondence.build.json","destination":"@datadir@/superloop/build-records/superloop-correspondence.build.json","owner":"superloop-correspondence"}
-{"kind":"installation","route":"native","source":"build:superloop-steward","destination":"@bindir@/superloop-steward","owner":"superloop-steward"}
-{"kind":"installation","route":"native","source":"build:superloop-steward.build.json","destination":"@datadir@/superloop/build-records/superloop-steward.build.json","owner":"superloop-steward"}
-{"kind":"installation","route":"native","source":"build:superloop-node-status","destination":"@bindir@/superloop-node-status","owner":"superloop-node-status"}
-{"kind":"installation","route":"native","source":"build:superloop-node-status.build.json","destination":"@datadir@/superloop/build-records/superloop-node-status.build.json","owner":"superloop-node-status"}
-{"kind":"installation","route":"native","source":"source:packages/superloop-node-status/data/superloop-node-storage.service.in","destination":"@datadir@/superloop/node-status/superloop-node-storage.service.in","owner":"superloop-node-status"}
-{"kind":"installation","route":"native","source":"source:packages/superloop-node-status/data/superloop-node-storage.timer.in","destination":"@datadir@/superloop/node-status/superloop-node-storage.timer.in","owner":"superloop-node-status"}
-{"kind":"installation","route":"native","source":"build:superloop-claude-desktop","destination":"@bindir@/superloop-claude-desktop","owner":"superloop-claude-desktop"}
-{"kind":"installation","route":"native","source":"build:superloop-claude-desktop.build.json","destination":"@datadir@/superloop/build-records/superloop-claude-desktop.build.json","owner":"superloop-claude-desktop"}
-{"kind":"installation","route":"native","source":"build:superloop-claude-hook","destination":"@libexecdir@/superloop/hooks/superloop-claude-hook","owner":"superloop-claude-hook"}
-{"kind":"installation","route":"native","source":"build:permission-triage-hook","destination":"@libexecdir@/superloop/hooks/permission-triage-hook","owner":"permission-triage"}
-{"kind":"installation","route":"native","source":"build:requests-helper","destination":"@libexecdir@/superloop/requests-helper","owner":"permission-triage"}
-{"kind":"installation","route":"native","source":"build:vendor-proxy","destination":"@libexecdir@/superloop/vendor-proxy","owner":"superloop-lane"}
-{"kind":"installation","route":"native","source":"build:door-ssh","destination":"@libexecdir@/superloop/door-ssh","owner":"superloop-lane"}
-{"kind":"installation","route":"native","source":"build:door-service","destination":"@libexecdir@/superloop/door-service","owner":"superloop-lane"}
-{"kind":"installation","route":"native","source":"build:superloop-lane-node-exec","destination":"@libexecdir@/superloop/superloop-lane-node-exec","owner":"superloop-lane"}
-{"kind":"installation","route":"native","source":"source:packages/superloop-lane/data/Containerfile","destination":"@datadir@/superloop/lane/Containerfile","owner":"superloop-lane"}
-{"kind":"installation","route":"native","source":"source:packages/superloop-lane/data/box-init","destination":"@datadir@/superloop/lane/box-init","owner":"superloop-lane"}
-{"kind":"installation","route":"native","source":"source:packages/superloop-lane/data/claude-settings.json","destination":"@datadir@/superloop/lane/claude-settings.json","owner":"superloop-lane"}
-{"kind":"installation","route":"native","source":"source:packages/superloop-lane/data/vendor-proxy.service.in","destination":"@datadir@/superloop/lane/vendor-proxy.service.in","owner":"superloop-lane"}
-{"kind":"installation","route":"native","source":"source:packages/superloop-lane/data/worker.service.in","destination":"@datadir@/superloop/lane/worker.service.in","owner":"superloop-lane"}
-{"kind":"installation","route":"native","source":"source:packages/superloop-lane/data/codex-config.toml","destination":"@datadir@/superloop/lane/codex-config.toml","owner":"superloop-lane"}
-{"kind":"installation","route":"native","source":"source:packages/superloop-lane/data/worker-AGENTS.md","destination":"@datadir@/superloop/lane/worker-AGENTS.md","owner":"superloop-lane"}
-{"kind":"installation","route":"native","source":"build:superloop-claude-hook.build.json","destination":"@datadir@/superloop/build-records/superloop-claude-hook.build.json","owner":"superloop-claude-hook"}
-{"kind":"installation","route":"native","source":"build:permission-triage-hook.build.json","destination":"@datadir@/superloop/build-records/permission-triage-hook.build.json","owner":"permission-triage"}
-{"kind":"installation","route":"native","source":"build:requests-helper.build.json","destination":"@datadir@/superloop/build-records/requests-helper.build.json","owner":"permission-triage"}
-{"kind":"installation","route":"native","source":"build:vendor-proxy.build.json","destination":"@datadir@/superloop/build-records/vendor-proxy.build.json","owner":"superloop-lane"}
-{"kind":"installation","route":"native","source":"build:door-ssh.build.json","destination":"@datadir@/superloop/build-records/door-ssh.build.json","owner":"superloop-lane"}
-{"kind":"installation","route":"native","source":"build:door-service.build.json","destination":"@datadir@/superloop/build-records/door-service.build.json","owner":"superloop-lane"}
-{"kind":"installation","route":"native","source":"build:superloop-lane-node-exec.build.json","destination":"@datadir@/superloop/build-records/superloop-lane-node-exec.build.json","owner":"superloop-lane"}
-{"kind":"installation","route":"native","source":"build:superloop-lane","destination":"@bindir@/superloop-lane","owner":"superloop-lane"}
-{"kind":"installation","route":"native","source":"build:superloop-lane.build.json","destination":"@datadir@/superloop/build-records/superloop-lane.build.json","owner":"superloop-lane"}
-{"kind":"installation","route":"native","source":"build:superloop-install","destination":"@bindir@/superloop-install","owner":"superloop-install"}
-{"kind":"installation","route":"native","source":"build:superloop-install.build.json","destination":"@datadir@/superloop/build-records/superloop-install.build.json","owner":"superloop-install"}
-{"kind":"installation","route":"native","source":"build:superloop-pack","destination":"@bindir@/superloop-pack","owner":"superloop-pack"}
-{"kind":"installation","route":"native","source":"build:superloop-pack.build.json","destination":"@datadir@/superloop/build-records/superloop-pack.build.json","owner":"superloop-pack"}
-{"kind":"installation","route":"native","source":"build:build-sync","destination":"@libexecdir@/superloop/build-sync","owner":"build-sync"}
-{"kind":"installation","route":"native","source":"build:build-sync.build.json","destination":"@datadir@/superloop/build-records/build-sync.build.json","owner":"build-sync"}
-{"kind":"installation","route":"native","source":"build:permission-triage-topology","destination":"@libexecdir@/superloop/permission-triage-topology","owner":"permission-triage"}
-{"kind":"installation","route":"native","source":"build:permission-triage-topology.build.json","destination":"@datadir@/superloop/build-records/permission-triage-topology.build.json","owner":"permission-triage"}
-{"kind":"installation","route":"native","source":"build:permission-triage-assemble","destination":"@libexecdir@/superloop/permission-triage-assemble","owner":"permission-triage"}
-{"kind":"installation","route":"native","source":"build:permission-triage-assemble.build.json","destination":"@datadir@/superloop/build-records/permission-triage-assemble.build.json","owner":"permission-triage"}
-{"kind":"installation","route":"native","source":"build:versioned-infra-steward-transcript-export","destination":"@libexecdir@/superloop/transcript-export","owner":"superloop-steward","when_option":"server_kits"}
-{"kind":"installation","route":"native","source":"build:versioned-infra-steward-transcript-export.build.json","destination":"@datadir@/superloop/build-records/versioned-infra-steward-transcript-export.build.json","owner":"superloop-steward","when_option":"server_kits"}
-{"kind":"installation","route":"native","source":"build:versioned-infra-steward-steward-runner","destination":"@libexecdir@/superloop/steward-runner","owner":"superloop-steward","when_option":"server_kits"}
-{"kind":"installation","route":"native","source":"build:versioned-infra-steward-steward-runner.build.json","destination":"@datadir@/superloop/build-records/versioned-infra-steward-steward-runner.build.json","owner":"superloop-steward","when_option":"server_kits"}
-{"kind":"installation","route":"native","source":"build:versioned-infra-steward-steward-spool-append","destination":"@libexecdir@/superloop/steward-spool-append","owner":"superloop-steward","when_option":"server_kits"}
-{"kind":"installation","route":"native","source":"build:versioned-infra-steward-steward-spool-append.build.json","destination":"@datadir@/superloop/build-records/versioned-infra-steward-steward-spool-append.build.json","owner":"superloop-steward","when_option":"server_kits"}
-{"kind":"installation","route":"native","source":"build:versioned-infra-correspondence-watch-correspondence-scan","destination":"@libexecdir@/superloop/correspondence-scan","owner":"superloop-correspondence","when_option":"server_kits"}
-{"kind":"installation","route":"native","source":"build:versioned-infra-correspondence-watch-correspondence-scan.build.json","destination":"@datadir@/superloop/build-records/versioned-infra-correspondence-watch-correspondence-scan.build.json","owner":"superloop-correspondence","when_option":"server_kits"}
-{"kind":"installation","route":"native","source":"build:versioned-infra-cargo-clean-target-clean","destination":"@libexecdir@/superloop/target-clean","owner":"cargo-clean","when_option":"server_kits"}
-{"kind":"installation","route":"native","source":"build:versioned-infra-cargo-clean-target-clean.build.json","destination":"@datadir@/superloop/build-records/versioned-infra-cargo-clean-target-clean.build.json","owner":"cargo-clean","when_option":"server_kits"}
-{"kind":"installation","route":"native","source":"build:superloop-steward.service","destination":"@system_unitdir@/superloop-steward.service","owner":"superloop-steward","when_option":"server_kits"}
-{"kind":"installation","route":"native","source":"build:superloop-steward.timer","destination":"@system_unitdir@/superloop-steward.timer","owner":"superloop-steward","when_option":"server_kits"}
-{"kind":"installation","route":"native","source":"build:superloop-correspondence-scan.service","destination":"@system_unitdir@/superloop-correspondence-scan.service","owner":"superloop-correspondence","when_option":"server_kits"}
-{"kind":"installation","route":"native","source":"build:superloop-correspondence-scan.timer","destination":"@system_unitdir@/superloop-correspondence-scan.timer","owner":"superloop-correspondence","when_option":"server_kits"}
-{"kind":"installation","route":"native","source":"build:superloop-target-clean@.service","destination":"@system_unitdir@/superloop-target-clean@.service","owner":"cargo-clean","when_option":"server_kits"}
-{"kind":"installation","route":"native","source":"build:superloop-target-clean@.timer","destination":"@system_unitdir@/superloop-target-clean@.timer","owner":"cargo-clean","when_option":"server_kits"}
-{"kind":"installation","route":"native","source":"build:superloop-codex-publish@.service","destination":"@datadir@/superloop-tools/systemd/user/superloop-codex-publish@.service","owner":"superloop-lane"}
-{"kind":"installation","route":"native","source":"build:superloop-codex-publish-notice@.service","destination":"@datadir@/superloop-tools/systemd/user/superloop-codex-publish-notice@.service","owner":"superloop-lane"}
-{"kind":"installation","route":"native","source":"source:infra/codex-publish/superloop-codex-publish@.timer","destination":"@datadir@/superloop-tools/systemd/user/superloop-codex-publish@.timer","owner":"superloop-lane"}
-{"kind":"installation","route":"native","source":"source:infra/steward/charter.md","destination":"@sysconfdir@/steward/charter.md","owner":"superloop-steward","when_option":"server_kits"}
-''']
-
-dependency_ledger += ['''
-{"kind":"installation","route":"native","source":"source:docs/backlog-dispositions.md","destination":"@datadir@/superloop-tools/docs/backlog-dispositions.md","owner":"TOOLS"}
-{"kind":"installation","route":"native","source":"source:docs/backlog.md","destination":"@datadir@/superloop-tools/docs/backlog.md","owner":"TOOLS"}
-{"kind":"installation","route":"native","source":"source:docs/plan.md","destination":"@datadir@/superloop-tools/docs/plan.md","owner":"TOOLS"}
-{"kind":"installation","route":"native","source":"source:CHANGELOG.md","destination":"@datadir@/superloop-tools/docs/CHANGELOG.md","owner":"TOOLS"}
-{"kind":"installation","route":"native","source":"source:docs/design/scope-floor-location-and-expansion.md","destination":"@datadir@/superloop-tools/docs/design/scope-floor-location-and-expansion.md","owner":"TOOLS"}
-{"kind":"installation","route":"native","source":"source:docs/design/node-mail.md","destination":"@datadir@/superloop-tools/docs/design/node-mail.md","owner":"TOOLS"}
-{"kind":"installation","route":"native","source":"source:docs/design/host-worker-launch.md","destination":"@datadir@/superloop-tools/docs/design/host-worker-launch.md","owner":"TOOLS"}
-{"kind":"installation","route":"native","source":"source:docs/design/container-cpu-weight.md","destination":"@datadir@/superloop-tools/docs/design/container-cpu-weight.md","owner":"TOOLS"}
-{"kind":"installation","route":"native","source":"source:docs/design/request-store-serial.md","destination":"@datadir@/superloop-tools/docs/design/request-store-serial.md","owner":"TOOLS"}
-{"kind":"installation","route":"native","source":"source:docs/design/shared-library-publication.md","destination":"@datadir@/superloop-tools/docs/design/shared-library-publication.md","owner":"TOOLS"}
-{"kind":"installation","route":"native","source":"source:docs/shared/CHANGELOG.md","destination":"@datadir@/superloop-tools/docs/shared/CHANGELOG.md","owner":"TOOLS"}
-{"kind":"installation","route":"native","source":"source:docs/shared/README.md","destination":"@datadir@/superloop-tools/docs/shared/README.md","owner":"TOOLS"}
-{"kind":"installation","route":"native","source":"source:docs/spec/deployment.md","destination":"@datadir@/superloop-tools/docs/spec/deployment.md","owner":"TOOLS"}
-{"kind":"installation","route":"native","source":"source:docs/spec/digests.md","destination":"@datadir@/superloop-tools/docs/spec/digests.md","owner":"TOOLS"}
-{"kind":"installation","route":"native","source":"source:docs/spec/output.md","destination":"@datadir@/superloop-tools/docs/spec/output.md","owner":"TOOLS"}
 ''']
 
 ledger_configuration = configuration_data()
-
-dependency_ledger += ['''
-{"kind":"installation","route":"native","source":"build:superloop-capture-admit","destination":"@bindir@/superloop-capture-admit","owner":"superloop-capture-admit"}
-{"kind":"installation","route":"native","source":"build:superloop-credential-custody","destination":"@bindir@/superloop-credential-custody","owner":"superloop-credential-custody"}
-{"kind":"installation","route":"native","source":"build:superloop-capture-admit.build.json","destination":"@datadir@/superloop/build-records/superloop-capture-admit.build.json","owner":"superloop-capture-admit"}
-{"kind":"installation","route":"native","source":"build:superloop-credential-custody.build.json","destination":"@datadir@/superloop/build-records/superloop-credential-custody.build.json","owner":"superloop-credential-custody"}
-''']
-
-dependency_ledger += ['''
-{"kind":"installation","route":"native","source":"build:superloop-antigravity-hook","destination":"@libexecdir@/superloop/hooks/superloop-antigravity-hook","owner":"superloop-antigravity-hook"}
-{"kind":"installation","route":"native","source":"build:superloop-antigravity-hook.build.json","destination":"@datadir@/superloop/build-records/superloop-antigravity-hook.build.json","owner":"superloop-antigravity-hook"}
-''']
 
 ledger_configuration.set('ROWS', '\n'.join(dependency_ledger))
 configure_file(
@@ -998,6 +530,20 @@ configure_file(
 test('release-dependency-audit', cargo,
   args: ['deny', '--locked', '--workspace', 'check', 'advisories', 'sources'],
   suite: 'release', workdir: meson.project_source_root(), timeout: 900)
+# The registry adds private links chosen by the deploying site.
+if get_option('loop_registry') == ''
+  installation_args = [
+    'install-list', '--build', meson.project_build_root(), '--root', meson.project_source_root(),
+    '--list', meson.project_source_root() / 'packages/build-sync/installed.txt',
+    '--meson', meson_program.full_path(), '--documents', 'docs/spec',
+  ]
+  run_target('update-installed', command: [staged['build-sync'][0], installation_args, '--write'],
+    depends: staged.values() + script_records + [installed_pages])
+  test('release-installed-files', staged['build-sync'][0], args: installation_args,
+    depends: staged.values() + script_records + [installed_pages], suite: 'release', timeout: 900,
+    is_parallel: false)
+endif
+
 test('release-dependency-census', staged['build-sync'][0], args: ['census', '--root', meson.project_source_root(), '--ledger', meson.project_build_root() / 'dependency-ledger.jsonl', '--report', meson.project_build_root() / 'dependency-census.json'], depends: staged['build-sync'], suite: 'release', timeout: 1200)
 
 test('release-pack-archive-consumer', python, args: [files('packages/superloop-pack/tests/consumer.py'), '--root', meson.project_source_root(), '--pack', staged['superloop-pack'][0], '--linter', pinned_linter, '--cargo', cargo.full_path(), '--lock', meson.project_source_root() / 'Cargo.lock', '--shared-manifest', 'public-set.shared.toml', '--battery', 'archive'], depends: staged['superloop-pack'], suite: 'release', timeout: 1800)

@@ -65,10 +65,3 @@ pkg_permission_triage_excluded_rust = []
 pkg_permission_triage_excluded_prose = []
 
 pkg_permission_triage_excluded_toml = []
-
-dependency_ledger += ['''
-{"kind":"program","identity":"libexec/permission-triage-assemble","output":"permission-triage-assemble","package":"permission-triage","version_authority":"packages/permission-triage/Cargo.toml","form":"rust","installation_class":"libexec","cargo_binary":"permission-triage-assemble"}
-{"kind":"program","identity":"libexec/permission-triage-topology","output":"permission-triage-topology","package":"permission-triage","version_authority":"packages/permission-triage/Cargo.toml","form":"rust","installation_class":"libexec","cargo_binary":"permission-triage-topology"}
-{"kind":"program","identity":"libexec/permission-triage-hook","output":"permission-triage-hook","package":"permission-triage","version_authority":"packages/permission-triage/Cargo.toml","form":"rust","installation_class":"libexec","cargo_binary":"permission-triage-hook"}
-{"kind":"program","identity":"libexec/requests-helper","output":"requests-helper","package":"permission-triage","version_authority":"packages/permission-triage/Cargo.toml","form":"rust","installation_class":"libexec","cargo_binary":"requests-helper"}
-''']

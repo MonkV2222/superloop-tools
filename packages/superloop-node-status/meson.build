@@ -17,7 +17,3 @@ install_data(pkg_superloop_node_status_install,
 pkg_superloop_node_status_excluded_rust = []
 pkg_superloop_node_status_excluded_prose = []
 pkg_superloop_node_status_excluded_toml = []
-
-dependency_ledger += ['''
-{"kind":"program","identity":"bin/superloop-node-status","output":"superloop-node-status","package":"superloop-node-status","version_authority":"packages/superloop-node-status/Cargo.toml","form":"rust","installation_class":"bin","cargo_binary":"superloop-node-status"}
-''']

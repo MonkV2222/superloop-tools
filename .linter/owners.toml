@@ -311,7 +311,7 @@ pattern = '%s"packages/session-core" [ "/" *VCHAR ]'
 [[partitions]]
 name = "root-files"
 owner = "TOOLS"
-pattern = '( %s"CHANGELOG.md" / %s"LICENSE-CODE" / %s"LICENSE-DOCS" / %s"public-set.toml" / %s"public-set.shared.toml" / %s".gitattributes" / %s".gitignore" / %s"Cargo.lock" / %s"Cargo.toml" / %s".cargo/config.toml" / %s"deny.toml" / %s"clippy.toml" / %s"README.md" / %s"CONTRIBUTING.md" / %s"SECURITY.md" / %s"meson.build" / %s"meson.options" / %s"rust-toolchain.toml" )'
+pattern = '( %s"CHANGELOG.md" / %s"LICENSE-CODE" / %s"LICENSE-DOCS" / %s"public-set.toml" / %s"public-set.shared.toml" / %s".gitattributes" / %s".gitignore" / %s"Cargo.lock" / %s"Cargo.toml" / %s".cargo/config.toml" / %s"deny.toml" / %s"clippy.toml" / %s"README.md" / %s"CONTRIBUTING.md" / %s"SECURITY.md" / %s"meson.build" / %s"programs/meson.build" / %s"programs/installed.txt" / %s"meson.options" / %s"rust-toolchain.toml" )'
 
 [[partitions]]
 name = "package-register"

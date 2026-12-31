@@ -98,6 +98,8 @@ The serial request-store record (`rec:requeststore:serial-design`) is the approv
 
 This is version 0.37.0; before 1.0 backwards compatibility is explicitly excluded, every release may change any interface, file format or command, and compatibility code (a reader that accepts an older form, a shim, a deprecated alias) is a defect to be reported, not a courtesy.
 
+One exception lets the remaining generator pass its configured program row to ``build-sync`` for this release, and we remove that reader in the first release after the generator switches to arguments.
+
 Choose the release number by (`alg:contributing:release`).
 
 ## Public releases · `sec:publictools:public-releases`

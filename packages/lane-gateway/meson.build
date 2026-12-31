@@ -35,15 +35,3 @@ pkg_lane_gateway_excluded_rust = []
 pkg_lane_gateway_excluded_prose = []
 
 pkg_lane_gateway_excluded_toml = []
-
-dependency_ledger += ['''
-{"kind":"program","identity":"libexec/gateway-service","output":"gateway-service","package":"lane-gateway","version_authority":"packages/lane-gateway/Cargo.toml","form":"rust","installation_class":"libexec","cargo_binary":"gateway-service"}
-{"kind":"program","identity":"libexec/gateway-runner","source":"packages/lane-gateway/gateway-runner","output":"versioned-libexec-gateway-runner","package":"lane-gateway","version_authority":"packages/lane-gateway/Cargo.toml","release_group":"lane-gateway","form":"shell","installation_class":"libexec"}
-''']
-
-dependency_ledger += ['''
-{"kind":"installation","route":"native","source":"build:gateway-service","destination":"@libexecdir@/superloop/gateway-service","owner":"lane-gateway"}
-{"kind":"installation","route":"native","source":"build:gateway-service.build.json","destination":"@datadir@/superloop/build-records/gateway-service.build.json","owner":"lane-gateway"}
-{"kind":"installation","route":"native","source":"build:versioned-libexec-gateway-runner","destination":"@libexecdir@/superloop/gateway-runner","owner":"lane-gateway"}
-{"kind":"installation","route":"native","source":"build:versioned-libexec-gateway-runner.build.json","destination":"@datadir@/superloop/build-records/versioned-libexec-gateway-runner.build.json","owner":"lane-gateway"}
-''']

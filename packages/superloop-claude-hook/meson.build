@@ -65,10 +65,6 @@ pkg_superloop_claude_hook_excluded_rust = []
 pkg_superloop_claude_hook_excluded_prose = []
 pkg_superloop_claude_hook_excluded_toml = []
 
-dependency_ledger += ['''
-{"kind":"program","identity":"libexec/superloop-claude-hook","output":"superloop-claude-hook","package":"superloop-claude-hook","version_authority":"packages/superloop-claude-hook/Cargo.toml","form":"rust","installation_class":"libexec","cargo_binary":"superloop-claude-hook"}
-''']
-
 test('mail-inbox-wait', python,
   args: [files('tests/inbox_wait.py'), '--recipe', files('docs/mail-watcher.md')],
   suite: 'release', timeout: 30)

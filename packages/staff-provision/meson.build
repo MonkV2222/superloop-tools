@@ -31,9 +31,3 @@ pkg_staff_provision_excluded_rust = []
 pkg_staff_provision_excluded_prose = []
 
 pkg_staff_provision_excluded_toml = []
-
-dependency_ledger += ['''
-{"kind":"program","identity":"libexec/account","output":"account","package":"staff-provision","version_authority":"packages/staff-provision/Cargo.toml","form":"rust","installation_class":"libexec","cargo_binary":"account"}
-{"kind":"installation","route":"native","source":"build:account","destination":"@libexecdir@/superloop/account","owner":"staff-provision"}
-{"kind":"installation","route":"native","source":"build:account.build.json","destination":"@datadir@/superloop/build-records/account.build.json","owner":"staff-provision"}
-''']

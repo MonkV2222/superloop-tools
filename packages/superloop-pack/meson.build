@@ -24,7 +24,3 @@ pkg_superloop_pack_excluded_rust = []
 pkg_superloop_pack_excluded_prose = []
 
 pkg_superloop_pack_excluded_toml = []
-
-dependency_ledger += ['''
-{"kind":"program","identity":"bin/superloop-pack","output":"superloop-pack","package":"superloop-pack","version_authority":"packages/superloop-pack/Cargo.toml","form":"rust","installation_class":"bin","cargo_binary":"superloop-pack"}
-''']

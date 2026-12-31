@@ -21,19 +21,6 @@ if get_option('loop_registry') != ''
   meson.add_install_script('env', staged['superloop'][0].full_path(), '_install-bridges', get_option('loop_registry'), get_option('prefix') / get_option('libexecdir') / 'superloop')
 endif
 
-dependency_ledger += ['''
-{"kind":"program","identity":"bin/superloop","output":"superloop","package":"superloop","version_authority":"packages/superloop/Cargo.toml","form":"rust","installation_class":"bin","cargo_binary":"superloop"}
-{"kind":"installation","route":"native","source":"build:superloop","destination":"@bindir@/superloop","owner":"superloop"}
-{"kind":"installation","route":"native","source":"build:superloop.build.json","destination":"@datadir@/superloop/build-records/superloop.build.json","owner":"superloop"}
-''']
-
-dependency_ledger += ['''
-{"kind":"program","identity":"bin/superloop-mail","output":"superloop-mail","package":"superloop","version_authority":"packages/superloop/Cargo.toml","form":"rust","installation_class":"bin","cargo_binary":"superloop-mail"}
-{"kind":"installation","route":"native","source":"build:superloop-mail","destination":"@bindir@/superloop-mail","owner":"superloop"}
-{"kind":"installation","route":"native","source":"build:superloop-mail.build.json","destination":"@datadir@/superloop/build-records/superloop-mail.build.json","owner":"superloop"}
-{"kind":"installation","route":"native","source":"build:packages/superloop/superloop-mail.service","destination":"@datadir@/systemd/user/superloop-mail.service","owner":"superloop"}
-''']
-
 test('mail-migration-controller-option', python,
   args: [files('tests/mail_migration.py'), '--binary', staged['superloop-mail'][0],
     '--controller', staged['superloop-mail'][0]],

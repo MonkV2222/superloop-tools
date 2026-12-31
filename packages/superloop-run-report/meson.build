@@ -18,7 +18,3 @@ pkg_superloop_run_report_excluded_rust = []
 pkg_superloop_run_report_excluded_prose = []
 
 pkg_superloop_run_report_excluded_toml = []
-
-dependency_ledger += ['''
-{"kind":"program","identity":"build/superloop-run-report","output":"superloop-run-report","package":"superloop-run-report","version_authority":"packages/superloop-run-report/Cargo.toml","form":"rust","installation_class":"build","cargo_binary":"superloop-run-report"}
-''']

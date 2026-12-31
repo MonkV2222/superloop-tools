@@ -5,9 +5,10 @@
 ## Commands · `sec:buildsync:commands`
 
 ```text
-build-sync [--artifact EXECUTABLE] --ledger PATH --source-root PATH --source-repository NAME --source-commit COMMIT [--domain NAME] <cargo> <manifest> <package> <bin> <output>
+build-sync [--artifact EXECUTABLE] --source-root PATH --source-repository NAME --source-commit COMMIT [--domain NAME] <cargo> <manifest> <package> <bin> <output>
 build-sync --probe <stamp>
-build-sync --ledger PATH --source-root PATH --source-repository NAME --source-commit COMMIT --record <output> --producer <program> [--domain NAME]
+build-sync --source-root PATH --source-repository NAME --source-commit COMMIT --record <output> --producer <program> --owner NAME --release-group GROUP --program-version VERSION --installed-name NAME [--domain NAME]
+build-sync install-list --root PATH --build PATH --list PATH [--documents DIRECTORY]... [--meson PATH] [--write]
 build-sync census --root <source-root> --report <report> [--ledger <configured-ledger>] [--cargo <cargo>] [--installations-only]
 ```
 
@@ -21,7 +22,7 @@ The domain defaults to `unset` until the graph configures one. `--probe` succeed
 
 ## Dependency census · `sec:buildsync:dependency-census`
 
-The full report no longer has `calls`, `delegated_calls`, `meson_calls`, `payloads`, `data_edges`, `test_tools` and `pending_successors`; `schema` stays 1. The full census refuses rows of the eleven removed kinds, so delete them; `--installations-only` ignores them. A tier 3 package that depends on tier 2 is now refused.
+The full report omits `programs`, `installations`, `calls`, `delegated_calls`, `meson_calls`, `payloads`, `data_edges`, `test_tools` and `pending_successors`; `schema` stays 1. The full census refuses rows of the fourteen removed kinds, so delete them; `--installations-only` ignores them. A tier 3 package that depends on tier 2 is now refused.
 
 The dependency census reads Cargo's locked metadata and the dependency rows emitted by Meson. A synced helper finds the configured ledger above its executable; a Cargo debug binary requires `--ledger`. The release suite runs `release-dependency-census` against the configured ledger. Reconfiguration is required after a declaration changes: a configured ledger that differs from its source rows refuses before Cargo runs.
 
@@ -29,17 +30,27 @@ The separate Meson file census, run by `superloop-lint census`, refuses untracke
 
 The census compares direct external dependencies and their reasons in the root Cargo manifest both ways. The gate runs `cargo deny` against the registry and Git addresses in ``deny.toml`` before compilation. Cargo selects versions and Git revisions under the manifest requirements. Each external package must be reachable from an admitted direct dependency. Path dependencies must belong to the workspace.
 
-The report contains package tiers, explicit versions and release groups, normal and development edges, resolved external packages with their sources, direct roots and checksums, installed-name program versions, native and migration-map destinations, and source imports. Cross-package Rust file inclusion participates in the downward rule even when Cargo has no corresponding edge. Native destinations resolve the build's configured installation directories; migration maps remain measured inputs until their retirements.
+The report contains package tiers, explicit versions and release groups, normal and development edges, resolved external packages with their sources, direct roots and checksums, and source imports. Cross-package Rust file inclusion participates in the downward rule even when Cargo has no corresponding edge.
 
 The census reports missing, duplicate and stale declarations. The report is retained on a census refusal so the unresolved identities remain inspectable. A refusal before measurement completes retains a schema-one document with `complete: false` and the original diagnostic in `error`; it is not a measured graph. An unwritable report path is reported alongside the original refusal. The final census admits no tier debt. Source imports receive no test exemption. The superloop-pack fixtures receive the built linter through `PUBLIC_PACK_TEST_LINTER`; request fixtures receive the built private helper through `SUPERLOOP_TEST_REQUESTS_HELPER`. Each fixture uses the program selected by the build.
 
-**Rule (Document installation coverage)** · `rule:buildsync:docs-prose-installed` For the census, exactly one `installation-inputs` ledger row names its nonempty `owner`, a `maps` array of normalized repository-relative file paths and a `document_roots` array of normalized repository-relative directory paths without trailing separators. Duplicate or escaping paths refuse. Map files are explicit inputs and must resolve within the source root; map targets still require matching installation ledger rows. Every Markdown document beneath a declared document root in the configured build's `declared-paths.txt` must have a declared copy target whose source and destination equal its repository-relative path, or, when included by the public manifest, a native installation. Missing coverage reports `docs-prose-uninstalled`. An absent or malformed evaluated list reports `docs-prose-unreadable`. An empty map array selects native installation only; no directory is scanned implicitly.
+**Rule (Document installation coverage)** · `rule:buildsync:docs-prose-installed` For `census --installations-only`, exactly one `installation-inputs` ledger row names its nonempty `owner`, a `maps` array of normalized repository-relative file paths and a `document_roots` array of normalized repository-relative directory paths without trailing separators. Duplicate or escaping paths refuse. Map files are explicit inputs and must resolve within the source root; map targets still require matching installation ledger rows. Every Markdown document beneath a declared document root in the configured build's `declared-paths.txt` must have a declared copy target whose source and destination equal its repository-relative path, or, when included by the public manifest, a native installation. Missing coverage reports `docs-prose-uninstalled`. An absent or malformed evaluated list reports `docs-prose-unreadable`. An empty map array selects native installation only; no directory is scanned implicitly.
 
 A documents-only repository can run `census --installations-only` with the configured ledger and Meson introspection. This mode compares that ledger with the root Meson declaration and checks installation inputs, destinations and document coverage without reading Cargo metadata or package contracts. Its report identifies `scope` as `installations`; it is not a dependency-graph verdict.
 
 A documents-only repository that installs by Meson's own rules may instead compare its own list of destinations with a staged copy. Meson's lists can hide a second installation of the same source. Stage into an empty directory. Reject any destination listed twice, any listed file missing from the stage and any staged file missing from the list.
 
 With the census, an instance can declare `deploy/tools/maps/share-map.toml` in `maps` and `docs/tools` in `document_roots` without changing the source root.
+
+The earlier generated-output command accepts `--ledger PATH` for one release. It still requires a unique row for the configured output and verifies the row against its version authority. Move the generator to the four arguments before removing those rows.
+
+## Staged installations · `sec:buildsync:staged-installations`
+
+Run `build-sync install-list --root SOURCE --build BUILD --list FILE` after building. The command stages `meson install --no-rebuild` in a fresh temporary directory. Each line names one absolute destination or starts with a configured directory such as `@bindir@`. Two lines resolving to the same destination refuse. A missing file and an extra file both refuse. A `server_kits` prefix selects a destination only when the option is on. Use an empty `loop_registry` for a reproducible installation. The tools release suite runs this check.
+
+To refresh the list, use `meson compile -C BUILD update-installed` and review the diff before committing it. The writer preserves disabled kit entries. Enable the kits to regenerate those entries from the server tags.
+
+A documents-only project can invoke the same command without Cargo. Supply `--documents docs/spec` for each selected root and write the evaluated relative paths to `declared-paths.txt` in the build directory. The command checks each selected Markdown input against the native installation even if the staged copy and destination list both omit it.
 
 ## Output and record · `sec:buildsync:output-and-record`
 
@@ -49,9 +60,9 @@ With the census, an instance can declare `deploy/tools/maps/share-map.toml` in `
 
 Different bytes are staged in the output directory, flushed, set to mode 0755, and renamed over the output. Equal bytes with a wrong mode receive an in-place mode repair that keeps the modification time. Equal bytes at the right mode cause no write.
 
-The compact, key-sorted `<output>.build.json` object carries `bin`, `build_wall_ms`, `cargo_version`, `domain`, `installed_name`, `package`, `profile`, `release_group`, `repository`, `rustc_version`, `sha256`, `source_commit`, `version`, and `written`. The configured ledger resolves the output's unique installed identity and owning manifest or shell release group. A repository identity and full source commit are required; an unregistered output refuses before publication. The version commands are `<cargo> --version` and the `RUSTC` executable, or `rustc` on `PATH`, with `--version`; `cargo rustc --version` is not a supported Cargo invocation. A changed source identity rewrites the record even if executable bytes match. Equal bytes and identity preserve the record. `written` is UTC RFC 3339.
+The compact, key-sorted `<output>.build.json` object carries `bin`, `build_wall_ms`, `cargo_version`, `domain`, `installed_name`, `package`, `profile`, `release_group`, `repository`, `rustc_version`, `sha256`, `source_commit`, `version`, and `written`. For a Rust binary, the package manifest supplies the release group and version, including an inherited workspace version. The output basename supplies the installed name. For generated files the producer supplies the package, release group, version and installed name. Both forms require the source repository and full lowercase commit before publication. The version commands are `<cargo> --version` and the `RUSTC` executable, or `rustc` on `PATH`, with `--version`; `cargo rustc --version` is not a supported Cargo invocation. A changed source identity rewrites the record even if executable bytes match. Equal bytes and identity preserve the record. `written` is UTC RFC 3339.
 
-Record mode reads a regular output already written by another program and leaves it untouched. Its record uses the output file name as `bin`, the ledger owner as `package`, `generated` as `profile`, the supplied domain or `unset`, the output digest as `sha256`, and its own elapsed time and UTC timestamp as `build_wall_ms` and `written`. The first stdout line of `<program> --version`, or the `fields.version` value of a superloop-machine-output version record on stderr, fills both `cargo_version` and `rustc_version` because the producer is the toolchain for a generated output. A matching output digest, source identity and producer version leave the record's bytes and modification time unchanged. Native program rules install the corresponding record beneath the data directory's `superloop/build-records` directory.
+Record mode reads a regular output already written by another program and leaves it untouched. Its record uses the output file name as `bin`, the supplied owner as `package`, `generated` as `profile`, the supplied domain or `unset`, the output digest as `sha256`, and its own elapsed time and UTC timestamp as `build_wall_ms` and `written`. The first stdout line of `<program> --version`, or the `fields.version` value of a superloop-machine-output version record on stderr, fills both `cargo_version` and `rustc_version` because the producer is the toolchain for a generated output. A matching output digest, source identity and producer version leave the record's bytes and modification time unchanged. Native program rules install the corresponding record beneath the data directory's `superloop/build-records` directory.
 
 ## Test matrix · `sec:buildsync:test-matrix`
 
