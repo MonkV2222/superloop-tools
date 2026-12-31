@@ -78,4 +78,4 @@ Compatibility: this adds a shared observation file, not a lock or resumption aut
 
 For the active allowance table see ``packages/superloop-lane/src/driver/codex/README.md``, section ``sec:codexlane:rate-limits``.
 
-`lane-lifecycle` creates the run directory that `loop-home`, `run-worker` and `superloop-lane` inspect. Both the worker and the lane read its final run report. The orchestrator reads the backend settings and capacity attempts. The driver reads its own model selection on a retry.
+`lane-lifecycle` creates the run directory that `loop-home`, `run-worker` and `superloop-lane` inspect. Both the worker and the lane read its atomically published `run-report.txt`. The orchestrator reads `backend-settings.json` and `capacity-attempts.txt`. The driver reads `model-selection.json` under the step lock on a retry.

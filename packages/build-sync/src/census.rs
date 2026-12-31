@@ -769,7 +769,7 @@ fn lock_graph(locked: &[Value]) -> Result<BTreeMap<String, BTreeSet<String>>> {
     Ok(graph)
 }
 
-pub(crate) fn downward(source: Option<u64>, target: Option<u64>) -> bool {
+pub(crate) const fn downward(source: Option<u64>, target: Option<u64>) -> bool {
     matches!((source, target), (Some(from), Some(to)) if to < from && (from != 3 || to <= 1))
 }
 

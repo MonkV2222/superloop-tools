@@ -44,4 +44,4 @@ Set Meson's `loop_registry` option to the trusted registry at install. Its insta
 
 The live switch belongs to the orchestrator: move entry callers to `superloop enter`, registry readers to `superloop show`, signing and SSH settings to the generated private bridges, account callers to `superloop account`, and session toggles to the public root. Read back hook registrations and drain old sessions before retiring the old entry, bridges and hook paths. The version is one advance for the entire unreleased lane, not another advance at import.
 
-`superloop` writes the direct command journal and reads it back when it resumes a command.
+`superloop` records each direct command request, answer, claim and result in its journal. It reads those entries against the policy snapshot digest used to judge the request.

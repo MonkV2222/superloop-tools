@@ -39,4 +39,4 @@ The orchestrator drains every loop's lanes before the live switch. Record the ol
 
 Prove each command, an agent version query through all three execution commands, one lane step for each configured backend, and unchanged second creation and install. Restore only the recorded enabled and active unit states. Report old and new container and unit states, the absence of in-flight lanes, configured argv changes, digests and retirement recovery places. The runtime's repository tests use a fake engine and portal; actual container and per-loop deployment proofs belong to the orchestrator.
 
-`superloop-runtime` writes the preparation identity to the container label and the readiness file. On a later create it checks both before reusing the environment.
+`superloop-runtime` writes the preparation identity to the container label and publishes the readiness file after setup succeeds. On a later create it checks both before reusing the environment.

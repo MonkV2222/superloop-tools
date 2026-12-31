@@ -263,6 +263,20 @@ fn census_refuses_unadmitted_tier_edge() {
     );
 }
 
+/// Private helpers cannot depend on public tools even one tier below them.
+/// ´test:integration:census-refuses-helper-to-tool-edge´
+#[test]
+fn census_refuses_helper_to_tool_edge() {
+    let mut fixture = Fixture::new();
+    fixture.metadata["packages"][0]["metadata"]["superloop"]["tier"] = json!(2);
+    fixture.metadata["packages"][1]["metadata"]["superloop"]["tier"] = json!(3);
+    assert!(
+        fixture.run()["unaccounted"]
+            .to_string()
+            .contains("unadmitted tier edge: tool -> base")
+    );
+}
+
 /// A declaration cannot restore a tier exception after the lane merge.
 /// ´test:integration:census-refuses-retired-tier-debt-declarations´
 #[test]
