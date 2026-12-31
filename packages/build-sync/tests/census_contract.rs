@@ -117,7 +117,7 @@ impl Fixture {
                 json!({"kind":"accountable-owner","package":"base","owner":"BASE"}),
                 json!({"kind":"accountable-owner","package":"tool","owner":"TOOL"}),
                 json!({"kind":"admission","name":"petgraph","owner":"ORCHESTRATORHOOK","reason":"state graphs"}),
-                json!({"kind":"closure","name":"petgraph","version":"0.8.3","source":"registry+fixture","checksum":"reviewed","direct_roots":["petgraph"],"owners":["ORCHESTRATORHOOK"],"reason":"state graphs"}),
+                json!({"kind":"source","source":"registry+fixture"}),
             ],
         );
         let ledger_path = root.path().join("meson.build");
@@ -358,21 +358,88 @@ fn census_refuses_retired_tier_debt_declarations() {
     );
 }
 
-/// A changed lockfile checksum needs a reviewed closure update rather than reachability alone.
-/// ´test:integration:census-refuses-unreviewed-lock-change´
+fn replace_input(fixture: &Fixture, file: &str, old: &str, new: &str) {
+    let path = fixture.root.path().join(file);
+    let source = fs::read_to_string(&path).expect("fixture input");
+    assert!(source.contains(old));
+    fs::write(path, source.replace(old, new)).expect("changed input");
+}
+
+/// The report follows a new resolution from an admitted source.
+/// ´test:integration:census-accepts-version-move´
 #[test]
-fn census_refuses_unreviewed_lock_change() {
-    let fixture = Fixture::new();
-    let path = fixture.root.path().join("Cargo.lock");
-    let source = fs::read_to_string(&path)
-        .expect("lock")
-        .replace("reviewed", "changed");
-    fs::write(path, source).expect("changed lock");
+fn census_accepts_version_move() {
+    let mut fixture = Fixture::new();
+    replace_input(&fixture, "Cargo.lock", "0.8.3", "0.8.4");
+    replace_input(&fixture, "Cargo.lock", "reviewed", "changed");
+    replace_input(&fixture, "Cargo.toml", "=0.8.3", "0.8");
+    fixture.metadata["packages"][2]["version"] = json!("0.8.4");
+    let report = fixture.run();
+    assert_eq!(report["unaccounted"], json!([]));
+    assert_eq!(report["lock_trace"][0]["version"], "0.8.4");
+    assert_eq!(report["lock_trace"][0]["checksum"], "changed");
+    assert_eq!(report["lock_trace"][0]["direct_roots"], json!(["petgraph"]));
+}
+
+/// A similar repository address cannot borrow another repository's approval.
+/// ´test:integration:census-refuses-unknown-source´
+#[test]
+fn census_refuses_unknown_source() {
+    let mut fixture = Fixture::new();
+    let source = "git+https://example.org/graphs?tag=v1#abcd";
+    replace_input(
+        &fixture,
+        "meson.build",
+        "registry+fixture",
+        "git+https://example.org/graphs",
+    );
+    replace_input(&fixture, "Cargo.lock", "registry+fixture", source);
+    fixture.metadata["packages"][2]["source"] = json!(source);
+    assert_eq!(fixture.run()["unaccounted"], json!([]));
+    let other = "git+https://example.org/graphs-extra?tag=v1#abcd";
+    replace_input(&fixture, "Cargo.lock", source, other);
+    fixture.metadata["packages"][2]["source"] = json!(other);
     assert!(
         fixture.run()["unexplained_lock"]
             .to_string()
-            .contains("petgraph 0.8.3")
+            .contains("unapproved source")
     );
+}
+
+/// A consumer's lock still has to account for every package and local path.
+/// ´test:integration:census-checks-consumer-dependencies´
+#[test]
+fn census_checks_consumer_dependencies() {
+    let mut fixture = Fixture::new();
+    fs::write(
+        fixture.root.path().join("public-set.toml"),
+        "namespace = \"org.superloop-tools.public-set\"\nversion = [1, 0, 0]\n[[include.rows]]\npattern = \"Cargo.lock\"\n",
+    )
+    .expect("consumer manifest");
+    fixture.metadata["packages"]
+        .as_array_mut()
+        .expect("packages")
+        .push(json!({"id":"outside","name":"outside","version":"0.1.0","source":null}));
+    replace_input(
+        &fixture,
+        "Cargo.lock",
+        "version = 4",
+        "version = 4\n[[package]]\nname = \"unreached\"\nversion = \"1.0.0\"\nsource = \"registry+fixture\"",
+    );
+    let findings = fixture.run()["unexplained_lock"].to_string();
+    assert!(findings.contains("no admitted dependency reaches unreached"));
+    assert!(findings.contains("unaccounted non-workspace path dependency: "));
+}
+
+/// A renamed admission leaves both a missing root and a stale row.
+/// ´test:integration:census-checks-both-admission-directions´
+#[test]
+fn census_checks_both_admission_directions() {
+    let fixture = Fixture::new();
+    replace_input(&fixture, "meson.build", "petgraph", "former");
+    let findings = fixture.run()["unaccounted"].to_string();
+    assert!(findings.contains("missing admission reason/owner: petgraph"));
+    assert!(findings.contains("extra external admission: former"));
 }
 
 /// Target-specific dependency features cannot bypass the workspace feature authority.

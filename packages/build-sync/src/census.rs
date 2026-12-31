@@ -221,7 +221,6 @@ fn measure(root: &Path, cargo: &Path, configured_ledger: &Path) -> Result<Value>
     )?;
     let (lock_trace, unexplained_lock) = lock_census(&root, &workspace, &ledger, &metadata)?;
     findings.extend(unexplained_lock.iter().cloned());
-    pinned_linter_closure(&root, &workspace, &mut findings)?;
     declaration_checks(
         &root,
         &workspace,
@@ -254,41 +253,6 @@ fn measure(root: &Path, cargo: &Path, configured_ledger: &Path) -> Result<Value>
     Ok(result)
 }
 
-fn pinned_linter_closure(root: &Path, workspace: &Value, findings: &mut Vec<String>) -> Result<()> {
-    if !root.join("Cargo.lock").exists() {
-        return Ok(());
-    }
-    let Some(revision) =
-        workspace["workspace"]["dependencies"]["superloop-publication-profile"]["rev"].as_str()
-    else {
-        return Ok(());
-    };
-    let lock = manifest(&root.join("Cargo.lock"))?;
-    let packages = list(&lock, "package")?;
-    for name in [
-        "superloop-lint",
-        "superloop-publication-profile",
-        "pulldown-cmark-to-cmark",
-    ] {
-        let matches: Vec<_> = packages
-            .iter()
-            .filter(|package| package["name"] == name)
-            .collect();
-        if matches.is_empty()
-            || matches.iter().any(|package| {
-                package["source"]
-                    .as_str()
-                    .is_none_or(|source| !source.ends_with(&format!("#{revision}")))
-            })
-        {
-            findings.push(format!(
-                "{name} lock source differs from the selected linter revision"
-            ));
-        }
-    }
-    Ok(())
-}
-
 fn cargo_metadata(root: &Path, cargo: &Path, lock_present: bool) -> Result<Value> {
     let mut command = Command::new(cargo);
     command.current_dir(root).arg("metadata");
@@ -316,7 +280,7 @@ fn ledger_kinds(ledger: &[Value], findings: &mut Vec<String>) -> Result<()> {
             "package",
             "accountable-owner",
             "admission",
-            "closure",
+            "source",
             "tier-debt",
             "successor",
             "program",
@@ -662,26 +626,12 @@ fn declaration_checks(
     Ok(())
 }
 
-fn closure_is_reviewed(root: &Path) -> Result<bool> {
-    // The source ledger describes the estate lock, not a consumer's resolution.
-    if root.join("public-set.toml").exists() {
-        Ok(
-            superloop_publication_profile::Manifest::parse(&read(&root.join("public-set.toml"))?)?
-                .classify_one("Cargo.lock")
-                == Some(false),
-        )
-    } else {
-        Ok(true)
-    }
-}
-
 fn lock_census(
     root: &Path,
     workspace: &Value,
     ledger: &[Value],
     metadata: &Value,
 ) -> Result<(Vec<Value>, Vec<String>)> {
-    let check_closure = closure_is_reviewed(root)?;
     let lock = manifest(&root.join("Cargo.lock"))?;
     let locked = lock["package"]
         .as_array()
@@ -750,72 +700,26 @@ fn lock_census(
             })
             .map(|(name, _)| (*name).clone())
             .collect();
-        let row = json!({"name":package["name"].as_str(),"version":package["version"].as_str(),
+        if responsible.is_empty() {
+            findings.push(format!("no admitted dependency reaches {id}"));
+        }
+        let source = string(package, "source")?;
+        let address = if source.starts_with("git+") {
+            source.split(['?', '#']).next().unwrap_or(source)
+        } else {
+            source
+        };
+        if !ledger
+            .iter()
+            .any(|entry| entry["kind"] == "source" && entry["source"] == address)
+        {
+            findings.push(format!(
+                "unapproved source for {id}: use an approved source or ask the maintainers to review {address} for the dependency ledger"
+            ));
+        }
+        trace.push(json!({"name":package["name"].as_str(),"version":package["version"].as_str(),
             "source":package["source"].as_str(),"checksum":package.get("checksum").and_then(Value::as_str),
-            "direct_roots":responsible,"dependencies":graph[&id]});
-        let declarations: Vec<_> = ledger
-            .iter()
-            .filter(|entry| {
-                entry["kind"] == "closure"
-                    && entry["name"] == row["name"]
-                    && entry["version"] == row["version"]
-                    && entry["source"] == row["source"]
-            })
-            .collect();
-        if check_closure
-            && (responsible.is_empty()
-                || declarations.len() != 1
-                || declarations[0]["checksum"] != row["checksum"]
-                || declarations[0]["direct_roots"] != row["direct_roots"])
-        {
-            findings.push(format!("unexplained lock identity or closure drift: {id}"));
-        }
-        trace.push(row);
-    }
-    if check_closure {
-        closure_checks(ledger, metadata, &trace, &mut findings)?;
-    }
-    Ok((trace, findings))
-}
-
-fn closure_checks(
-    ledger: &[Value],
-    metadata: &Value,
-    trace: &[Value],
-    findings: &mut Vec<String>,
-) -> Result<()> {
-    for row in ledger.iter().filter(|row| row["kind"] == "closure") {
-        if !trace.iter().any(|measured| {
-            measured["name"] == row["name"]
-                && measured["version"] == row["version"]
-                && measured["source"] == row["source"]
-        }) {
-            findings.push(format!(
-                "stale reviewed closure identity: {} {}",
-                row["name"], row["version"]
-            ));
-        }
-        let roots = list(row, "direct_roots")?;
-        let owners: BTreeSet<_> = ledger
-            .iter()
-            .filter(|admission| {
-                admission["kind"] == "admission" && roots.contains(&admission["name"])
-            })
-            .filter_map(|admission| admission["owner"].as_str())
-            .collect();
-        let declared: BTreeSet<_> = list(row, "owners")?
-            .iter()
-            .filter_map(Value::as_str)
-            .collect();
-        if owners != declared
-            || owners.is_empty()
-            || row["reason"].as_str().is_none_or(str::is_empty)
-        {
-            findings.push(format!(
-                "closure reason or inherited owners differ: {} {}",
-                row["name"], row["version"]
-            ));
-        }
+            "direct_roots":responsible,"dependencies":graph[&id]}));
     }
     for package in list(metadata, "packages")? {
         if package["source"].is_null()
@@ -827,7 +731,7 @@ fn closure_checks(
             ));
         }
     }
-    Ok(())
+    Ok((trace, findings))
 }
 
 fn domain_owners(root: &Path) -> Result<BTreeMap<String, String>> {
