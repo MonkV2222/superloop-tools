@@ -48,8 +48,8 @@ nix = { version = "0.32", features = ["process", "signal", "fs", "term", "dir", 
 petgraph = { version = "0.8", features = ["serde-1"] }
 proc-macro2 = "1"
 pulldown-cmark = { version = "0.13", default-features = false }
-# Hold for cross-version recovery and bounded reads. See
-# prob:requeststore:engine-update-opens-existing-stores in docs/backlog.md.
+# Keep 5.0.0 until an upgrade can recover its records within the read bounds
+# (´prob:requeststore:engine-update-opens-existing-stores´).
 redb = { version = "=5.0.0", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
