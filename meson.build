@@ -1,4 +1,4 @@
-# The binary staging target collects its dependencies with dict.values().
+# The binary staging target collects its dependencies with dict.values(), new in Meson 1.10.
 project('superloop-tools', version: '0.37.0', meson_version: '>=1.10.0')
 
 # Cargo builds the workspace once. Meson stages each program with its build record.

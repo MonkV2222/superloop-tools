@@ -48,13 +48,14 @@ nix = { version = "0.32", features = ["process", "signal", "fs", "term", "dir", 
 petgraph = { version = "0.8", features = ["serde-1"] }
 proc-macro2 = "1"
 pulldown-cmark = { version = "0.13", default-features = false }
-# Keep the measured engine until the suite can open a store written by
-# 5.0.0 with a candidate release and repeat the crash and read bounds checks.
+# Hold for cross-version recovery and bounded reads. See
+# prob:requeststore:engine-update-opens-existing-stores in docs/backlog.md.
 redb = { version = "=5.0.0", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 sha2 = "0.11"
-# File publication calls Builder::disable_cleanup to retain the staged file.
+# After rename, NamedTempFile::disable_cleanup (3.20) prevents drop from
+# deleting a new file at the old name.
 tempfile = "3.20"
 textwrap = "0.16"
 thiserror = "2"
@@ -62,7 +63,8 @@ toml = "1"
 toml_edit = "0.25"
 # Core instrumentation vocabulary: every workspace package depends on tracing.
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+# EnvFilter implements Filter for individual layers from 0.3.10.
+tracing-subscriber = { version = "0.3.10", features = ["env-filter", "json"] }
 url = "2"
 
 [workspace.lints.rust]
