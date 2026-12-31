@@ -46,6 +46,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - When a route named a worker key through a symbolic link, Codex and Claude could undo each other’s SSH repairs. Preview and apply reconciliation for both homes in either order, then check that both previews show `changed` equal to zero. An explicit `--key` applies only to Codex.
 - A long socket path could leave Claude without a shell. Ordinary host runs now give the shell and file tools one private temporary directory per run. Private, pure and boxed runs keep their own settings. If reservation fails, the driver warns and starts with inherited settings.
 
+### Security
+
+- The release build uses `serde_json` 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659) and `url` 2.5.9 (RUSTSEC-2026-0592). The public source ships without a lockfile. If you reuse a lockfile, run `cargo update -p serde_json -p url -p form_urlencoded -p serde -p serde_core -p serde_derive` before building. Check for at least those versions, `form_urlencoded` 1.2.3 and all three Serde crates at 1.0.230 or later.
+
 ### Backlog
 
 - Since 0.36.0, four items arrived and one left. The backlog holds 321 items. The new work covers terminal controls in remaining reports (``prob:output:terminal-controls-in-remaining-reports``), cleanup after Claude runs (``prob:lanes:retire-claude-temporary-directories``), wakeup authorization across messages (``prob:hooks:wakeup-authorization-across-a-message``) and worker identities (``prob:homes:host-worker-key-migration``).
