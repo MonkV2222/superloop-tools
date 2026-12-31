@@ -220,6 +220,8 @@ mod tests {
         Source::new("fixture-revision".into(), value).expect("source evidence")
     }
 
+    /// Whether the caller runs a build or a test, an argument vector gets an execute key whose shape comes from that command.
+    ///
     /// ´claim:command:direct-argv-uses-general-command-key´
     /// ´test:unit:direct-judge-argv-uses-general-command-key´
     #[test]
@@ -259,6 +261,8 @@ mod tests {
         }
     }
 
+    /// Both ways of reading policy return the same verdict across all three modes, and an unsafe command is refused before any lookup of past decisions.
+    ///
     /// ´claim:command:direct-borrowed-policy-view-matches-legacy-judgement´
     /// ´test:unit:direct-borrowed-policy-view-matches-legacy-judgement´
     #[test]
@@ -304,6 +308,8 @@ mod tests {
         );
     }
 
+    /// The agent receives the current request, its capability class and the reviewed rubric without a record of earlier decisions.
+    ///
     /// ´claim:command:direct-agent-input-excludes-learned-history´
     /// ´test:unit:direct-judge-agent-input-excludes-learned-history´
     #[test]
@@ -332,6 +338,8 @@ mod tests {
         }
     }
 
+    /// An exact match can pass under enforcement, but audit sends it for loop review and a pending correction brings it back for review even under enforcement.
+    ///
     /// ´claim:command:direct-policy-observations-override-request-text-and-preserve-pending-audit´
     /// ´test:unit:direct-policy-observations-override-request-text-and-preserve-pending-audit´
     #[test]
@@ -360,6 +368,8 @@ mod tests {
         );
     }
 
+    /// Allow mode still refers an estate request when the agent fails and refuses a hazardous command with a correction.
+    ///
     /// ´claim:command:direct-allow-mode-cannot-grant-estate-agent-failure-or-hygiene-refusal´
     /// ´test:unit:direct-allow-mode-cannot-grant-estate-agent-failure-or-hygiene-refusal´
     #[test]
@@ -376,6 +386,8 @@ mod tests {
         assert!(verdict.correction.is_some());
     }
 
+    /// When no agent can answer, the evidence distinguishes a failed lookup of past decisions from a lookup that found none.
+    ///
     /// ´claim:command:unavailable-learned-observation-keeps-agent-fallback´
     /// ´test:unit:direct-selected-policy-distinguishes-absence-and-unavailability´
     #[test]
@@ -424,6 +436,8 @@ mod tests {
         );
     }
 
+    /// Even when audit sends an approval for review or allow mode reverses a refusal, the evidence keeps both the original decision and the failed lookup.
+    ///
     /// ´claim:command:unavailable-learned-evidence-survives-mode-adjustment´
     /// ´test:unit:direct-selected-policy-retains-unavailable-through-mode-adjustment´
     #[test]

@@ -168,6 +168,8 @@ fn read_fault(result: &SelectedPolicy<ObjectReadFault>) -> Option<ObjectReadFaul
     }
 }
 
+/// A registered root that cannot be written as UTF-8 stops policy capture even when the caller can open its directory.
+///
 /// ´claim:command:policy-objects-refuse-non-utf8-registered-root´
 /// ´test:unit:policy-objects-refuse-non-utf8-registered-root´
 #[test]
@@ -197,6 +199,8 @@ fn policy_objects_refuse_non_utf8_registered_root() {
     assert_eq!(refusal.detail, "registered root is not UTF-8");
 }
 
+/// Replacing the snapshot while the reader selects a manifest does not dislodge the learned decision it already admitted.
+///
 /// ´claim:command:policy-objects-retain-admitted-snapshot-across-replacement´
 /// ´test:unit:policy-objects-retain-admitted-snapshot-across-replacement´
 #[test]
@@ -228,6 +232,8 @@ fn policy_objects_retain_admitted_snapshot_across_replacement() {
     assert!(fixture.manifest_path.exists());
 }
 
+/// The reader distinguishes an absent objects directory from one with the wrong owner, group or mode and leaves the missing directory absent.
+///
 /// ´claim:command:policy-objects-separate-missing-read-and-unsafe-custody´
 /// ´test:unit:policy-objects-separate-missing-read-and-unsafe-custody´
 #[test]
@@ -278,6 +284,8 @@ fn policy_objects_separate_missing_read_and_unsafe_custody() {
     );
 }
 
+/// A manifest with the wrong permissions stops selection before the reader opens its contents and keeps its original permissions.
+///
 /// ´claim:command:policy-objects-check-custody-before-content´
 /// ´test:unit:policy-objects-check-custody-before-content´
 #[test]
@@ -324,6 +332,8 @@ fn policy_objects_check_custody_before_content() {
     );
 }
 
+/// When the file still belongs to the expected owner but the reader cannot open it, the caller learns that access was denied and selection can continue.
+///
 /// ´claim:command:policy-objects-separate-denied-content-from-custody´
 /// ´test:unit:policy-objects-separate-denied-content-from-custody´
 #[test]
@@ -354,6 +364,8 @@ fn policy_objects_separate_denied_content_from_custody() {
     );
 }
 
+/// Opening a different object or replacing the manifest during a denied open makes the reader refuse the selection on custody grounds.
+///
 /// ´claim:command:policy-objects-refuse-unestablished-custody´
 /// ´test:unit:policy-objects-refuse-unestablished-custody´
 #[test]
@@ -407,6 +419,8 @@ fn policy_objects_refuse_unestablished_custody() {
     );
 }
 
+/// If an I/O error prevents the reader from establishing who controls an object, it stops before reading the contents and tells the caller what needs establishing.
+///
 /// ´claim:command:policy-objects-refuse-unestablished-metadata´
 /// ´test:unit:policy-objects-refuse-unestablished-metadata´
 #[test]
@@ -443,6 +457,8 @@ fn policy_objects_refuse_unestablished_metadata() {
     );
 }
 
+/// A forbidden path traversal still counts as a custody failure even if the manifest disappears during the open.
+///
 /// ´claim:command:policy-objects-keep-forbidden-open-custody´
 /// ´test:unit:policy-objects-keep-forbidden-open-custody´
 #[test]
@@ -480,6 +496,8 @@ fn policy_objects_keep_forbidden_open_custody() {
     }
 }
 
+/// If the manifest really has disappeared by the time the reader checks again, policy selection can continue with the object marked missing.
+///
 /// ´claim:command:policy-objects-confirmed-absence-stays-unavailable´
 /// ´test:unit:policy-objects-confirmed-absence-stays-unavailable´
 #[test]
@@ -500,6 +518,8 @@ fn policy_objects_confirmed_absence_stays_unavailable() {
     assert!(public_selection(selected).is_ok());
 }
 
+/// A missing manifest is distinguishable from a link, a directory or a file with the wrong owner, group or permissions.
+///
 /// ´claim:command:policy-objects-reject-unsafe-file-and-link´
 /// ´test:unit:policy-objects-reject-unsafe-file-and-link´
 #[test]
@@ -562,6 +582,8 @@ fn policy_objects_reject_unsafe_file_and_link() {
     );
 }
 
+/// A reader can tell an oversized manifest from substituted bytes or an empty list of groups, and a snapshot for a different root is refused outright.
+///
 /// ´claim:command:policy-objects-bound-read-and-preserve-typed-faults´
 /// ´test:unit:policy-objects-bound-read-and-preserve-typed-faults´
 #[test]
@@ -640,6 +662,8 @@ fn policy_objects_bound_read_and_preserve_typed_faults() {
     }
 }
 
+/// An exact match supplies its label and snapshot digest, but even a matching rule in allow mode cannot excuse an unsafe command.
+///
 /// ´claim:command:selected-policy-handoff-keeps-exact-match-and-hygiene´
 /// ´test:unit:direct-selected-policy-preserves-hygiene-and-exact-match´
 #[test]
@@ -669,6 +693,8 @@ fn direct_selected_policy_preserves_hygiene_and_exact_match() {
     assert!(judged.verdict.correction.is_some());
 }
 
+/// When the agent fails, only a missing group file adds evidence of unavailable history to the verdict, while a genuine absence of a match does not.
+///
 /// ´claim:command:selected-policy-handoff-preserves-absent-and-unavailable´
 /// ´test:unit:policy-objects-handoff-distinguishes-absence-and-unavailability´
 #[test]
@@ -701,6 +727,8 @@ fn policy_objects_handoff_distinguishes_absence_and_unavailability() {
     );
 }
 
+/// Before judging a command, the reader tells the operator whether to restore unsafe permissions or establish ownership it could not verify.
+///
 /// ´claim:command:selected-policy-handoff-retains-custody-subcause´
 /// ´test:unit:direct-selected-policy-preserves-custody-refusal´
 #[test]

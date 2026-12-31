@@ -107,6 +107,8 @@ finally:
         os.waitpid(entry, 0)
 ";
 
+/// Resuming a stopped job in the background leaves the terminal with the shell until the operator brings the job forward to read.
+///
 /// # Panics
 /// Panics only if fixture setup fails or a background resume takes the terminal.
 /// ´claim:entry:background-resume-keeps-shell-terminal´
@@ -116,6 +118,8 @@ fn background_resume_keeps_shell_terminal() {
     job_control_case("bg");
 }
 
+/// A background reader stops until it comes to the foreground, where it can read the line the operator types.
+///
 /// # Panics
 /// Panics only if fixture setup fails or a foregrounded background job cannot read.
 /// ´claim:entry:background-start-foreground-resume-reads-terminal´
@@ -125,6 +129,8 @@ fn background_start_foreground_resume_reads_terminal() {
     job_control_case("fg");
 }
 
+/// When the private command stops itself, its caller sees the same stop signal and can resume the job to read input.
+///
 /// # Panics
 /// Panics only if fixture setup fails or an explicit private SIGSTOP is lost.
 /// ´claim:entry:explicit-stop-reaches-caller´
@@ -134,6 +140,8 @@ fn explicit_stop_reaches_caller() {
     job_control_case("stop");
 }
 
+/// A background job waiting for terminal input still times out with status 124 and leaves the shell in control.
+///
 /// # Panics
 /// Panics only if fixture setup fails or a terminal stop prevents timeout expiry.
 /// ´claim:entry:terminal-stop-does-not-stop-timeout´
@@ -225,6 +233,8 @@ impl Drop for Cleanup {
     }
 }
 
+/// An external stop closes the pipe and removes both private processes within five seconds, with the signal and exit status in either report format.
+///
 /// # Panics
 /// Panics only if setup fails or entry termination leaves a child or pipe alive.
 /// ´claim:entry:external-term-reaps-private-group-and-closes-pipe´
@@ -272,6 +282,8 @@ fn assert_unsafe_runtime_refused(directory: &TestDir) {
     }
 }
 
+/// Even a client in its own group that ignores termination cannot finish its work after the driver stops the outer group and the grace period expires.
+///
 /// # Panics
 /// Panics if the installed entry's nested relays leave a TERM-resistant client
 /// alive after the driver's hard budget reaches its own KILL deadline.
@@ -338,6 +350,8 @@ fn driver_budget_kills_entered_client_through_both_relays() {
     );
 }
 
+/// A stop signal during publication still leaves a complete answer from the configured backend.
+///
 /// # Panics
 /// Panics if a configured keeper entry cuts off the private publication after a service stop.
 /// ´claim:superloop:configured-codex-publication-keeps-answer-through-stop´
@@ -568,6 +582,8 @@ fi
     command
 }
 
+/// A command that inherited an ignored hangup can finish reading its input and exit successfully after both groups receive that signal.
+///
 /// # Panics
 /// Panics only if fixture setup fails or the entry overrides an ignored hangup.
 /// ´claim:entry:ignored-hangup-survives-private-exec´
@@ -750,6 +766,8 @@ fn termination_case(json: bool, signal: Signal) {
     waiter.join().expect("entry waiter");
 }
 
+/// Control-Z stops the entry and its private command together, and after continuation the command can read from the same terminal.
+///
 /// # Panics
 /// Panics only if setup fails, terminal stops do not propagate or input is lost.
 /// ´claim:entry:private-command-group-retains-terminal-input´
@@ -860,6 +878,8 @@ fn private_command_group_retains_terminal_input() {
     reader.join().expect("terminal reader");
 }
 
+/// The supervisor exits with status two and identifies the signal argument when it is missing, empty, signed, out of range or nonnumeric.
+///
 /// # Panics
 /// Panics only if the relay accepts an absent, malformed or unsupported set.
 /// ´claim:entry:relay-signals-refusal´
@@ -877,6 +897,8 @@ fn relay_signals_refusal() {
     }
 }
 
+/// A container route that clears the environment can still deliver the command’s output and report a successful exit.
+///
 /// # Panics
 /// Panics only if the environment-clearing route loses the watched set.
 /// ´claim:entry:watched-set-survives-cleared-route´
@@ -912,6 +934,8 @@ exec /usr/bin/env -i PATH={root}:/usr/bin:/bin ENTRY_REAL={real} /bin/sh -c "$sc
     assert!(String::from_utf8_lossy(&output.stderr).contains("exit=0 "));
 }
 
+/// Verification can capture the real relay’s output and succeed when the container receives no inherited list of watched signals.
+///
 /// # Panics
 /// Panics only if Capture fails to transport the watched set through the relay.
 /// ´claim:entry:verify-capture-runs-real-relay´
