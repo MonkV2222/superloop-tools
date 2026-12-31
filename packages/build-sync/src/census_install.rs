@@ -627,7 +627,7 @@ pub fn stage(
     };
     reviewed(&source, &options, kits)
         .and_then(|expected| compare(&names(&expected)?, &names(&actual)?))
-        .map_err(|error| format!("{error}\nIf this is intended, run meson compile -C BUILD update-installed and review the diff."))
+        .map_err(|error| format!("{error}\nIf this is intended, repeat this command with --write (in superloop-tools: meson compile -C BUILD update-installed) and review the diff."))
 }
 
 #[cfg(test)]

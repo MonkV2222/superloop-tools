@@ -57,6 +57,75 @@ struct Fixture {
     metadata: Value,
 }
 
+/// Check the staged program and the real installation log through the command line.
+///
+/// # Panics
+/// Panics only if the fixture cannot be built or the command breaks its contract.
+/// ´test:integration:install-list-preserves-the-install-log´
+#[test]
+fn install_list_preserves_the_install_log() {
+    let fixture = Fixture::new();
+    let root = fixture.root.path();
+    let list = root.join("installed.txt");
+    let meson = root.join("meson");
+    let log = root.join("meson-logs/install-log.txt");
+    fs::create_dir(root.join("meson-logs")).expect("log directory");
+    fs::write(&log, "real installation\n").expect("log");
+    fs::write(root.join("meson-info/intro-install_plan.json"), "{}").expect("plan");
+    fs::write(
+        root.join("meson-info/intro-buildoptions.json"),
+        r#"[{"name":"bindir","value":"/tools/bin"}]"#,
+    )
+    .expect("options");
+    write_executable(
+        &meson,
+        br#"#!/bin/sh
+set -eu
+echo staged > "$5/meson-logs/install-log.txt"
+mkdir -p "$7/tools/bin"
+echo tool > "$7/tools/bin/tool"
+chmod "$MODE" "$7/tools/bin/tool"
+exit "$STATUS"
+"#,
+    )
+    .expect("installer");
+
+    let run = |mode: &str, status: &str, arguments: &[&str], refusal: &str| {
+        let output = output_serialized(
+            Command::new(env!("CARGO_BIN_EXE_build-sync"))
+                .args(["install-list", "--root"])
+                .arg(root)
+                .arg("--build")
+                .arg(root)
+                .arg("--list")
+                .arg(&list)
+                .arg("--meson")
+                .arg(&meson)
+                .args(arguments)
+                .env("MODE", mode)
+                .env("STATUS", status),
+        )
+        .expect("run install-list");
+        assert_eq!(fs::read(&log).expect("log"), b"real installation\n");
+        let message = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.status.success(), refusal.is_empty(), "{message}");
+        assert!(message.contains(refusal), "{message}");
+    };
+    fs::write(&list, "@bindir@/tool\n").expect("list");
+    run("755", "0", &[], "");
+    run("644", "0", &[], "execute permission");
+    run("755", "0", &["--documents", "typo"], "selects no document");
+    fs::write(&list, "").expect("empty list");
+    run("755", "0", &[], "--write");
+    run("755", "0", &["--write"], "");
+    assert_eq!(fs::read(&list).expect("list"), b"@bindir@/tool\n");
+    run("755", "1", &[], "stage installation");
+}
+
 fn ledger(path: &Path, rows: &[Value]) {
     let body = rows
         .iter()
