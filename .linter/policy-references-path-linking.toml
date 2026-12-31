@@ -24,7 +24,7 @@ exclude = [
   # This Meson build definition has no region reader; its file lists are the census, not references.
   { name = "root-meson-options", pattern = '%s"meson.options"' },
   # This Meson build definition has no region reader; its file lists are the census, not references.
-  { name = "packages-meson-build", pattern = '%s"packages/programs/meson.build"' },
+  { name = "programs-meson-build", pattern = '%s"programs/meson.build"' },
   # This Meson build definition has no region reader. Its file lists serve the census.
   { name = "docs-meson-build", pattern = '%s"docs/meson.build"' },
   # This Meson build definition has no region reader; its file lists are the census, not references.

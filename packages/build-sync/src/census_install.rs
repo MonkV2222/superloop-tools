@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -393,21 +394,35 @@ fn reviewed(source: &str, options: &Value, kits: bool) -> Result<Destinations> {
         {
             return Err(format!("invalid installed path: {line}"));
         }
-        if conditional {
-            insert_destination(&mut optional, path)?;
+        let paths = if conditional {
+            &mut optional
         } else {
-            insert_destination(&mut expected, path)?;
+            &mut expected
+        };
+        if !paths.insert(path) {
+            return Err(format!("duplicate installation destination: {line}"));
         }
     }
     for path in optional {
-        if kits || expected.contains(&path) {
-            insert_destination(&mut expected, path)?;
+        if expected.contains(&path) {
+            let name = portable(&path, options)?;
+            return Err(format!("duplicate installation destination: {name}"));
+        }
+        if kits {
+            expected.insert(path);
         }
     }
     Ok(expected)
 }
 
+fn has_option(options: &Value, name: &str) -> bool {
+    options
+        .as_array()
+        .is_some_and(|rows| rows.iter().any(|row| row["name"] == name))
+}
+
 fn portable(path: &str, options: &Value) -> Result<String> {
+    let mut best = (0, path.to_owned());
     for option in [
         "bindir",
         "libexecdir",
@@ -417,18 +432,17 @@ fn portable(path: &str, options: &Value) -> Result<String> {
         "prefix",
     ] {
         let marker = format!("@{option}@");
-        if !options
-            .as_array()
-            .is_some_and(|rows| rows.iter().any(|row| row["name"] == option))
-        {
+        if !has_option(options, option) {
             continue;
         }
         let directory = configured_destination(&marker, options)?;
-        if let Ok(relative) = Path::new(path).strip_prefix(directory) {
-            return Ok(format!("{marker}/{}", relative.display()));
+        if let Ok(relative) = Path::new(path).strip_prefix(&directory)
+            && directory.len() > best.0
+        {
+            best = (directory.len(), format!("{marker}/{}", relative.display()));
         }
     }
-    Ok(path.to_owned())
+    Ok(best.1)
 }
 
 fn write_list(
@@ -483,6 +497,72 @@ fn write_list(
     fs::write(list, contents).map_err(|error| error.to_string())
 }
 
+fn staged_files(build: &Path, meson: &Path, options: &Value) -> Result<Destinations> {
+    let stage = tempfile::tempdir_in(build).map_err(|error| error.to_string())?;
+    // Meson opens the uninstall log for writing even with --destdir.
+    let log = build.join("meson-logs/install-log.txt");
+    let saved = stage.path().join("install-log.txt");
+    let had_log = log.try_exists().map_err(|error| error.to_string())?;
+    if had_log {
+        fs::rename(&log, &saved).map_err(|error| error.to_string())?;
+    }
+    let destination = stage.path().join("root");
+    let status = std::process::Command::new(meson)
+        .args(["install", "--no-rebuild", "--quiet", "-C"])
+        .arg(build)
+        .arg("--destdir")
+        .arg(&destination)
+        .status();
+    if had_log {
+        if let Err(error) = fs::rename(&saved, &log) {
+            return Err(format!(
+                "restore install log from {}: {error}",
+                stage.keep().display()
+            ));
+        }
+    } else if log.exists() {
+        fs::remove_file(log).map_err(|error| error.to_string())?;
+    }
+    let status = status.map_err(|error| format!("stage installation: {error}"))?;
+    if !status.success() {
+        return Err(format!("stage installation: {status}"));
+    }
+    let mut actual = Destinations::new();
+    collect_files(&destination, &destination, &mut actual)?;
+    for directory in ["bindir", "libexecdir"] {
+        let marker = format!("@{directory}@");
+        if !has_option(options, directory) {
+            continue;
+        }
+        let base = configured_destination(&marker, options)?;
+        let base = Path::new(&base);
+        let programs = if directory == "bindir" {
+            base.to_owned()
+        } else {
+            base.join("superloop")
+        };
+        for path in &actual {
+            if let Ok(relative) = Path::new(path).strip_prefix(&programs)
+                && fs::metadata(destination.join(path.trim_start_matches('/')))
+                    .map_err(|error| error.to_string())?
+                    .permissions()
+                    .mode()
+                    & 0o111
+                    == 0
+            {
+                return Err(format!(
+                    "installed program lacks execute permission: {marker}/{}",
+                    Path::new(path)
+                        .strip_prefix(base)
+                        .unwrap_or(relative)
+                        .display()
+                ));
+            }
+        }
+    }
+    Ok(actual)
+}
+
 /// Compare a fresh Meson installation with the repository's destination list.
 ///
 /// # Errors
@@ -511,32 +591,25 @@ pub fn stage(
                 .ok_or("invalid server_kits option")?;
         }
     }
-    let stage = tempfile::tempdir().map_err(|error| error.to_string())?;
-    let status = std::process::Command::new(meson)
-        .args(["install", "--no-rebuild", "--quiet", "-C"])
-        .arg(build)
-        .arg("--destdir")
-        .arg(stage.path())
-        .status()
-        .map_err(|error| format!("stage installation: {error}"))?;
-    if !status.success() {
-        return Err(format!("stage installation: {status}"));
-    }
-    let mut actual = Destinations::new();
-    collect_files(stage.path(), stage.path(), &mut actual)?;
+    let actual = staged_files(build, meson, &options)?;
     let installed = read_json(&build.join("meson-info/intro-installed.json"))?;
     let mut findings = Vec::new();
     let mut measured = Vec::new();
     native_inventory(root, build, &installed, &mut measured, &mut findings)?;
     destination_collisions(&measured, None, &mut findings)?;
     if !roots.is_empty() {
-        documents(
-            root,
-            &document_paths(build, roots)?,
-            &measured,
-            true,
-            &mut findings,
-        )?;
+        let selected = document_paths(build, roots)?;
+        for directory in roots {
+            if !selected
+                .iter()
+                .any(|path| Path::new(path).starts_with(directory))
+            {
+                return Err(format!(
+                    "--documents {directory} selects no document in declared-paths.txt"
+                ));
+            }
+        }
+        documents(root, &selected, &measured, true, &mut findings)?;
     }
     if !findings.is_empty() {
         return Err(findings.join("\n"));
@@ -546,7 +619,15 @@ pub fn stage(
     }
     let source =
         fs::read_to_string(list).map_err(|error| format!("{}: {error}", list.display()))?;
-    compare(&reviewed(&source, &options, kits)?, &actual)
+    let names = |paths: &Destinations| {
+        paths
+            .iter()
+            .map(|path| portable(path, &options))
+            .collect::<Result<Destinations>>()
+    };
+    reviewed(&source, &options, kits)
+        .and_then(|expected| compare(&names(&expected)?, &names(&actual)?))
+        .map_err(|error| format!("{error}\nIf this is intended, run meson compile -C BUILD update-installed and review the diff."))
 }
 
 #[cfg(test)]
@@ -581,6 +662,14 @@ mod coverage_tests {
     /// ´test:unit:staged-destinations-are-exact´
     #[test]
     fn staged_destinations_are_exact() {
+        let configured = json!([
+            {"name":"sysconfdir","value":"/etc"},
+            {"name":"system_unitdir","value":"/etc/systemd/system"}
+        ]);
+        assert_eq!(
+            super::portable("/etc/systemd/system/tool.service", &configured),
+            Ok("@system_unitdir@/tool.service".into())
+        );
         let options = json!([]);
         let files = Destinations::from(["/docs/index.md".into()]);
         let source = "/docs/index.md\nserver_kits /units/watch.timer\n";

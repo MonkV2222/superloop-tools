@@ -14,19 +14,20 @@ import tomllib
 
 def binaries(root):
     workspace = tomllib.loads((root / "Cargo.toml").read_text())
-    names = set()
+    names = {}
     for member in workspace["workspace"]["members"]:
         directory = root / member
         package = tomllib.loads((directory / "Cargo.toml").read_text())
+        owner = package["package"]["name"]
         explicit = package.get("bin", [])
-        names.update(binary["name"] for binary in explicit)
+        names.update((binary["name"], owner) for binary in explicit)
         paths = {binary.get("path") for binary in explicit}
         if (directory / "src/main.rs").exists() and "src/main.rs" not in paths:
-            names.add(package["package"]["name"])
+            names[owner] = owner
         if package["package"].get("autobins", True):
-            names.update(path.stem for path in (directory / "src/bin").glob("*.rs")
+            names.update((path.stem, owner) for path in (directory / "src/bin").glob("*.rs")
                          if str(path.relative_to(directory)) not in paths)
-    return sorted(names)
+    return names
 
 
 def publish(source, destination):
@@ -204,6 +205,8 @@ def build(root, output, cargo, commit, release_tag, resolution):
     # Directory dependencies notice newly added or removed inputs, including untracked sources.
     # The build directory and Cargo target are excluded even for in-source configurations.
     target = Path(environment.get("CARGO_TARGET_DIR", root / "target")).resolve()
+    build_root = next((p for p in output.resolve().parents if (p / "meson-private").is_dir()),
+                      output.parent.resolve())
     dependencies = [path for path, value in configurations.items() if value is not None]
     for path in configurations:
         parent = path.parent
@@ -214,7 +217,7 @@ def build(root, output, cargo, commit, release_tag, resolution):
         path = Path(directory)
         children[:] = [child for child in children if child != ".git"
                        and not child.startswith(".lane")
-                       and (path / child).resolve() not in {target, output.parent.resolve()}]
+                       and (path / child).resolve() not in {target, build_root}]
         dependencies.append(path)
         dependencies.extend(path / name for name in files)
     git = root / ".git"
@@ -238,7 +241,7 @@ if __name__ == "__main__":
             raise SystemExit(error.returncode) from error
     elif mode == "build":
         output, cargo, commit, release_tag, resolution, *programs = arguments
-        expected = set(binaries(root))
+        expected = {f"{package}/{name}" for name, package in binaries(root).items()}
         declared = set(programs)
         if declared != expected:
             raise SystemExit(

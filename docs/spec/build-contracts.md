@@ -36,9 +36,9 @@ Meson orders and stages Cargo outputs through build-sync. The helper selects exe
 
 **Rule (Installation inputs)** · `rule:buildcontracts:installation`
 
-The repository declaring an installation owns its map, source root and destination. A map path does not redefine the source root. Instance maps may consume explicitly supplied public build outputs and generic shape roots. Inputs cannot escape their declared roots. Tools install public documents natively; the release test checks that each selected document has a native installation and that the staged files match ``packages/build-sync/installed.txt``.
+The repository declaring an installation owns its map, source root and destination. A map path does not redefine the source root. Instance maps may consume explicitly supplied public build outputs and generic shape roots. Inputs cannot escape their declared roots. Tools install public documents natively; the release test checks that each selected document has a native installation and that the staged files match ``programs/installed.txt``.
 
-The installation census requires ledger evidence. Exactly one owned installation-inputs row declares maps and document roots. Every selected document needs a matching declared copy or an admitted native public installation, and every measured destination needs a ledger identity. A document-only census retains these checks without claiming a Cargo graph verdict.
+Repositories using ``census --installations-only`` supply their own installation ledger. Exactly one owned installation-inputs row declares maps and document roots. Every selected document needs a matching declared copy or an admitted native public installation, and every measured destination needs a ledger identity. A document-only census retains these checks without claiming a Cargo graph verdict.
 
 The tools and any documents-only repository using native Meson installation may compare its own list of destinations with a staged copy. Meson's lists can hide a second installation of the same source. Stage into an empty directory. Reject any destination listed twice, any listed file missing from the stage and any staged file missing from the list. This check replaces the installation census and its ledger rows.
 

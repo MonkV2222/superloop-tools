@@ -253,7 +253,7 @@ pattern = "meson.options"
 pattern = "packages/README.md"
 
 [[include.rows]]
-pattern = "packages/programs/meson.build"
+pattern = "programs/meson.build"
 
 [[include.rows]]
 pattern = "packages/build-sync/Cargo.toml"
@@ -265,7 +265,7 @@ pattern = "packages/build-sync/README.md"
 pattern = "packages/build-sync/dependency-ledger.jsonl.in"
 
 [[include.rows]]
-pattern = "packages/build-sync/installed.txt"
+pattern = "programs/installed.txt"
 
 [[include.rows]]
 pattern = "packages/build-sync/meson.build"

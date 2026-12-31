@@ -79,7 +79,7 @@ def environment_has_test(values, config_path=None):
                 message = (f"compiler override in Cargo config [env]: {config_path}: {name}; "
                            "remove the [env] entry")
             require(value is None, message +
-                    "; then remove the build directory's workspace-build.json and rebuild")
+                    "; then remove the build directory's programs/workspace-build.json and rebuild")
         elif name == "CARGO_TARGET_*_RUSTFLAGS":
             if any(carries_test_configuration(flags, target)
                    for target, flags in value.items()):
@@ -96,7 +96,7 @@ def configuration_has_test(settings, path="<configuration>"):
     for name in ["rustc", "rustc-wrapper", "rustc-workspace-wrapper"]:
         require(build.get(name) is None,
                 f"compiler override in Cargo config: {path}: build.{name}; remove the key; "
-                "then remove the build directory's workspace-build.json and rebuild")
+                "then remove the build directory's programs/workspace-build.json and rebuild")
     return (carries_test_configuration(build.get("rustflags"))
             or any(carries_test_configuration(target.get("rustflags"))
                    for target in settings.get("target", {}).values())
@@ -150,7 +150,7 @@ def test_release_override_remedies():
 
     ´test:integration:test-release-override-remedies´
     """
-    remedy = "; then remove the build directory's workspace-build.json and rebuild"
+    remedy = "; then remove the build directory's programs/workspace-build.json and rebuild"
     cases = [
         (lambda: environment_has_test({"RUSTC_WRAPPER": ""}),
          "compiler override in build environment: RUSTC_WRAPPER; unset RUSTC_WRAPPER"),
@@ -340,11 +340,23 @@ def test_release_producer_dependencies(builder, source):
         lock.write_text("version = 4\n")
         command = shlex.join([sys.executable, str(source / "packages/build-sync/workspace.py"),
                               "build", str(workspace), str(record), str(cargo), "a" * 40,
-                              "fixture-release", resolution, "fixture"])
+                              "fixture-release", resolution, "fixture/fixture"])
         omitted = subprocess.run(shlex.split(command)[:-1], env=environment,
                                  capture_output=True, text=True, check=False)
-        require(omitted.returncode != 0 and "missing ['fixture']" in omitted.stderr,
+        require(omitted.returncode != 0 and "missing ['fixture/fixture']" in omitted.stderr,
                 "a workspace program missing from the Meson table must refuse")
+        wrong = subprocess.run([*shlex.split(command)[:-1], "wrong/fixture"], env=environment,
+                               capture_output=True, text=True, check=False)
+        require(wrong.returncode != 0 and "wrong/fixture" in wrong.stderr,
+                "a wrong package must refuse")
+        nested = workspace / "out" / "programs"
+        nested.mkdir(parents=True)
+        (nested.parent / "meson-private").mkdir()
+        trial = shlex.split(command)
+        trial[4] = str(nested / record.name)
+        subprocess.run(trial, env=environment, check=True)
+        require(str(nested.parent) not in (nested / "workspace-build.d").read_text().split(": ", 1)[1],
+                "the dependency file must exclude the entire Meson build")
         # Quote the shell command, then escape Ninja's own dollar expansion.
         target = str(record).replace("$", "$$").replace(" ", "$ ").replace(":", "$:")
         (output / "build.ninja").write_text(

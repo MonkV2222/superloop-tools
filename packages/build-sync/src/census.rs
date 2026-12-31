@@ -208,8 +208,6 @@ fn measure(root: &Path, cargo: &Path, configured_ledger: &Path) -> Result<Value>
         }
     }
     let mut roster = package_census(&root, &packages, &mut findings)?;
-    ledger_kinds(&ledger, &mut findings)?;
-    vendored_census(&root, &ledger, &roster, &mut findings)?;
     package_destinations(&root, &roster, &mut findings)?;
     let (internal_edges, tier_debt) = tier_census(&metadata, &packages, &mut findings)?;
     accountability(
@@ -245,66 +243,6 @@ fn cargo_metadata(root: &Path, cargo: &Path) -> Result<Value> {
         ));
     }
     serde_json::from_slice(&output.stdout).map_err(|error| format!("cargo metadata JSON: {error}"))
-}
-
-fn ledger_kinds(ledger: &[Value], findings: &mut Vec<String>) -> Result<()> {
-    for row in ledger {
-        let kind = string(row, "kind")?;
-        if !["vendored"].contains(&kind) {
-            findings.push(format!("unknown dependency ledger kind: {kind}"));
-        }
-    }
-    Ok(())
-}
-
-fn vendored_census(
-    root: &Path,
-    ledger: &[Value],
-    roster: &[Value],
-    findings: &mut Vec<String>,
-) -> Result<()> {
-    let mut declared = BTreeMap::new();
-    for row in ledger.iter().filter(|row| row["kind"] == "vendored") {
-        let name = string(row, "name")?;
-        if declared.insert(name, row).is_some() {
-            findings.push(format!("duplicate vendored admission: {name}"));
-        }
-    }
-    for package in roster {
-        let name = string(package, "name")?;
-        let source = read(&root.join(string(package, "manifest")?))?;
-        if !source.contains("# Vendored from ") {
-            continue;
-        }
-        if let Some(row) = declared.remove(name) {
-            for key in ["upstream", "tag", "commit", "license"] {
-                let value = string(row, key)?;
-                if value.is_empty() || !source.contains(value) {
-                    findings.push(format!(
-                        "vendored admission {name} has an unconfirmed {key}"
-                    ));
-                }
-            }
-            for key in ["owner", "reason"] {
-                if string(row, key)?.is_empty() {
-                    findings.push(format!("vendored admission {name} lacks {key}"));
-                }
-            }
-            if list(row, "divergences")?.is_empty() {
-                findings.push(format!(
-                    "vendored admission {name} lacks a divergence review"
-                ));
-            }
-        } else {
-            findings.push(format!("unadmitted vendored package: {name}"));
-        }
-    }
-    findings.extend(
-        declared
-            .keys()
-            .map(|name| format!("stale vendored admission: {name}")),
-    );
-    Ok(())
 }
 
 fn package_destinations(root: &Path, roster: &[Value], findings: &mut Vec<String>) -> Result<()> {

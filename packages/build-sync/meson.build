@@ -20,7 +20,7 @@ pkg_build_sync_prose = files(
 
 pkg_build_sync_toml = []
 
-pkg_build_sync_install = files('dependency-ledger.jsonl.in', 'installed.txt')
+pkg_build_sync_install = files('dependency-ledger.jsonl.in')
 
 pkg_build_sync_excluded_rust = []
 

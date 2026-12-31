@@ -212,8 +212,6 @@ pkg_superloop_lane_excluded_prose = []
 pkg_superloop_lane_excluded_toml = []
 
 install_data(pkg_superloop_lane_install + pkg_superloop_lane_toml + files('data/worker-AGENTS.md'), install_dir: get_option('datadir') / 'superloop' / 'lane')
-lane_source_commit = tools_source_commit
-
 pkg_superloop_lane_rust += files(
   'src/driver/agy/entry.rs',
   'src/driver/agy/home.rs',
@@ -263,5 +261,5 @@ pkg_superloop_lane_prose += files(
 # Allow time for Cargo to rebuild the unit-test positive control under load.
 test('lane-release-fixture-admission-absent', python,
   args: ['-I', files('tests/test_release_admission.py'), '--root', meson.project_source_root(),
-    '--cargo', cargo.full_path(), '--build', meson.project_build_root() / 'packages/programs'] + workspace_artifacts,
+    '--cargo', cargo.full_path(), '--build', meson.project_build_root() / 'programs'] + workspace_artifacts,
   depends: workspace_build, suite: 'release', timeout: 3600, is_parallel: false)

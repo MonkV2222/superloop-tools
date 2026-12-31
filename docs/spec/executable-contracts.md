@@ -45,7 +45,7 @@ The table explains what became of each interface. A name in the first column doe
 |`ccd-groups-sync`, `ccd-session-merge`|`superloop-claude-desktop sync-groups\|merge-sessions`|search path|
 |the `execwrap` binary|not shipped|none|
 
-The census compares Cargo binary targets with declared programs and checks installation destinations independently of the old names.
+The workspace build compares Cargo's binaries with the program table in ``meson.build``. The release suite compares a staged installation with its tracked list.
 
 `superloop-lint` is selected by a full source revision from its own repository. The tools build uses an explicit checker path and verifies the binary's embedded source commit; tools does not install that executable.
 

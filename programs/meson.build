@@ -1,10 +1,14 @@
 libexec = get_option('libexecdir') / 'superloop'
-destinations = {
-  'bin': get_option('bindir'),
-  'libexec': libexec,
-  'libexec-private': libexec,
-  'hooks': libexec / 'hooks',
+records = get_option('datadir') / 'superloop' / 'build-records'
+harness = {'install_tag': 'harness-private'}
+places = {
+  'bin': {'install_dir': [get_option('bindir'), records]},
+  'libexec': {'install_dir': [libexec, records]},
+  'libexec-harness': {'install_dir': [libexec, records]} + harness,
+  'hooks': {'install_dir': [libexec / 'hooks', records]} + harness,
+  'build': {},
 }
+members = []
 artifacts = {}
 workspace_artifacts = []
 installed_paths = {}
@@ -14,9 +18,10 @@ foreach place, names : programs
     binary = owner.get(1, name)
     assert(binary not in artifacts, 'duplicate Cargo binary: ' + binary)
     artifacts += {binary: {'package': owner[0], 'name': name, 'place': place}}
+    members += owner[0] + '/' + binary
     workspace_artifacts += 'cargo-' + binary
     if place != 'build'
-      installed_paths += {name: get_option('prefix') / destinations[place] / name}
+      installed_paths += {name: get_option('prefix') / places[place]['install_dir'][0] / name}
     endif
   endforeach
 endforeach
@@ -41,10 +46,10 @@ endforeach
 workspace_environment.set('SUPERLOOP_LANE_DATA_DIR', get_option('prefix') / get_option('datadir') / 'superloop' / 'lane')
 workspace_build = custom_target(
   'workspace-release',
-  input: workspace_builder + files('../../Cargo.toml') + workspace_lock,
+  input: workspace_builder + files('../Cargo.toml') + workspace_lock,
   output: ['workspace-build.json'] + workspace_artifacts,
   depfile: 'workspace-build.d',
-  command: [python, workspace_builder, 'build', meson.project_source_root(), '@OUTPUT0@', cargo, get_option('tools_source_commit'), release_tag, resolution, artifacts.keys()],
+  command: [python, workspace_builder, 'build', meson.project_source_root(), '@OUTPUT0@', cargo, get_option('tools_source_commit'), release_tag, resolution, members],
   env: workspace_environment,
   build_by_default: true,
   console: true,
@@ -58,16 +63,6 @@ foreach binary, program : artifacts
   name = program['name']
   assert(name not in staged, 'duplicate staged name: ' + name)
   place = program['place']
-  install_args = {}
-  if place != 'build'
-    install_args = {
-      'install': true,
-      'install_dir': [destinations[place], get_option('datadir') / 'superloop' / 'build-records'],
-    }
-    if place in ['libexec-private', 'hooks']
-      install_args += {'install_tag': 'harness-private'}
-    endif
-  endif
   target = custom_target(
     'sync-' + binary,
     output: [name, name + '.build.json'],
@@ -78,7 +73,8 @@ foreach binary, program : artifacts
       program['package'], binary, '@OUTPUT0@',
     ],
     build_by_default: true,
-    kwargs: install_args,
+    install: place != 'build',
+    kwargs: places[place],
   )
   staged += {name: target}
   program_classes += {name: place in ['bin', 'build'] ? place : 'libexec'}

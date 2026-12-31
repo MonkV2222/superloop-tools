@@ -1,7 +1,6 @@
 project('superloop-tools', version: '0.37.0', meson_version: '>=1.12.0')
 
-# Meson chooses the programs to build and where to install them.
-# Cargo builds the workspace once. Each program travels with its build record.
+# Cargo builds the workspace once. Meson stages each program with its build record.
 programs = {
   'bin': [
     'superloop', 'superloop-capture-admit', 'superloop-chat-export', 'superloop-claude-desktop',
@@ -13,7 +12,7 @@ programs = {
     'build-sync', 'gateway-service', 'worker-run', 'account', 'vendor-proxy', 'door-ssh',
     'door-service', 'superloop-lane-node-exec',
   ],
-  'libexec-private': [
+  'libexec-harness': [
     'permission-triage-assemble', 'permission-triage-topology', 'requests-helper',
   ],
   'hooks': [
@@ -162,7 +161,8 @@ if fs.exists(meson.project_source_root() / '.git')
     endif
   endif
 endif
-subdir('packages/programs')
+# Defines staged: installed name to program and build record.
+subdir('programs')
 
 # Typed fixtures are declared by their members; this takes only build definitions and untyped fixture outputs and data.
 excluded_pattern = '(^|/)meson[.](build|options)$|^packages/[^/]+/(src/)?tests/(driver_(claude|codex|follow|status)/)?(fixtures|topology)/(.*/)?([^./]+|[^/]*[.]([^mrt./][^./]*|m|m[^d./][^./]*|md[^./]+|r|r[^s./][^./]*|rs[^./]+|t|t[^o./][^./]*|to|to[^m./][^./]*|tom|tom[^l./][^./]*|toml[^./]+))$'
@@ -305,7 +305,7 @@ foreach member : [
     excluded_subjects += get_variable(key + 'excluded_' + kind)
   endforeach
 endforeach
-install_inputs += pkg_superloop_lane_probe
+install_inputs += pkg_superloop_lane_probe + files('programs/installed.txt')
 
 declared_files = prose_files + rust_files + declaration_files + install_inputs + workspace_builder
 
@@ -415,7 +415,7 @@ foreach name, synced : staged
     '--repository', meson.project_name(),
   ]
   if name == 'superloop-lane'
-    version_args += ['--commit', lane_source_commit]
+    version_args += ['--commit', tools_source_commit]
   endif
   test('version-' + class + '-' + name, python, args: version_args, depends: synced, suite: 'release', timeout: 900)
 endforeach
@@ -432,21 +432,21 @@ steward_projects_root_shell = steward_projects_root.replace('\\', '\\\\').replac
 # The installed identity names the build record. A package supplies the version
 # unless the script has its own release. An empty tag means build only.
 scripts = {
-  'libexec/gateway-runner': ['lane-gateway', 'lane-gateway', '', 'runtime'],
-  'infra/steward/transcript-export': ['superloop-steward', 'steward', '', 'server-steward'],
-  'infra/cargo-clean/target-clean': ['cargo-clean', 'cargo-clean', '0.1.0', 'server-target-clean'],
-  'infra/correspondence-watch/correspondence-scan': ['superloop-correspondence', 'correspondence', '', 'server-correspondence'],
-  'infra/steward/steward-runner': ['superloop-steward', 'steward', '', 'server-steward'],
-  'infra/steward/steward-spool-append': ['superloop-steward', 'steward', '', 'server-steward'],
-  'infra/gate/run-slot.sh': ['gate-slot', 'gate-slot', '0.1.0', ''],
+  'libexec/gateway-runner': {'package': 'lane-gateway', 'release_group': 'lane-gateway', 'source': 'packages/lane-gateway/gateway-runner', 'tag': 'runtime'},
+  'infra/steward/transcript-export': {'package': 'superloop-steward', 'release_group': 'steward', 'tag': 'server-steward'},
+  'infra/cargo-clean/target-clean': {'package': 'cargo-clean', 'release_group': 'cargo-clean', 'version': '0.1.0', 'tag': 'server-target-clean'},
+  'infra/correspondence-watch/correspondence-scan': {'package': 'superloop-correspondence', 'release_group': 'correspondence', 'tag': 'server-correspondence'},
+  'infra/steward/steward-runner': {'package': 'superloop-steward', 'release_group': 'steward', 'tag': 'server-steward'},
+  'infra/steward/steward-spool-append': {'package': 'superloop-steward', 'release_group': 'steward', 'tag': 'server-steward'},
+  'infra/gate/run-slot.sh': {'package': 'gate-slot', 'release_group': 'gate-slot', 'version': '0.1.0'},
 }
 script_records = []
 foreach identity, script : scripts
-  source = identity == 'libexec/gateway-runner' ? 'packages/lane-gateway/gateway-runner' : identity
-  package = script[0]
-  release_group = script[1]
-  script_version = script[2]
-  tag = script[3]
+  source = script.get('source', identity)
+  package = script['package']
+  release_group = script['release_group']
+  script_version = script.get('version', '')
+  tag = script.get('tag', '')
   if script_version == ''
     manifest = files('packages' / package / 'Cargo.toml')
     script_version = run_command(python, '-c', 'import sys,tomllib; v=tomllib.load(open(sys.argv[1], "rb"))["package"]["version"]; print(tomllib.load(open(sys.argv[2], "rb"))["workspace"]["package"]["version"] if v == {"workspace": True} else v)', manifest, root_manifest, check: true).stdout().strip()
@@ -534,7 +534,7 @@ test('release-dependency-audit', cargo,
 if get_option('loop_registry') == ''
   installation_args = [
     'install-list', '--build', meson.project_build_root(), '--root', meson.project_source_root(),
-    '--list', meson.project_source_root() / 'packages/build-sync/installed.txt',
+    '--list', meson.project_source_root() / 'programs/installed.txt',
     '--meson', meson_program.full_path(), '--documents', 'docs/spec',
   ]
   run_target('update-installed', command: [staged['build-sync'][0], installation_args, '--write'],
@@ -542,6 +542,8 @@ if get_option('loop_registry') == ''
   test('release-installed-files', staged['build-sync'][0], args: installation_args,
     depends: staged.values() + script_records + [installed_pages], suite: 'release', timeout: 900,
     is_parallel: false)
+else
+  test('release-installed-files', find_program('sh'), args: ['-c', 'echo "loop_registry adds site links" && exit 77'], suite: 'release')
 endif
 
 test('release-dependency-census', staged['build-sync'][0], args: ['census', '--root', meson.project_source_root(), '--ledger', meson.project_build_root() / 'dependency-ledger.jsonl', '--report', meson.project_build_root() / 'dependency-census.json'], depends: staged['build-sync'], suite: 'release', timeout: 1200)
