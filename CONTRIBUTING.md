@@ -119,13 +119,18 @@ The linter's maintainers own its independent source repository, including the ad
 
 Use only the node and route scoped by the working letter. Source its toolchain environment, use its disk-backed temporary root and lane-owned target directory, and retain one compile configuration across comparable runs. Do not build or run checks in a worker sandbox reserved for editing. Start every check, release build and installation for others in its own clean checkout. Run ``python3 packages/build-sync/workspace.py resolve .`` once before any step that compiles code. It removes the previous lock, resolves with the seven-day delay, checks advisories and sources with cargo-deny and fetches the locked packages. Stop on any failure. A personal build can use the commands in (`sec:publictools:build`).
 
+Resolve again after changing a requirement or when the lock is over a week old. Record its creation date. If Cargo suggests dropping `--locked`, run the resolver instead. Meson can reconfigure when the lock changes and accept its new digest, so compare against the independently saved checksum before invoking Ninja and before installation. A registry-specific minimum age in personal Cargo settings overrides the global setting. Check the effective configuration before a gate.
+
 Each incremental build in that checkout uses the same lock until you start a fresh check. Use `--locked` for every Cargo build, test and metadata query. To start fresh, repeat the resolution and use a new Meson directory. Compare the lock digest after each step with the one the resolver printed. Stop if it changes. Save the lock, audit output, compiler and build tool versions and build record together, even on failure. A developer can replay the lock to diagnose a failure. Every new gate starts afresh.
 
-For an urgent advisory fix, run ``python3 packages/build-sync/workspace.py resolve . PACKAGE FIXED_VERSION`` with the package and version named by the advisory. It relaxes the age only for that update and prints the full change before repeating the checks. Record the advisory, reason and diff. Review every other move before compiling. If an upstream change breaks the suite, leave the installation in place and send the failing check and lock to the maintainer. A temporary bound belongs beside the requirement with its reason and removal condition and in the backlog. A transitive hold needs its own direct requirement and admission. Resume with a corrected release. Recheck retained installation locks regularly against current advisories.
+For an urgent advisory fix, run ``python3 packages/build-sync/workspace.py resolve . PACKAGE FIXED_VERSION ...`` with the package and version named by the advisory. Repeat the pair for each required fix. It relaxes the age only for those updates and prints the full change before repeating the checks. Record the advisory, reason and diff. Review every other move before compiling. If an upstream change breaks the suite, leave the installation in place and send the failing check and lock to the maintainer. A temporary bound belongs beside the requirement with its reason and removal condition and in the backlog. A transitive hold needs its own direct requirement and admission. Resume with a corrected release. Recheck retained installation locks regularly against current advisories.
+
+A failed resolution can leave evidence in ``target/Cargo.lock.refused``. Keep it with the audit report. For a withdrawn version, resolve afresh. If a fix is unavailable or maintenance has ceased, replace the dependency or record a reviewed exception in ``deny.toml`` under `[advisories]` with `ignore = [{ id = "RUSTSEC-YYYY-NNNN", reason = "why it cannot affect this build | removal condition | backlog item" }]`. Operations leaves the installation in place, sends the audit result to the maintainer and waits for a corrected release. Only maintainers change the exceptions.
 
 Use an empty record directory outside the checkout for `RECORD` and capture both output streams and the exit status of each command there. Stop at the first failure. The tools gate includes the following operations, with ``BUILDDIR`` and ``LINTER`` supplied by the working letter. The touched packages also run their focused tests. Use the gate's declared test-tool bindings and profile for the workspace battery so a missing fixture program is not mistaken for a product failure.
 
 ```sh
+set -eu
 rustc -Vv
 cargo -V
 cargo deny --version
@@ -133,6 +138,7 @@ python3 packages/build-sync/workspace.py resolve .
 sha256sum Cargo.lock > "$RECORD/lock.sha256"
 cp Cargo.lock "$RECORD/"
 meson setup -Ddomain=server "$BUILDDIR" .
+sha256sum -c "$RECORD/lock.sha256"
 ninja -j4 -C "$BUILDDIR"
 sha256sum -c "$RECORD/lock.sha256"
 cargo fmt --all -- --check

@@ -46,15 +46,33 @@ The design of an operation that can outlive a few seconds says how its caller wa
 
 ## Build · `sec:publictools:build`
 
-For your own build, start in the workspace root with the selected nightly toolchain. Cargo 1.100 or later can pass over registry versions less than seven days old. Earlier Cargo may silently accept them. If you have an older Cargo, use a current one to make the lock first. Delete any lock left by an earlier attempt because Cargo keeps versions it has already selected. The delay gives people time to spot faults before build scripts and macros run on your machine. It applies to registry packages. Git repositories and the compiler follow their own release schedules.
+Start in the workspace root. Cargo 1.100 and later skip registry versions younger than seven days here. This gives people time to spot faults before macros and build scripts run on your machine. Git repositories and the compiler follow their own release schedules. An older Cargo can silently ignore the delay. Make and check the lock with current Cargo first, then copy it to the same source tree and use the last command with your older toolchain.
+
+For a personal build we recommend verifying the tag signature and checking dependencies before compilation. Remove any previous lock because Cargo keeps versions it has already selected.
 
 ```sh
+cargo --version  # Use 1.100 or later to select versions.
 rm -f Cargo.lock
 cargo generate-lockfile
+cargo deny --locked --workspace check advisories sources  # Recommended for personal use.
 cargo build --locked
 ```
 
-For a personal build we recommend checking the tag signature and running `cargo deny --locked --workspace check advisories sources` before compilation. Anyone releasing or installing for others must verify the signature of the release they install and run the dependency check. Run ``python3 packages/build-sync/workspace.py resolve .`` before Meson setup for a fresh, checked build. It requires Cargo 1.100 or later and cargo-deny. Keep the resulting lock through tests and installation. Start a new build with the same command and a fresh Meson directory.
+If you release or install for others, verify the release signature and use Cargo 1.100 or later with cargo-deny. Stop at the first failure. Keep the checked lock through compilation, tests and installation.
+
+```sh
+set -eu
+python3 packages/build-sync/workspace.py resolve .
+sha256sum Cargo.lock > "$RECORD/lock.sha256"
+meson setup "$BUILDDIR" .
+sha256sum -c "$RECORD/lock.sha256"
+ninja -C "$BUILDDIR"
+meson test -C "$BUILDDIR" --suite release --print-errorlogs
+sha256sum -c "$RECORD/lock.sha256"
+meson install -C "$BUILDDIR" --no-rebuild
+```
+
+Use a new build directory for `BUILDDIR` and an empty directory outside the checkout for `RECORD`. Save the lock, audit report and workspace build record there. Start a fresh build by repeating the sequence.
 
 The workspace builds executable programs and shared libraries. The rehearsal-only `credential-fixture` and its build record are available in the build tree and are not installed by Meson. Meson builds and installs the public commands `superloop`, `superloop-mail`, `superloop-lane`, `superloop-runtime`, `superloop-pack`, `superloop-install`, `superloop-gate-submit`, `superloop-capture-admit`, `superloop-credential-custody`, `superloop-chat-export`, `superloop-claude-desktop`, `superloop-correspondence`, `superloop-node-status` and `superloop-steward` into the configured binary directory. The independently released `superloop-lint` is installed beside them. ``meson.build`` declares the tools' version identities and installation destinations; the build contract records those identities (`tab:buildcontracts:executable-identities`).
 
