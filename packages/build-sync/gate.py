@@ -82,28 +82,18 @@ def failures(test):
 def check(name, *command):
     if digest() != selected:
         raise SystemExit("RED Cargo.lock changed before " + name)
-    tests = []
-    log = build / "meson-logs/testlog.json"
-    try:
-        status = run(name, *command)
-    finally:
-        if name.startswith("suite-") and log.is_file():
-            # Remove the raw report before judging the lock or archiving a suite.
-            raw = log.read_text(errors="replace")
-            log.unlink()
-            try:
-                for line in raw.splitlines():
-                    row = json.loads(line)
-                    row.pop("env", None)
-                    tests.append(row)
-            except (ValueError, AttributeError):
-                red.append(name + " invalid testlog.json")
-                tests.clear()
-            log.write_text("".join(json.dumps(row) + "\n" for row in tests))
+    status = run(name, *command)
     if digest() != selected:
         sys.exit("RED Cargo.lock changed during " + name)
-    if name.startswith("suite-") and not tests:
-        red.append(name + " ran no tests")
+    tests = []
+    if name.startswith("suite-"):
+        log = build / "meson-logs/testlog.json"
+        try:
+            tests = [json.loads(line) for line in log.read_text().splitlines()] if log.is_file() else []
+        except ValueError:
+            red.append(name + " invalid testlog.json")
+        if not tests:
+            red.append(name + " ran no tests")
     for test in tests:
         for field in ("stdout", "stderr"):
             red.extend(test["name"] + " " + line for line in (test.get(field) or "").splitlines()
@@ -120,10 +110,11 @@ def check(name, *command):
 
 
 def source():
-    state = subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"], text=True)
-    if state:
-        sys.exit("RED the checkout is not clean:\n" + state)
-    return subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    try:
+        return [subprocess.check_output(["git", *words], text=True, stderr=subprocess.PIPE).rstrip() for words in
+                (("rev-parse", "HEAD"), ("status", "--porcelain", "--untracked-files=all"))]
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return None
 
 
 def digest():
@@ -145,7 +136,20 @@ if any(not re.fullmatch(r"-p \S+ --(?:lib|(?:bin|test) \S+) \S+", row) for row i
     parser.error("expected -p PACKAGE --lib NAME or -p PACKAGE --test TARGET NAME")
 if record.exists():
     parser.error("choose a record directory that does not exist yet")
-commit = source()
+# Meson writes its environment into its reports, and a stray variable can weaken a check.
+for name in set(os.environ) - set("""PATH HOME USER LOGNAME SHELL LANG TERM TMPDIR XDG_RUNTIME_DIR
+        DBUS_SESSION_BUS_ADDRESS CARGO_BUILD_JOBS CARGO_HOME CARGO_TARGET_DIR RUSTUP_HOME RUSTUP_AUTO_INSTALL RUST_TEST_THREADS
+        SUPERLOOP_LINTER_BINARY""".split()):
+    del os.environ[name]
+os.environ["RUSTUP_AUTO_INSTALL"] = "0"
+if not shutil.which("git"):
+    sys.exit("RED missing git")
+initial = source()
+if not initial:
+    sys.exit("RED run the check in a Git checkout with a commit")
+commit, state = initial
+if state:
+    sys.exit("RED the checkout is not clean:\n" + state)
 record.mkdir(mode=0o700, parents=True)
 (record / "verdict").write_text(f"RED {commit} incomplete\n")
 if not os.environ.get("SUPERLOOP_LINTER_BINARY") and not shutil.which("superloop-lint"):
@@ -158,21 +162,17 @@ red, seen = [], set()
 linter = os.environ.get("SUPERLOOP_LINTER_BINARY", "superloop-lint")
 os.environ.setdefault("SUPERLOOP_LINTER_BINARY", linter)
 os.environ["RUSTDOCFLAGS"] = "-D warnings"
-os.environ.pop("PYTHONOPTIMIZE", None)
 for tool in ("rustc", "cargo", "git", "rustup", "cargo-deny", "cargo-fmt", "cargo-clippy", "rustdoc",
-             "meson", "ninja", "unzip", "podman", "/usr/bin/podman", "gpg", "cc", "setpriv", "unshare", linter):
+             "meson", "ninja", "unzip", "/usr/bin/podman", "gpg", "cc", "setpriv", "unshare", linter):
     if not shutil.which(tool):
         sys.exit("RED missing " + tool)
-    name = "system-podman" if tool == "/usr/bin/podman" else Path(tool).name
-    if run(name, tool, {"unzip": "-v", "rustc": "-Vv"}.get(tool, "--version")):
+    if run(Path(tool).name, tool, {"unzip": "-v", "rustc": "-Vv"}.get(tool, "--version")):
         sys.exit("RED cannot run " + tool)
 for channel in ("nightly", "stable", "1.90.0"):
     if run(channel, "rustup", "run", channel, "cargo", "-V"):
         sys.exit("RED missing toolchain " + channel)
-if run("namespace", "podman", "unshare", "true"):
+if run("namespace", "/usr/bin/podman", "unshare", "true"):
     sys.exit("RED podman unshare failed")
-if run("revision", "git", "rev-parse", "HEAD"):
-    sys.exit("RED missing checkout")
 if run("resolve", sys.executable, "packages/build-sync/workspace.py", "resolve", "."):
     sys.exit(f"RED resolution or audit failed, see {record / 'resolve.log'}")
 selected = digest()
@@ -181,7 +181,15 @@ shutil.copyfile("Cargo.lock", record / "Cargo.lock")
 check("setup", "meson", "setup", "-Ddomain=server", str(build), ".")
 check("build", "ninja", "-k0", "-j4", "-C", str(build))
 check("docs", "cargo", "doc", "--locked", "--workspace", "--no-deps")
-for suite in ("lint", "cargo", "release", "shared-release", "slow"):
+suites = ("lint", "cargo", "release", "shared-release", "slow")
+inventory = build / "meson-info/intro-tests.json"
+if inventory.is_file():
+    for test in json.loads(inventory.read_text()):
+        if not any(group.split(":")[-1] in suites for group in test["suite"]):
+            red.append("no gate suite covers " + test["name"])
+else:
+    red.append("missing Meson test inventory")
+for suite in suites:
     logs = build / "meson-logs"
     (logs / "testlog.json").unlink(missing_ok=True)
     check("suite-" + suite, "meson", "test", "--no-rebuild", "-j4", "-C", str(build),
@@ -189,8 +197,8 @@ for suite in ("lint", "cargo", "release", "shared-release", "slow"):
     if logs.exists():
         shutil.copytree(logs, record / suite)
 (record / "failures").write_text("".join(row + "\n" for row in sorted(seen)))
-if source() != commit:
-    red.append("HEAD moved during the check")
+if source() != [commit, ""]:
+    red.append("the checkout changed during the check")
 (record / "verdict").write_text(f"{'RED' if red else 'GREEN'} {commit}\n")
 for case in sorted(known - seen):
     print("No longer failing or absent:", case)
