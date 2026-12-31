@@ -206,6 +206,8 @@ pub fn plan(owner: &Path, client: &Path, work: &Path, run: &Path) -> Result<View
 
 #[cfg(test)]
 mod tests {
+    /// A worker can open its own lane and retained work, while a grant that exposes another loop’s lane, the shared cache or SSH keys fails.
+    ///
     /// # Panics
     /// Panics if a broad grant succeeds or a registered checkout fails.
     /// ´claim:loophome:worker-view-rejects-overlapping-grants´

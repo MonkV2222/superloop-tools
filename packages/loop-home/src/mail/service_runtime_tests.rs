@@ -239,6 +239,8 @@ fn delivered(home: &Path, actor: &str, count: usize) {
         }
     }
 }
+/// A single scan delivers both loops’ self-addressed letters and leaves every recorded delivery complete.
+///
 /// ´claim:loophome:mail-service-scan-delivers-a-self-addressed-letter´
 /// ´test:unit:mail-service-scan-delivers-a-self-addressed-letter´
 #[test]
@@ -265,6 +267,8 @@ fn mail_service_scan_delivers_a_self_addressed_letter() {
         },
     );
 }
+/// If one outbox cannot register a watch, its letter waits for repair while the other loop receives its own mail.
+///
 /// ´claim:loophome:mail-watch-registration-failure-is-local-to-one-mailbox´
 /// ´test:unit:mail-watch-registration-failure-is-local-to-one-mailbox´
 #[test]
@@ -298,6 +302,8 @@ fn mail_watch_registration_failure_is_local_to_one_mailbox() {
         },
     );
 }
+/// A service that starts without a notification instance still delivers both letters and schedules a fallback scan until watches recover.
+///
 /// ´claim:loophome:mail-instance-limit-at-start-keeps-delivering´
 /// ´test:unit:mail-instance-limit-at-start-keeps-delivering´
 #[test]
@@ -336,6 +342,8 @@ fn mail_instance_limit_at_start_keeps_delivering() {
         },
     );
 }
+/// Running out of watches for a replacement inbox leaves delivery working and the next successful scan ends fallback.
+///
 /// ´claim:loophome:mail-watch-limit-while-running-falls-back-without-losing-mail´
 /// ´test:unit:mail-watch-limit-while-running-falls-back-without-losing-mail´
 #[test]
@@ -379,6 +387,8 @@ fn mail_watch_limit_while_running_falls_back_without_losing_mail() {
         },
     );
 }
+/// When the retry timer fires it finishes the known letter and leaves a new letter from an unrelated sender queued.
+///
 /// ´claim:loophome:mail-retry-clock-delivers-only-known-unfinished-letters´
 /// ´test:unit:mail-retry-clock-delivers-only-known-unfinished-letters´
 #[test]
@@ -420,6 +430,8 @@ fn mail_retry_clock_delivers_only_known_unfinished_letters() {
         },
     );
 }
+/// The retry clock alone can finish an accepted delivery even when the interruption left a preparation record to clear.
+///
 /// ´claim:loophome:mail-retry-clock-finishes-accepted-publication-without-a-wake´
 /// ´test:unit:mail-retry-clock-finishes-accepted-publication-without-a-wake´
 #[test]
@@ -498,6 +510,8 @@ impl Clock for ControlledClock {
     }
 }
 
+/// Unchanged refused mail waits for its deadline, but a settings change, a replacement file or a change of size earns an immediate new attempt.
+///
 /// ´claim:loophome:mail-refusal-identity-gates-scans-until-change-or-deadline´
 /// ´test:unit:mail-refusal-identity-gates-scans-until-change-or-deadline´
 #[test]
@@ -575,6 +589,8 @@ fn mail_refusal_identity_gates_scans_until_change_or_deadline() {
     );
 }
 
+/// Once a queued retry finds a permanently malformed name, the next attempt waits an hour.
+///
 /// ´claim:loophome:mail-refusal-timer-drops-a-source-that-becomes-permanent´
 /// ´test:unit:mail-refusal-timer-drops-a-source-that-becomes-permanent´
 #[test]
@@ -604,6 +620,8 @@ fn mail_refusal_timer_drops_a_source_that_becomes_permanent() {
     );
 }
 
+/// Scanning one sender leaves the other outbox alone until its retry falls due and needs no walk through old records.
+///
 /// ´claim:loophome:mail-selected-scan-leaves-unrelated-outboxes-queued´
 /// ´test:unit:mail-selected-scan-leaves-unrelated-outboxes-queued´
 #[test]
@@ -676,6 +694,8 @@ fn mail_selected_scan_leaves_unrelated_outboxes_queued() {
     );
 }
 
+/// A sender due for retry joins the selected sender one letter per round in slug order, while an unchanged permanent refusal stays out.
+///
 /// ´claim:loophome:mail-selected-scan-includes-known-work-in-round-robin-order´
 /// ´test:unit:mail-selected-scan-includes-known-work-in-round-robin-order´
 #[test]
@@ -761,6 +781,8 @@ fn mail_selected_scan_includes_known_work_in_round_robin_order() {
     );
 }
 
+/// When maintenance falls due, the service repairs its watches and reads history while queued letters wait untouched.
+///
 /// ´claim:loophome:mail-retention-clock-does-not-enumerate-outbox-work´
 /// ´test:unit:mail-retention-clock-does-not-enumerate-outbox-work´
 #[test]
@@ -818,6 +840,8 @@ fn mail_retention_clock_does_not_enumerate_outbox_work() {
     );
 }
 
+/// Withdrawing a refused letter removes its reason file and cancels its retry without reading past deliveries.
+///
 /// ´claim:loophome:mail-withdrawn-refusal-cleans-only-its-known-key´
 /// ´test:unit:mail-withdrawn-refusal-cleans-only-its-known-key´
 #[test]
@@ -864,6 +888,8 @@ fn mail_withdrawn_refusal_cleans_only_its_known_key() {
     );
 }
 
+/// One batch of outbox changes selects both senders and delivers each new letter without asking for a full scan.
+///
 /// ´claim:loophome:mail-event-batch-selects-all-senders-without-inbox-reconciliation´
 /// ´test:unit:mail-event-batch-selects-all-senders-without-inbox-reconciliation´
 #[test]
@@ -897,6 +923,8 @@ fn mail_event_batch_selects_all_senders_without_inbox_reconciliation() {
     );
 }
 
+/// When checking past refusals fails, the service still finishes accepted work without claiming it twice and retries an unaccepted letter separately.
+///
 /// ´claim:loophome:mail-claimed-retry-survives-unavailable-refusal-history´
 /// ´test:unit:mail-claimed-retry-survives-unavailable-refusal-history´
 #[test]
@@ -1238,6 +1266,8 @@ fn repaired_source(case: &str, repair: &str) {
     );
 }
 
+/// Once the extra hard link is gone, the next scan delivers the refused letter exactly once.
+///
 /// ´claim:loophome:mail-refusal-observes-alias-removal´
 /// ´test:unit:mail-refusal-observes-alias-removal´
 #[test]
@@ -1245,6 +1275,8 @@ fn mail_refusal_observes_alias_removal() {
     repaired_source("mail_refusal_observes_alias_removal", "unlink");
 }
 
+/// After an ownership correction the sender can keep the same filename and receive the letter on the next scan.
+///
 /// ´claim:loophome:mail-refusal-observes-owner-repair´
 /// ´test:unit:mail-refusal-observes-owner-repair´
 #[test]
@@ -1252,6 +1284,8 @@ fn mail_refusal_observes_owner_repair() {
     repaired_source("mail_refusal_observes_owner_repair", "owner");
 }
 
+/// Restoring the letter’s group gives the next scan one fresh attempt and the recipient one copy.
+///
 /// ´claim:loophome:mail-refusal-observes-group-repair´
 /// ´test:unit:mail-refusal-observes-group-repair´
 #[test]
@@ -1259,6 +1293,8 @@ fn mail_refusal_observes_group_repair() {
     repaired_source("mail_refusal_observes_group_repair", "group");
 }
 
+/// Once the letter’s owner can read it again, the next scan delivers it exactly once.
+///
 /// ´claim:loophome:mail-refusal-observes-mode-repair´
 /// ´test:unit:mail-refusal-observes-mode-repair´
 #[test]
@@ -1266,6 +1302,8 @@ fn mail_refusal_observes_mode_repair() {
     repaired_source("mail_refusal_observes_mode_repair", "mode");
 }
 
+/// A same-size rewrite with a one-nanosecond change in modification time earns exactly one new attempt.
+///
 /// ´claim:loophome:mail-refusal-observes-same-size-rewrite´
 /// ´test:unit:mail-refusal-observes-same-size-rewrite´
 #[test]
@@ -1273,6 +1311,8 @@ fn mail_refusal_observes_same_size_rewrite() {
     repaired_source("mail_refusal_observes_same_size_rewrite", "rewrite");
 }
 
+/// Changing only the whole seconds of the modification time lets the service reconsider the letter once.
+///
 /// ´claim:loophome:mail-refusal-observes-mtime-seconds´
 /// ´test:unit:mail-refusal-observes-mtime-seconds´
 #[test]
@@ -1280,6 +1320,8 @@ fn mail_refusal_observes_mtime_seconds() {
     repaired_source("mail_refusal_observes_mtime_seconds", "seconds");
 }
 
+/// Returning the same file between scans leaves the refusal in force until the hourly check gives it one fresh attempt.
+///
 /// ´claim:loophome:mail-refusal-observes-same-batch-resubmission´
 /// ´test:unit:mail-refusal-observes-same-batch-resubmission´
 #[test]
@@ -1287,6 +1329,8 @@ fn mail_refusal_observes_same_batch_resubmission() {
     repaired_source("mail_refusal_observes_same_batch_resubmission", "withdraw");
 }
 
+/// Looking up one loop lists names once and finds the same mailbox as the full inventory, while an empty request lists nothing.
+///
 /// ´claim:loophome:mail-targeted-resolution-does-not-discover-unrelated-mailboxes´
 /// ´test:unit:mail-targeted-resolution-does-not-discover-unrelated-mailboxes´
 #[test]
@@ -1324,6 +1368,8 @@ fn mail_targeted_resolution_does_not_discover_unrelated_mailboxes() {
     );
 }
 
+/// A worker found locally still loses admission if its identity collides elsewhere, leaving its letter in the outbox and the journal empty.
+///
 /// ´claim:loophome:mail-targeted-admission-retains-global-identity-exclusions´
 /// ´test:unit:mail-targeted-admission-retains-global-identity-exclusions´
 #[test]
@@ -1393,6 +1439,8 @@ fn mail_targeted_admission_retains_global_identity_exclusions() {
     );
 }
 
+/// Replacing an outbox between lookup and accounting stops admission with a message naming the replacement.
+///
 /// ´claim:loophome:mail-targeted-admission-detects-replacement-between-views´
 /// ´test:unit:mail-targeted-admission-detects-replacement-between-views´
 #[test]
@@ -1430,6 +1478,8 @@ fn mail_targeted_admission_detects_replacement_between_views() {
     );
 }
 
+/// Reassigning a loop between lookup and accounting invalidates admission even when the outbox is still the same directory.
+///
 /// ´claim:loophome:mail-targeted-admission-rechecks-actor-policy´
 /// ´test:unit:mail-targeted-admission-rechecks-actor-policy´
 #[test]
@@ -1478,6 +1528,8 @@ fn mail_targeted_admission_rechecks_actor_policy() {
     );
 }
 
+/// Full scans every five minutes leave a letter that came back unnoticed eligible for exactly one retry at the hour.
+///
 /// ´claim:loophome:mail-full-scans-do-not-postpone-refusal-reconsideration´
 /// ´test:unit:mail-full-scans-do-not-postpone-refusal-reconsideration´
 #[test]
@@ -1533,6 +1585,8 @@ fn mail_full_scans_do_not_postpone_refusal_reconsideration() {
     );
 }
 
+/// Whether a scan or maintenance notices the deadline first, 130 refused letters get two rounds of 64 attempts and one of two.
+///
 /// ´claim:loophome:mail-hourly-refusals-use-bounded-letter-deadlines´
 /// ´test:unit:mail-hourly-refusals-use-bounded-letter-deadlines´
 #[test]
@@ -1596,6 +1650,8 @@ fn mail_hourly_refusals_use_bounded_letter_deadlines() {
     );
 }
 
+/// The service counts even refusals it cannot write down, publishes changes after a minute and keeps the same report file while idle.
+///
 /// ´claim:loophome:mail-activity-counts-unwritten-refusals-and-stays-quiet´
 /// ´test:unit:mail-activity-counts-unwritten-refusals-and-stays-quiet´
 #[test]
@@ -1667,6 +1723,8 @@ fn mail_activity_counts_unwritten_refusals_and_stays_quiet() {
     );
 }
 
+/// Admission normally leaves history alone until the hour, but under pressure it tries pruning once and then refuses work to protect recent records.
+///
 /// ´claim:loophome:mail-prunes-on-pressure-or-controlled-hourly-deadline´
 /// ´test:unit:mail-prunes-on-pressure-or-controlled-hourly-deadline´
 #[test]

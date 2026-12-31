@@ -13,6 +13,8 @@ use serde_json::Value;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
+/// A host request can select agy in place of Codex or Claude, but a saved driver that already selects agy fails validation.
+///
 /// # Panics
 /// Panics if a host Agy request requires an Agy selector in workers settings.
 /// ´claim:loophome:host-selector-preserves-boxed-two-vendor-boundary´
@@ -51,6 +53,8 @@ fn host_selector_replaces_only_two_vendor_configured_values() {
     );
 }
 
+/// Even where the host accepts agy, a loop that puts it in either worker vendor table gets an unknown vendor diagnostic.
+///
 /// # Panics
 /// Panics if loop settings admit the host-only Agy backend.
 /// ´claim:loophome:agy-host-settings-do-not-expand-loop-worker-vendors´
@@ -282,6 +286,8 @@ impl Drop for Fixture {
     }
 }
 
+/// Across three host backends a fresh or resumed command keeps its argument boundaries, input, streams and status and sees only its own vendor home.
+///
 /// # Panics
 /// Panics if the public entry changes a driver word, source, home, root,
 /// stream, status or identity in a fixture that owns every input.
@@ -378,6 +384,8 @@ fn driver_host_public_matrix_retains_source_and_words() {
     }
 }
 
+/// A private Claude command requires custody in its own loop and leaves both Codex there and a second loop’s ordinary Claude launch usable.
+///
 /// # Panics
 /// Panics if one loop's private vector enters another loop or a legacy launch
 /// enters the loop, or if a private vector fails to request private state.
@@ -450,6 +458,8 @@ fn claude_private_vector_is_per_loop_and_legacy_skips_entry() {
     );
 }
 
+/// A caller can pass a word containing an invalid UTF-8 byte and the host driver receives all three original bytes.
+///
 /// # Panics
 /// Panics if an operating-system argument after the separator is changed or rejected.
 /// ´claim:loophome:driver-host-preserves-nontext-tail-word´
@@ -468,6 +478,8 @@ fn driver_host_preserves_nontext_tail_word() {
     );
 }
 
+/// An explicit host file supplies the whole backend list, so a missing Claude entry cannot come from the default file.
+///
 /// # Panics
 /// Panics if explicit host selection merges a missing backend from the default
 /// file or attributes the selected vector to the wrong source.
@@ -557,6 +569,8 @@ fn driver_host_explicit_file_is_complete() {
     );
 }
 
+/// Bad host settings or a run directory outside one uniquely registered root stop launch before a child starts.
+///
 /// # Panics
 /// Panics if a refused owner file or registry input starts the configured driver.
 /// ´claim:loophome:driver-host-refusals-start-no-child´
@@ -639,6 +653,8 @@ fn driver_host_refusals_start_no_child() {
     );
 }
 
+/// A missing vendor home, unsafe program, invalid temporary directory or conflicting session root stops the driver before entry.
+///
 /// # Panics
 /// Panics if a refused session context or executable starts the configured driver.
 /// ´claim:loophome:driver-host-session-refusals-start-no-child´
@@ -719,6 +735,8 @@ fn driver_host_session_refusals_start_no_child() {
     );
 }
 
+/// Whether the selected file or its parent is missing, the message identifies the session option and the exact path requested.
+///
 /// # Panics
 /// Panics if a missing selected file is attributed to the owner rather than
 /// the session argument, or if its refusal starts the configured driver.
@@ -742,6 +760,8 @@ fn driver_host_explicit_missing_file_names_session_argument() {
     }
 }
 
+/// A repeated backend or host settings choice names the option that occurred twice before the separator.
+///
 /// # Panics
 /// Panics if a repeated session option gets a generic usage refusal or starts
 /// the configured driver.
@@ -810,6 +830,8 @@ impl Fixture {
     }
 }
 
+/// By the time a named driver starts, a private wait record already gives the run path, budget and byte offset where new output begins.
+///
 /// # Panics
 /// Panics if the first driver read misses its launch or the effective run.
 /// ´claim:loophome:named-launch-precedes-driver-entry´
@@ -871,6 +893,8 @@ fn named_launch_precedes_driver_entry() {
     );
 }
 
+/// When two callers ask to wait for the same step, one gets the registration and the other hears who is already awaited, with one copy of the output.
+///
 /// # Panics
 /// Panics unless exactly one contender passes the public entry.
 /// ´claim:loophome:one-named-launch-wins´
@@ -898,6 +922,8 @@ fn one_named_launch_wins() {
     assert_eq!(fixture.driver_output(), "host stdout\nhost stderr\n");
 }
 
+/// If the driver’s interpreter is missing, the caller gets status one and the same reason that was saved in the wait record.
+///
 /// # Panics
 /// Panics if the entry reports registration after a kernel exec refusal.
 /// ´claim:loophome:exec-refusal-reaches-caller-and-record´
@@ -987,6 +1013,8 @@ fn check_registration_words() {
     );
 }
 
+/// A stop during credential renewal still lets the child finish its guarded write before the supervisor returns status 143.
+///
 /// # Panics
 /// Panics if the real entry cuts off a renewing child before its guarded write ends.
 /// ´claim:loophome:codex-renew-entry-finishes-guarded-write´

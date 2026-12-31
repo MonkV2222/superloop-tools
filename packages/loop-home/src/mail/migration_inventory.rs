@@ -303,6 +303,8 @@ mod tests {
         let registry=b"namespace='org.superloop-tools.loophome.registry'\nversion=[1,0,0]\nloops=[{name='alpha',uid=3000,launch='dev/alpha'}]\n".to_vec();
         (home, registry)
     }
+    /// Every registered loop needs an inventory entry, and once part of its mail exists the expected stores become mandatory.
+    ///
     /// ´claim:loophome:migration-inventory-covers-the-registry-and-never-downgrades-expected-stores´
     /// ´test:unit:migration-inventory-covers-the-registry-and-never-downgrades-expected-stores´
     #[test]
@@ -319,6 +321,8 @@ mod tests {
         assert!(close(&home, &registry, &census).is_err());
         fs::remove_dir_all(home).expect("cleanup");
     }
+    /// A running reservation or unresolved letter prevents migration, and a retired driver’s saved step must still be there after its directory moves.
+    ///
     /// ´claim:loophome:migration-inventory-requires-native-retirement-and-retains-driver-evidence´
     /// ´test:unit:migration-inventory-requires-native-retirement-and-retains-driver-evidence´
     #[test]

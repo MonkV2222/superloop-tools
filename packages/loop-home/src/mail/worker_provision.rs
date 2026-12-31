@@ -1264,6 +1264,8 @@ fn entered_state(
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A preview leaves the receipts directory absent if missing and preserves ownership, permissions and change time if it finds drift.
+    ///
     /// ´claim:loophome:birth-preview-never-ensures-missing-or-drifted-receipts´
     /// ´test:unit:birth-preview-never-ensures-missing-or-drifted-receipts´
     #[test]
@@ -1298,6 +1300,8 @@ mod tests {
         std::fs::remove_dir_all(root).expect("cleanup");
     }
 
+    /// Repeating retirement keeps one private copy of the evidence and refuses to archive a new home over it.
+    ///
     /// ´claim:loophome:closed-execution-home-is-sealed-before-uid-release´
     /// ´test:unit:closed-execution-home-is-sealed-before-uid-release´
     #[test]
@@ -1331,6 +1335,8 @@ mod tests {
         std::fs::remove_dir_all(root).expect("cleanup");
     }
 
+    /// A second retirement succeeds, but a new reservation for that retired identity tells the operator the worker has already retired.
+    ///
     /// ´claim:loophome:retired-birth-collision-names-the-refusal´
     /// ´test:unit:retired-birth-collision-names-the-refusal´
     #[test]
@@ -1393,6 +1399,8 @@ mod tests {
         }
     }
 
+    /// Before a loop gets a storage directory, its worker history holds no UID in reserve.
+    ///
     /// # Panics
     /// Panics if host preflight requires loop storage before any lifetime exists.
     /// ´claim:loophome:worker-uid-history-admits-unprovisioned-storage´
@@ -1408,6 +1416,8 @@ mod tests {
         );
     }
 
+    /// A receipt alone reserves a worker UID before a run table or worker directory exists.
+    ///
     /// ´claim:loophome:worker-uid-history-survives-before-any-run-table-or-worker-home´
     /// ´test:unit:worker-uid-history-survives-before-any-run-table-or-worker-home´
     #[test]
@@ -1433,6 +1443,8 @@ mod tests {
         assert!(!fixture.loop_home.join("workers").exists());
     }
 
+    /// Once a loop has worker history, a missing or empty receipt store stops allocation instead of freeing the recorded identities.
+    ///
     /// ´claim:loophome:worker-history-loss-never-releases-a-provisioned-identity´
     /// ´test:unit:worker-history-loss-never-releases-a-provisioned-identity´
     #[test]
@@ -1450,6 +1462,8 @@ mod tests {
         assert!(reserved_uids(&fixture.root, "alpha").is_err());
     }
 
+    /// A receipt made readable by others stops UID lookup, and a second UID cannot replace the original under the same name.
+    ///
     /// ´claim:loophome:worker-history-rejects-widened-and-duplicate-bindings´
     /// ´test:unit:worker-history-rejects-widened-and-duplicate-bindings´
     #[test]
@@ -1488,6 +1502,8 @@ mod tests {
         )
         .expect_err("name receipt cannot be replaced");
     }
+    /// Retirement frees the number for a new lifetime while keeping the old name and receipt alongside the new one.
+    ///
     /// ´claim:loophome:retirement-releases-only-terminal-receipts-and-retains-names´
     /// ´test:unit:retirement-releases-only-terminal-receipts-and-retains-names´
     #[test]
@@ -1524,6 +1540,8 @@ mod tests {
         );
     }
 
+    /// Taking custody twice leaves the service with a private directory and removes the worker’s outbox grant.
+    ///
     /// ´claim:loophome:terminal-custody-revokes-reusable-group-and-actor-grants´
     /// ´test:unit:terminal-custody-revokes-reusable-group-and-actor-grants´
     #[test]
@@ -1539,6 +1557,8 @@ mod tests {
         take_custody(&folder, service).expect("interruption retry");
     }
 
+    /// A process still using the worker’s effective UID blocks retirement, while an unrelated process or a vanished entry lets it proceed.
+    ///
     /// ´claim:loophome:retirement-refuses-processes-retaining-any-worker-uid´
     /// ´test:unit:retirement-refuses-processes-retaining-any-worker-uid´
     #[test]
@@ -1555,6 +1575,8 @@ mod tests {
         worker_quiet(&fixture.root, 3000).expect("vanished process is absent from census");
     }
 
+    /// A receipt at the size limit remains readable and one more space produces an oversize error.
+    ///
     /// ´claim:loophome:receipt-reads-stop-at-the-implementation-bound´
     /// ´test:unit:receipt-reads-stop-at-the-implementation-bound´
     #[test]
@@ -1585,6 +1607,8 @@ mod tests {
         );
     }
 
+    /// An old execution home under workers prompts the operator to move it to worker-homes.
+    ///
     /// ´claim:loophome:legacy-worker-layout-names-its-required-relocation´
     /// ´test:unit:legacy-worker-layout-names-its-required-relocation´
     #[test]
@@ -1598,6 +1622,8 @@ mod tests {
         ));
     }
 
+    /// A valid account name too long for a mailbox component produces an unavailable endpoint error and remains a valid registry name.
+    ///
     /// ´claim:loophome:unrepresentable-worker-endpoints-do-not-change-name-grammar´
     /// ´test:unit:unrepresentable-worker-endpoints-do-not-change-name-grammar´
     #[test]

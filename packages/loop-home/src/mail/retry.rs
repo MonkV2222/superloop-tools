@@ -148,6 +148,8 @@ mod tests {
     fn key(name: &str) -> Key {
         ("alpha".to_owned(), name.into())
     }
+    /// Asking again cannot hurry a retry, and delays double from one second to a thirty-second ceiling until the letter leaves the queue.
+    ///
     /// ´claim:loophome:mail-retries-back-off-without-unrelated-wakes´
     /// ´test:unit:mail-retries-back-off-without-unrelated-wakes´
     #[test]
@@ -179,6 +181,8 @@ mod tests {
             "success or withdrawal stops the clock"
         );
     }
+    /// One timer tick takes only a bounded batch of due letters and keeps later deadlines in the queue.
+    ///
     /// ´claim:loophome:mail-retry-clock-visits-only-a-bounded-due-set´
     /// ´test:unit:mail-retry-clock-visits-only-a-bounded-due-set´
     #[test]

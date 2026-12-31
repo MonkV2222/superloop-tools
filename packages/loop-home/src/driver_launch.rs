@@ -101,6 +101,8 @@ fn select_backend(argv: &[String], backend: DriverBackend) -> Result<Vec<String>
 mod selector_tests {
     use super::{DriverBackend, select_driver_backend, select_host_driver_backend};
 
+    /// Both launch routes reject a driver configured for agy even though the host can select it from a Codex configuration.
+    ///
     /// # Panics
     /// Panics if a configured Agy selector is accepted by boxed or host dispatch.
     /// ´claim:loophome:configured-agy-selector-refuses-on-both-driver-paths´

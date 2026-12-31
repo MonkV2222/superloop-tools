@@ -139,6 +139,8 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::PermissionsExt as _;
+    /// The service and migration cannot hold the journal together, and even one new reservation closes the route back to legacy mail.
+    ///
     /// ´claim:loophome:migration-hold-excludes-delivery-and-rejects-rollback-after-reservation´
     /// ´test:unit:migration-hold-excludes-delivery-and-rejects-rollback-after-reservation´
     #[test]

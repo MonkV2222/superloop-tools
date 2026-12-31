@@ -852,6 +852,8 @@ mod tests {
         }
     }
 
+    /// Identical non-UTF-8 names in two folders keep separate histories through repeated migration and rollback, and migration also preserves the driver’s brief and step record.
+    ///
     /// ´claim:loophome:migration-preserves-opaque-duplicate-basenames-and-driver-evidence´
     /// ´test:unit:migration-preserves-opaque-duplicate-basenames-and-driver-evidence´
     #[test]
@@ -894,6 +896,8 @@ mod tests {
             b"old envelope\n\nbody"
         );
     }
+    /// Even a letter named like a migration work file keeps its own contents on the way into history and back.
+    ///
     /// ´claim:loophome:migration-scratch-never-reserves-an-opaque-basename´
     /// ´test:unit:migration-scratch-never-reserves-an-opaque-basename´
     #[test]
@@ -936,6 +940,8 @@ mod tests {
             );
         }
     }
+    /// A different file with the same contents in the destination stops migration, verification and rollback alike.
+    ///
     /// ´claim:loophome:migration-refuses-forged-destination-and-new-source-entries´
     /// ´test:unit:migration-refuses-forged-destination-and-new-source-entries´
     #[test]
@@ -957,6 +963,8 @@ mod tests {
         assert!(verify(&state).is_err());
         assert!(rollback(&state).is_err());
     }
+    /// Restarting at any publication boundary leaves one copy per source in history and rollback returns each copy to its own store.
+    ///
     /// ´claim:loophome:migration-restarts-every-publication-witness-without-duplicate-history´
     /// ´test:unit:migration-restarts-every-publication-witness-without-duplicate-history´
     #[test]
@@ -1008,6 +1016,8 @@ mod tests {
         }
     }
 
+    /// A second rollback after an interruption restores the original contents and permissions whichever side of the restore the interruption fell on.
+    ///
     /// ´claim:loophome:migration-rollback-restarts-before-and-after-source-restoration´
     /// ´test:unit:migration-rollback-restarts-before-and-after-source-restoration´
     #[test]
@@ -1052,6 +1062,8 @@ mod tests {
         }
     }
 
+    /// Rollback returns the original access list and binary extended attribute along with the file.
+    ///
     /// ´claim:loophome:migration-rollback-restores-source-extended-attributes´
     /// ´test:unit:migration-rollback-restores-source-extended-attributes´
     #[test]
@@ -1078,6 +1090,8 @@ mod tests {
         );
     }
 
+    /// A missing store is acceptable only when declared optional, and its later appearance invalidates the saved inventory.
+    ///
     /// ´claim:loophome:migration-distinguishes-optional-absence-from-missing-expected-store´
     /// ´test:unit:migration-distinguishes-optional-absence-from-missing-expected-store´
     #[test]

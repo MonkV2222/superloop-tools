@@ -3575,6 +3575,8 @@ mod tests {
         }
     }
 
+    /// When one executable has two sets of arguments, its path alone is ambiguous and only an entire prepared command can select a slot.
+    ///
     /// # Panics
     /// Panics if distinct complete vectors fail to resolve or path-only selection admits ambiguity.
     /// ´claim:loophome:prepared-descriptor-complete-vector´
@@ -3633,6 +3635,8 @@ mod tests {
         );
     }
 
+    /// The same command still needs the right program set, format and protocol, and comparison refuses an empty list of requirements.
+    ///
     /// # Panics
     /// Panics if set, format, protocol or an unknown descriptor format is accepted incorrectly.
     /// ´claim:loophome:prepared-descriptor-target-comparison´
@@ -3705,6 +3709,8 @@ mod tests {
         );
     }
 
+    /// Losing the installation lock after preparing a command invalidates the comparison even if every argument still matches.
+    ///
     /// # Panics
     /// Panics if a prepared view can be compared after its guard loses its hold.
     /// ´claim:loophome:prepared-descriptor-rechecks-held-guard´
@@ -4246,6 +4252,8 @@ mod tests {
         (fixture, root, registration, exclusive, candidate)
     }
 
+    /// The same selection always produces the agreed JSON bytes in field order and the same checksum after decoding.
+    ///
     /// # Panics
     /// Panics if canonical bytes or their full domain-separated checksum drift.
     /// ´claim:loophome:selection-document-fixed-canonical-checksum´
@@ -4273,6 +4281,8 @@ mod tests {
         );
     }
 
+    /// A changed store path, repeated checksum or unrecognized field stops the reader from accepting the document.
+    ///
     /// # Panics
     /// Panics if malformed, duplicated or altered selection bytes are accepted.
     /// ´claim:loophome:selection-document-refuses-damaged-grammar-and-body´
@@ -4295,6 +4305,8 @@ mod tests {
         assert!(decode_selection(unknown.as_bytes(), "alpha").is_err());
     }
 
+    /// The serial store belongs directly under the registered root, while the older journal can occupy the root itself.
+    ///
     /// # Panics
     /// Panics if a format's exact selected root is refused, or a deeper root or
     /// textual-prefix lookalike is accepted.
@@ -4344,6 +4356,8 @@ mod tests {
         );
     }
 
+    /// A registry entry, the root named in the document and the open directory must all agree before a reader accepts the selection.
+    ///
     /// # Panics
     /// Panics if the public row and held root fail to bind the selected store.
     /// ´claim:loophome:selection-reader-binds-registry-and-root-identity´
@@ -4398,6 +4412,8 @@ mod tests {
         assert_eq!(error.kind(), SelectionFailureKind::Conflict);
     }
 
+    /// A reader distinguishes a missing selection from one with unsafe permissions or a link in its place.
+    ///
     /// # Panics
     /// Panics if a missing, linked or unsafe selection is treated as usable.
     /// ´claim:loophome:selection-reader-refuses-missing-and-unsafe-record´
@@ -4437,6 +4453,8 @@ mod tests {
         );
     }
 
+    /// If someone else can replace a parent of the selection directory, opening it stops at that ancestor.
+    ///
     /// # Panics
     /// Panics if a writable ancestor can supply the selection root.
     /// ´claim:loophome:selection-root-refuses-replaceable-ancestor´
@@ -4452,6 +4470,8 @@ mod tests {
         assert!(error.to_string().contains("replaceable ancestor"));
     }
 
+    /// Each owner’s default registry and selection directory live under that owner’s home and can be opened there.
+    ///
     /// # Panics
     /// Panics if changing the validated owner home does not move both default paths.
     /// ´claim:loophome:selection-root-tracks-owner-home´
@@ -4482,6 +4502,8 @@ mod tests {
         }
     }
 
+    /// The selection directory keeps its place under the caller’s home even when an alternate registry omits the requested loop.
+    ///
     /// # Panics
     /// Panics if a registry override relocates the selection directory or bypasses binding.
     /// ´claim:loophome:selection-root-ignores-registry-override´
@@ -4514,6 +4536,8 @@ mod tests {
         assert_eq!(error.kind(), SelectionFailureKind::Conflict);
     }
 
+    /// A missing selection directory stays absent and the error tells the deployment owner which path needs attention.
+    ///
     /// # Panics
     /// Panics if an ordinary read creates a missing owner-wide selection directory.
     /// ´claim:loophome:selection-root-missing-refuses-without-creation´
@@ -4531,6 +4555,8 @@ mod tests {
         assert!(!root.exists());
     }
 
+    /// A loop cannot redirect its own selection directory through worker settings and the error names the unrecognized key.
+    ///
     /// # Panics
     /// Panics if the retired per-loop selection-root setting remains accepted.
     /// ´claim:loophome:per-loop-selection-root-setting-is-unknown´
@@ -4546,6 +4572,8 @@ mod tests {
         assert!(error.to_string().contains("program_selection_root"));
     }
 
+    /// An admitted reader holds the selected store itself and prevents an exclusive writer from entering until the reader leaves.
+    ///
     /// # Panics
     /// Panics if admitted work lacks a pinned root or lifetime lease.
     /// ´claim:loophome:selection-admission-pins-root-and-lease´
@@ -4587,6 +4615,8 @@ mod tests {
         );
     }
 
+    /// A link from the expected store name to a sibling directory fails admission even when the link starts inside the registered root.
+    ///
     /// # Panics
     /// Panics if a symlink can escape the held registered root despite a contained path.
     /// ´claim:loophome:selection-admission-refuses-contained-symlink-escape´
@@ -4610,6 +4640,8 @@ mod tests {
         assert!(error.detail().contains("beneath registered root"));
     }
 
+    /// A caller needs an admission for the requested program set and can distinguish a missing context from one for a different set.
+    ///
     /// # Panics
     /// Panics if a direct call or a different set is accepted as an admission.
     /// ´claim:loophome:selection-admission-requires-context-and-bound-set´
@@ -4642,6 +4674,8 @@ mod tests {
             .expect("matching admission");
     }
 
+    /// When two child commands use the same executable, the child gets only its admitted argument list and an unknown option is refused.
+    ///
     /// # Panics
     /// Panics if a repeated executable path selects a different fixed argument vector.
     /// ´claim:loophome:pinned-child-keeps-complete-invocation´
@@ -4683,6 +4717,8 @@ mod tests {
         );
     }
 
+    /// An unrelated executable inherits no lease, but an explicitly admitted child can see it and the handoff keeps a writer waiting after the parent releases its own copy.
+    ///
     /// # Panics
     /// Panics if an unrelated exec inherits a lease or the explicit handoff loses it.
     /// ´claim:loophome:selection-descendant-lease-requires-explicit-handoff´
@@ -4758,6 +4794,8 @@ mod tests {
         );
     }
 
+    /// When maintenance begins before the first selection, it keeps both program sets for the original routes and leaves new readers excluded on return.
+    ///
     /// # Panics
     /// Panics if initial exclusion guesses a prior selection or omits a saved set reference.
     /// ´claim:loophome:selection-initial-exclusion-records-absence´
@@ -4838,6 +4876,8 @@ mod tests {
         );
     }
 
+    /// After returning to the original routes, only an authorized attempt with the saved predecessor may advance the revision, and replay leaves that new exclusion alone.
+    ///
     /// # Panics
     /// Panics if a completed no-prior return cannot begin a distinct guarded
     /// attempt, or if an unverified return replaces its durable exclusion.
@@ -4940,6 +4980,8 @@ mod tests {
         );
     }
 
+    /// The owner must authorize exclusion, candidate publication and activation in that order, and a wrong first authorization leaves the old selection in service.
+    ///
     /// # Panics
     /// Panics if exclusion, candidate or activation bypasses its supplied
     /// conversion authority or sends a different transition to it.
@@ -5013,6 +5055,8 @@ mod tests {
         authority.assert_complete();
     }
 
+    /// Return checks which route was saved so it can restore a prior program set or leave the first exclusion in place for the original routes.
+    ///
     /// # Panics
     /// Panics if a return to a saved stable selection or the original routes
     /// omits the corresponding conversion-authority event.
@@ -5113,6 +5157,8 @@ mod tests {
         first_authority.assert_complete();
     }
 
+    /// The first exclusion advances the revision while keeping the same set, store and format, and a change to any of them leaves the original in place.
+    ///
     /// # Panics
     /// Panics if initial exclusion changes a live selection's serving tuple,
     /// treats a stale revision as damaged deployment, or rejects an unchanged tuple.
@@ -5222,6 +5268,8 @@ mod tests {
         );
     }
 
+    /// Before either the document or its lock exists, an installation inventory finds no current selection and no set to retain.
+    ///
     /// # Panics
     /// Panics if a confirmed absent selection and publication lock imply a retained set.
     /// ´claim:loophome:selection-references-confirm-absent-pair´
@@ -5239,6 +5287,8 @@ mod tests {
         assert_eq!(references.retained_sets.len(), 0);
     }
 
+    /// An unsafe publication lock blocks the inventory even if there is no selection to read.
+    ///
     /// # Panics
     /// Panics if an unsafe publication lock is mistaken for confirmed absence.
     /// ´claim:loophome:selection-references-refuse-unsafe-lock-without-document´
@@ -5259,6 +5309,8 @@ mod tests {
         assert_eq!(error.kind(), SelectionFailureKind::Invalid);
     }
 
+    /// An observer makes one nonblocking shared attempt during publication and can see the selection as soon as the writer lets go.
+    ///
     /// # Panics
     /// Panics if one contended publication attempt waits or claims a selection.
     /// ´claim:loophome:selection-observation-publication-busy´
@@ -5293,6 +5345,8 @@ mod tests {
         ));
     }
 
+    /// An observer can confirm an absent document both before lock creation and after a published file disappears.
+    ///
     /// # Panics
     /// Panics if either form of checked absence claims a present selection.
     /// ´claim:loophome:selection-observation-confirmed-absence´
@@ -5318,6 +5372,8 @@ mod tests {
         ));
     }
 
+    /// A selection left without its publication lock is reported as missing infrastructure even though its document still exists.
+    ///
     /// # Panics
     /// Panics if a present selection with no publication lock is treated as absent.
     /// ´claim:loophome:selection-observation-missing-lock-with-document´
@@ -5337,6 +5393,8 @@ mod tests {
         assert_eq!(error.kind(), SelectionFailureKind::Missing);
     }
 
+    /// When no writer holds the publication lock, a reader gets the complete body of the saved selection.
+    ///
     /// # Panics
     /// Panics if a checked active selection is not returned with its binding.
     /// ´claim:loophome:selection-observation-present´
@@ -5357,6 +5415,8 @@ mod tests {
         assert_eq!(selection.body, fixture.body());
     }
 
+    /// An unsafe lock or a damaged document yields an invalid selection instead of an empty answer.
+    ///
     /// # Panics
     /// Panics if unsafe custody or a damaged document is reported as unavailable or absent.
     /// ´claim:loophome:selection-observation-refuses-unsafe-or-damaged´
@@ -5387,6 +5447,8 @@ mod tests {
         assert_eq!(error.kind(), SelectionFailureKind::Invalid);
     }
 
+    /// If an observer cannot release its shared publication lock, the caller sees one cleanup failure and no earlier error.
+    ///
     /// # Panics
     /// Panics if an unconfirmed publication unlock yields a successful observation.
     /// ´claim:loophome:selection-observation-release-failure´
@@ -5411,6 +5473,8 @@ mod tests {
         assert!(error.primary_failure().is_none());
     }
 
+    /// Losing the installation lock leaves the store unpublished and tells the operator which maintenance record to recheck after reacquiring it.
+    ///
     /// # Panics
     /// Panics if a lost installation guard hides its reason in maintenance output.
     /// ´claim:loophome:selection-maintenance-refusals-retain-safe-reasons´
@@ -5464,6 +5528,8 @@ mod tests {
         );
     }
 
+    /// A maintenance failure keeps its original cause so the caller can distinguish invalid storage, unavailable programs and a reader timeout.
+    ///
     /// # Panics
     /// Panics if a typed maintenance cause loses its distinct refusal class or safe detail.
     /// ´claim:loophome:selection-maintenance-causes-keep-classes´
@@ -5491,6 +5557,8 @@ mod tests {
         }
     }
 
+    /// A temporary file alone leaves no public selection, while a published exclusion survives interruption and directs a second attempt to resume it.
+    ///
     /// # Panics
     /// Panics if a refused pre-publication phase writes a selection or a dropped
     /// maintenance handle reopens admission after publication.
@@ -5659,6 +5727,8 @@ mod tests {
         ),
     ];
 
+    /// Each refused maintenance transition identifies the failed prerequisite and distinguishes the requested record from the one already on disk.
+    ///
     /// # Panics
     /// Panics if a maintenance transition reports another precondition or loses
     /// the requested or published maintenance identity.
@@ -5787,6 +5857,8 @@ mod tests {
         );
     }
 
+    /// Timing out on an earlier reader keeps newcomers out and lets maintenance resume when the reader leaves.
+    ///
     /// # Panics
     /// Panics if the bounded lease wait blocks forever or erases exclusion on timeout.
     /// ´claim:loophome:selection-excluded-wait-is-bounded´
@@ -5852,6 +5924,8 @@ mod tests {
         assert_eq!(exclusive.store(), "alpha");
     }
 
+    /// Waiting for the last reader leaves a damaged selection byte for byte intact whether the wait expires or succeeds.
+    ///
     /// # Panics
     /// Panics if a wait over a damaged document replaces it before admitted
     /// users drain, or cannot acquire the lease after they finish.
@@ -5886,6 +5960,8 @@ mod tests {
         exclusive.release().expect("maintenance releases lease");
     }
 
+    /// Waiting for a missing lease reports its absence without creating a lock that could hide the loss.
+    ///
     /// # Panics
     /// Panics if an independent wait creates a missing stable lock file.
     /// ´claim:loophome:selection-stable-wait-refuses-absent-lease´
@@ -5908,6 +5984,8 @@ mod tests {
         );
     }
 
+    /// Explicitly releasing the writer’s lease lets another writer enter even while a duplicate descriptor stays open.
+    ///
     /// # Panics
     /// Panics if a copied descriptor keeps a completed exclusive lease held.
     /// ´claim:loophome:selection-exclusive-lease-explicit-release´
@@ -5942,6 +6020,8 @@ mod tests {
         drop(incidental);
     }
 
+    /// If another thread releases the shared lease first, a late handoff fails and a writer can enter immediately.
+    ///
     /// # Panics
     /// Panics if release of a never-handed description leaves an incidental
     /// copy's shared lock held, or permits a later handoff from that copy.
@@ -5969,6 +6049,8 @@ mod tests {
         lock_exclusive(&probe, true).expect("unlock ended lease despite incidental copy");
     }
 
+    /// Once a thread has prepared a handoff, releasing all local copies keeps writers out until the handoff itself closes.
+    ///
     /// # Panics
     /// Panics if a marked handoff is unlocked by another in-process holder's
     /// release or drop while its duplicate still carries the description.
@@ -6027,6 +6109,8 @@ mod tests {
         lock_exclusive(&probe, true).expect("last close ends handed lease");
     }
 
+    /// A reader whose release fails can identify the shared lifetime lock and the original I/O error.
+    ///
     /// # Panics
     /// Panics if a failed shared-lease unlock is reported as successful release.
     /// ´claim:loophome:selection-shared-lease-release-failure´
@@ -6049,6 +6133,8 @@ mod tests {
         assert_eq!(failure.cause().raw_os_error(), Some(libc::EIO));
     }
 
+    /// Releasing an inherited lease closes only that copy, so another holder keeps the writer out until its own copy closes.
+    ///
     /// # Panics
     /// Panics if a reconstructed handed lease unlocks while an incidental copy remains.
     /// ´claim:loophome:selection-inherited-lease-closes-only´
@@ -6096,6 +6182,8 @@ mod tests {
         lock_exclusive(&probe, true).expect("last close ends inherited lease");
     }
 
+    /// A busy lease can still reveal an exclusion, but a busy publication lock leaves admission unable to tell and the caller sees busy.
+    ///
     /// # Panics
     /// Panics if lock contention alone claims exclusion, or a validated exclusion claims only contention.
     /// ´claim:loophome:selection-admission-busy-diagnostic´
@@ -6135,6 +6223,8 @@ mod tests {
         assert_eq!(busy.kind(), SelectionFailureKind::Busy);
     }
 
+    /// A writer holding the lifetime lock cannot hide a missing or damaged selection behind a busy message.
+    ///
     /// # Panics
     /// Panics if lease contention hides a missing or damaged selection document.
     /// ´claim:loophome:selection-busy-preserves-document-refusal´
@@ -6168,6 +6258,8 @@ mod tests {
         );
     }
 
+    /// If the diagnostic read cannot release its publication lock, the error preserves the original busy result and identifies the failed unlock.
+    ///
     /// # Panics
     /// Panics if the busy-lifetime diagnostic waits or hides its publication release failure.
     /// ´claim:loophome:selection-busy-diagnostic-release-failure´
@@ -6208,6 +6300,8 @@ mod tests {
         );
     }
 
+    /// When publication is busy, admission returns the lifetime lease or reports the failed return alongside the original contention.
+    ///
     /// # Panics
     /// Panics if a busy publication leaves an acquired shared lifetime lease held
     /// or hides a failed release behind Busy.
@@ -6247,6 +6341,8 @@ mod tests {
         );
     }
 
+    /// Failure to release the publication lock after reading a valid selection still leaves the lifetime lease free for a writer.
+    ///
     /// # Panics
     /// Panics if a failed shared publication release returns an admitted capability
     /// or leaves its never-handed lifetime lease held.
@@ -6275,6 +6371,8 @@ mod tests {
         lock_exclusive(&probe, true).expect("abandoned lifetime released");
     }
 
+    /// If both releases fail, the operator sees the publication and lifetime errors in order with both system error numbers.
+    ///
     /// # Panics
     /// Panics if failure of both admission releases loses either lock role and cause.
     /// ´claim:loophome:selection-admission-retains-both-release-failures´
@@ -6308,6 +6406,8 @@ mod tests {
         );
     }
 
+    /// A publisher can free the lock for another writer while a spare copy of the same descriptor stays open.
+    ///
     /// # Panics
     /// Panics if a copied descriptor keeps a completed publication lock held.
     /// ´claim:loophome:selection-publication-explicit-release´
@@ -6332,6 +6432,8 @@ mod tests {
         drop(incidental);
     }
 
+    /// If unlocking fails after exclusion reaches disk, the error carries the exact selection that took effect so a caller can resume safely.
+    ///
     /// # Panics
     /// Panics if a failed unlock claims success or loses a durable publication.
     /// ´claim:loophome:selection-release-failure-keeps-phase´
@@ -6383,6 +6485,8 @@ mod tests {
         ));
     }
 
+    /// When cleanup also fails after a predecessor conflict, the conflict stays visible and the caller learns that nothing was published.
+    ///
     /// # Panics
     /// Panics if an earlier refusal disappears when its guard also fails to release.
     /// ´claim:loophome:selection-release-failure-keeps-primary´
@@ -6416,6 +6520,8 @@ mod tests {
         assert!(error.completed_publication().is_none());
     }
 
+    /// After exclusion, the installer tries to release its guard once and reports both unlock and close errors alongside the completed change.
+    ///
     /// # Panics
     /// Panics if initial exclusion loses its completed phase when installation release fails.
     /// ´claim:loophome:exclusion-releases-installation-guard´
@@ -6468,6 +6574,8 @@ mod tests {
         );
     }
 
+    /// If both publisher and installer fail to release their locks, the error keeps both failures in order and identifies which descriptor also failed to close.
+    ///
     /// # Panics
     /// Panics if two failed releases lose either cause or the completed phase.
     /// ´claim:loophome:exclusion-retains-both-release-failures´
@@ -6525,6 +6633,8 @@ mod tests {
         );
     }
 
+    /// Even a resume with no selection to read releases the installation guard once and keeps the missing document as the original cause.
+    ///
     /// # Panics
     /// Panics if a refused resume does not consume and report its installation guard.
     /// ´claim:loophome:resume-releases-installation-guard´
@@ -6570,6 +6680,8 @@ mod tests {
         );
     }
 
+    /// Observing a missing selection for recovery creates no replacement and reports a failed installation release on its own.
+    ///
     /// # Panics
     /// Panics if a checked recovery observation escapes a failed installation release.
     /// ´claim:loophome:recovery-observation-releases-installation-guard´
@@ -6615,6 +6727,8 @@ mod tests {
         assert!(!fixture.selection.join(selection_filename("alpha")).exists());
     }
 
+    /// Only the excluded candidate’s program set, root and format may become active, and the next reader gets that same set.
+    ///
     /// # Panics
     /// Panics if activation changes the published excluded candidate or fails to
     /// admit the exact candidate after the conversion record confirms completion.
@@ -6724,6 +6838,8 @@ mod tests {
         );
     }
 
+    /// When activation lacks permission or the programs are unavailable, a return can still reopen the saved set at a new revision.
+    ///
     /// # Panics
     /// Panics if activation bypasses the conversion record or a return replays an old revision.
     /// ´claim:loophome:selection-activation-and-return-follow-record´
@@ -6803,6 +6919,8 @@ mod tests {
         assert_eq!(admitted.selection(), &restored);
     }
 
+    /// After readers drain, recovery uses the recorded routes instead of a damaged copy and keeps the checksum failure available for inspection.
+    ///
     /// # Panics
     /// Panics if recovery derives a saved route from damaged selection bytes.
     /// ´claim:loophome:selection-recovery-uses-conversion-record´
@@ -6910,6 +7028,8 @@ mod tests {
         );
     }
 
+    /// Recreating a missing selection waits for existing readers and still requires the installation lock and permission to recover.
+    ///
     /// # Panics
     /// Panics if absent-document recovery publishes before earlier users drain.
     /// ´claim:loophome:selection-recovery-absence-waits-for-existing-users´
@@ -6982,6 +7102,8 @@ mod tests {
         exclusive.release().expect("release recovery lease");
     }
 
+    /// A missing stable lock and a link in its place produce distinct errors, and recovery leaves both the lock path and document untouched.
+    ///
     /// # Panics
     /// Panics if recovery establishes a missing stable lock or accepts unsafe custody.
     /// ´claim:loophome:selection-recovery-refuses-unsafe-stable-locks´
@@ -7042,6 +7164,8 @@ mod tests {
         }
     }
 
+    /// If the observed device no longer matches the selection directory, recovery asks for another observation and preserves the document.
+    ///
     /// # Panics
     /// Panics if a recovery observation for another directory becomes a saved-route fault.
     /// ´claim:loophome:selection-recovery-observation-binding-refuses´
@@ -7086,6 +7210,8 @@ mod tests {
         exclusive.release().expect("release recovery lease");
     }
 
+    /// A selection published after recovery saw an empty slot takes precedence and remains byte for byte intact.
+    ///
     /// # Panics
     /// Panics if recovery replaces a document published after absent observation.
     /// ´claim:loophome:selection-recovery-revalidates-absence´
@@ -7132,6 +7258,8 @@ mod tests {
         exclusive.release().expect("release recovery lease");
     }
 
+    /// A proposed revision equal to the current one leaves the document intact and tells the caller the revision must advance.
+    ///
     /// # Panics
     /// Panics if recovery accepts a stale revision or loses its typed cause.
     /// ´claim:loophome:selection-recovery-requires-revision-advance´
@@ -7160,6 +7288,8 @@ mod tests {
         assert_eq!(fs::read(&document).expect("unchanged selection"), before);
     }
 
+    /// If the resolver cannot hold the selected programs, admission returns the resolver’s reason after one attempt and frees the lease immediately.
+    ///
     /// # Panics
     /// Panics if a refused retained-set pin grants admission or keeps its lease.
     /// ´claim:loophome:resolver-refusal-grants-no-admission´

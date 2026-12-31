@@ -96,6 +96,8 @@ fn ensure_roots<W: std::io::Write>(
     crate::ensure_roots(rows, (owner_uid, gid), (loop_uid, gid), report)
 }
 
+/// A nonempty override selects the registry, and an empty one still uses the caller’s home just like an absent one.
+///
 /// ´claim:loophome:the-registry-path-defaults-beneath-the-caller-home´
 /// ´test:crate:registry-path-uses-the-override-or-caller-home´
 #[test]
@@ -115,6 +117,8 @@ fn registry_path_uses_the_override_or_caller_home() {
     );
 }
 
+/// Even with an explicit registry, a missing, empty or non-UTF-8 home gives status two and names the required environment variable.
+///
 /// ´claim:loophome:every-entry-requires-a-nonempty-utf8-caller-home´
 /// ´test:crate:unset-empty-and-non-utf8-home-are-refused-by-name´
 #[test]
@@ -586,6 +590,8 @@ fn shell_word_round_trips_every_byte_through_sh() {
     assert_eq!(shell_word("plain-word.1"), "plain-word.1");
 }
 
+/// The entry shell finds a tool beside the installed program and still runs the usual true command successfully even with a failing copy beside that tool.
+///
 ///
 /// # Panics
 /// Panics only if fixture setup fails or the generated entry cannot resolve its sibling.
@@ -1409,6 +1415,8 @@ fn allocations_validate_all_ranges_and_overlaps() {
     }
 }
 
+/// The ledger accepts the UIDs immediately above and below 65534 but names the loop if any part of its range includes that reserved number.
+///
 /// ´claim:loophome:worker-block-parser-refuses-overflow-uid´
 /// ´test:crate:worker-block-parser-refuses-overflow-uid´
 #[test]
@@ -1433,6 +1441,8 @@ fn worker_block_parser_refuses_overflow_uid() {
     );
 }
 
+/// Adding a block that touches the overflow UID gives status two and leaves the serialized allocations byte for byte intact.
+///
 /// ´claim:loophome:worker-block-insertion-refuses-overflow-uid´
 /// ´test:crate:worker-block-insertion-refuses-overflow-uid´
 #[test]
@@ -1476,6 +1486,8 @@ fn worker_block_insertion_refuses_overflow_uid() {
     }
 }
 
+/// The final block of 64 workers can end at 65533, but shifting it up one place exhausts the pool without changing the ledger.
+///
 /// ´claim:loophome:worker-block-selection-reserves-overflow-uid´
 /// ´test:crate:worker-block-selection-reserves-overflow-uid´
 #[test]
@@ -1581,6 +1593,8 @@ fn workers_settings_grant_uses_settings_vendors() {
     assert!(validate_workers_grant(&widened, &row, Some(Path::new("/fixture/runs"))).is_err());
 }
 
+/// A worker can be marked for keeping and an attempt to prune it or supply a number points to the retention policy.
+///
 /// ´claim:entry:workers-retention-accepts-only-keep´
 /// ´test:crate:workers-retention-accepts-only-keep´
 #[test]
@@ -1598,6 +1612,8 @@ fn workers_retention_accepts_only_keep() {
     }
 }
 
+/// Even beside an unknown key, the retired driver option earns a complete replacement command so the operator knows what to put in its place.
+///
 /// ´claim:entry:workers-retired-settings-name-the-complete-replacement´
 /// ´test:crate:workers-retired-settings-name-the-complete-replacement´
 #[test]
@@ -2081,6 +2097,8 @@ fn verify_assembles_an_empty_root_inspection_report() {
     assert!(verification.to_json().contains("\"roots\":[]"));
 }
 
+/// Verification distinguishes an omitted group list from an empty one and a list it cannot parse.
+///
 /// ´claim:entry:verify-refuses-missing-empty-and-malformed-groups´
 /// ´test:crate:verify-refuses-missing-empty-and-malformed-groups´
 #[test]
@@ -2511,6 +2529,8 @@ fn run_fixture(rows: &[StandardRoot], uid: u32) -> (crate::ensure::EnsureCounts,
     (counts, String::from_utf8(report).expect("UTF-8 report"))
 }
 
+/// Ordinary setup skips legacy inboxes and leaves old messages alone without creating an allocation ledger.
+///
 /// ´claim:entry:ordinary-roots-preserve-inert-legacy-stores-without-provisioning-them´
 /// ´test:crate:ordinary-roots-preserve-inert-legacy-stores-without-provisioning-them´
 #[test]
@@ -2529,6 +2549,8 @@ fn ordinary_roots_preserve_inert_legacy_stores_without_provisioning_them() {
     assert!(!home.join(".config/loops/allocations.toml").exists());
 }
 
+/// A group correction reports the old and new group even if the mode stays the same and counts the directory once as corrected.
+///
 /// ´claim:entry:shared-group-correction-reports-old-and-new-gid´
 /// ´test:crate:shared-group-correction-reports-old-and-new-gid´
 #[test]
@@ -2588,6 +2610,8 @@ fn shared_group_correction_reports_old_and_new_gid() {
     assert_eq!(fs::metadata(&inbox).expect("corrected inbox").gid(), gid);
 }
 
+/// A correction preserves spaces in the path and accepts a group change only as a pair of unsigned decimal IDs.
+///
 /// ´claim:entry:ensure-report-parses-decimal-group-suffix-and-refuses-malformed-groups´
 /// ´test:crate:ensure-report-parses-decimal-group-suffix-and-refuses-malformed-groups´
 #[test]
@@ -3573,6 +3597,8 @@ fn forge_provisioning_creates_only_the_existing_tier_child() {
     assert!(!tier.join("gpg").exists());
 }
 
+/// A run name can occupy 64 ASCII characters but cannot start with punctuation or contain a slash or space.
+///
 /// ´claim:loophome:driver-launch-run-names-have-one-closed-grammar´
 /// ´test:crate:driver-launch-run-name-grammar-is-bounded´
 #[test]
@@ -3594,6 +3620,8 @@ fn driver_launch_run_name_grammar_is_bounded() {
     }
 }
 
+/// After the separator a driver launch can be an ordinary command, while a direct driver request needs the separator and at least one following word.
+///
 /// ´claim:loophome:driver-launch-requires-an-explicit-separator-and-arguments´
 /// ´test:crate:driver-launch-parser-keeps-the-ordinary-command-form´
 #[test]
@@ -3703,6 +3731,8 @@ fn ordinary_entry_fixture(settings_present: bool, words: &[&str]) -> (TestDir, c
     (directory, plan)
 }
 
+/// The supervisor command for a configured Codex pool publication includes the option that grants extra time for renewal.
+///
 /// # Panics
 /// Panics if a configured keeper entry does not mark its private publication route for stop grace.
 /// ´claim:loophome:configured-codex-publication-entry-carries-stop-grace´
@@ -3731,6 +3761,8 @@ fn host_settings_fixture() -> (TestDir, PathBuf) {
     (directory, path)
 }
 
+/// The host supplies the backend command while the loop supplies the driver, and the launch evidence names both files.
+///
 /// ´claim:loophome:host-settings-default-source-and-evidence´
 /// ´test:crate:host-settings-default-source-and-evidence´
 #[test]
@@ -3767,6 +3799,8 @@ fn host_settings_default_source_and_evidence() {
     );
 }
 
+/// Selecting a host file confines the choice to the backends in that file and rejects a loop settings file in its place.
+///
 /// ´claim:loophome:host-settings-explicit-file-does-not-inherit-default´
 /// ´test:crate:host-settings-explicit-file-does-not-inherit-default´
 #[test]
@@ -3840,6 +3874,8 @@ fn host_settings_explicit_file_does_not_inherit_default() {
     );
 }
 
+/// A missing host file tells the caller whom to ask, and a bad backend entry or unsafe permissions identify the offending file.
+///
 /// ´claim:loophome:host-settings-missing-unknown-and-custody-refuse´
 /// ´test:crate:host-settings-missing-unknown-and-custody-refuse´
 #[test]
@@ -3930,6 +3966,8 @@ fn host_settings_missing_unknown_and_custody_refuse() {
     assert!(custody.to_string().contains("mode 0600"));
 }
 
+/// With worker settings present the three former mail commands still run as ordinary commands with their original arguments.
+///
 /// ´claim:loophome:ordinary-entry-with-settings-does-not-intercept-former-mail-words´
 /// ´test:crate:ordinary-entry-with-settings-does-not-intercept-former-mail-words´
 #[test]
@@ -3950,6 +3988,8 @@ fn ordinary_entry_with_settings_does_not_intercept_former_mail_words() {
     }
 }
 
+/// Worker settings add the driver and backend environment while leaving each command word, including an empty one and literal shell syntax, intact.
+///
 /// ´claim:loophome:ordinary-entry-settings-preserve-the-command-environment´
 /// ´test:crate:ordinary-entry-with-settings-keeps-the-non-private-command´
 #[test]
@@ -3989,6 +4029,8 @@ fn ordinary_entry_with_settings_keeps_the_non_private_command() {
     assert_eq!(plan.command.argv, expected.command.argv);
 }
 
+/// Without worker settings a former mail command still runs under the ordinary privilege change with its argument attached.
+///
 /// ´claim:loophome:ordinary-entry-without-settings-does-not-intercept-former-mail-words´
 /// ´test:crate:ordinary-entry-without-settings-does-not-intercept-former-mail-words´
 #[test]
@@ -4009,6 +4051,8 @@ fn ordinary_entry_without_settings_does_not_intercept_former_mail_words() {
     }
 }
 
+/// The driver gets spaces, quotes, a newline and literal shell syntax in their original arguments, and the substitution stays out of the outer script.
+///
 /// ´claim:loophome:driver-launch-forwards-positional-words-without-reparsing´
 /// ´test:crate:driver-launch-plan-forwards-exact-argv´
 #[test]
@@ -4051,6 +4095,8 @@ fn driver_launch_plan_forwards_exact_argv() {
     assert_eq!(plan.command.io, IoMode::Inherit);
 }
 
+/// Both direct and portal entry put the supervisor on the host and pass on the existing priority chain without inventing a first hop.
+///
 /// ´claim:loophome:entry-plan-carries-priority-chain´
 /// ´test:crate:entry-plan-carries-priority-chain´
 #[test]
@@ -4108,6 +4154,8 @@ fn entry_plan_carries_priority_chain() {
     }
 }
 
+/// Launch checks the allocation, configured executable and run directory together and names the offending setting or path before starting the driver.
+///
 /// ´claim:loophome:driver-launch-refuses-unsafe-settings-and-run-paths´
 /// ´test:crate:driver-launch-validation-refuses-settings-driver-and-links´
 #[test]
@@ -4284,6 +4332,8 @@ fn driver_launch_validation_refuses_settings_driver_and_links() {
     );
 }
 
+/// The trusted runs root must match the declared absolute path in the owner’s private settings, with no links at the file or its parent.
+///
 /// ´claim:entry:trusted-runs-root-checks-source-owner-mode-and-links´
 /// ´test:crate:trusted-runs-root-checks-source-owner-mode-and-links´
 #[test]
@@ -4463,6 +4513,8 @@ fn driver_launch_uses_registry_runs_root_when_present() {
     );
 }
 
+/// Even the conventional runs directory needs an explicit root for launch, while inspection skips a root the operator never declared.
+///
 /// ´claim:loophome:absent-runs-root-refuses-launch-by-name´
 /// ´test:crate:driver-launch-refuses-missing-root-setting´
 #[test]
@@ -4555,6 +4607,8 @@ fn verify_inspects_declared_runs_root() {
     assert!(link.message().contains("reached through a link"));
 }
 
+/// Launch and inspection identify the wrong owner or group separately, and launch spells out the expected directory mode.
+///
 /// ´claim:loophome:declared-runs-root-owner-and-mode-bound-launch-and-verify´
 /// ´test:crate:declared-runs-root-refuses-owner-group-and-mode-mismatch´
 #[test]
@@ -4628,6 +4682,8 @@ fn declared_runs_root_refuses_owner_group_and_mode_mismatch() {
     assert!(mode.message().contains("expected mode 0711"));
 }
 
+/// If another user can replace an ancestor of the runs directory, launch and inspection both identify that risk for the affected loop.
+///
 /// ´claim:loophome:declared-runs-root-refuses-replaceable-ancestor´
 /// ´test:crate:declared-runs-root-rejects-replaceable-ancestor´
 #[test]
@@ -4688,6 +4744,8 @@ fn declared_runs_root_rejects_replaceable_ancestor() {
     );
 }
 
+/// Swapping an already opened parent for a link still creates the run in the directory the driver originally opened.
+///
 /// ´claim:loophome:opened-run-path-survives-ancestor-substitution´
 /// ´test:crate:descriptor-run-path-stays-on-opened-ancestor-after-substitution´
 #[test]
@@ -4731,6 +4789,8 @@ fn descriptor_run_path_stays_on_opened_ancestor_after_substitution() {
     );
 }
 
+/// The entry command reserves each private word once and leaves the entire letters family available to ordinary commands.
+///
 /// ´claim:loophome:entry-command-inventory-has-no-mail-words´
 /// ´test:crate:entry-command-inventory-has-no-mail-words´
 #[test]
@@ -4765,6 +4825,8 @@ fn entry_command_inventory_has_no_mail_words() {
     assert!(words.iter().all(|word| !word.starts_with("letters")));
 }
 
+/// With or without settings, a near match for a private word reaches ordinary execution with its argument intact.
+///
 /// ´claim:loophome:words-outside-entry-inventory-reach-ordinary-execution´
 /// ´test:crate:words-outside-entry-inventory-reach-ordinary-execution´
 #[test]
@@ -4801,6 +4863,8 @@ fn words_outside_entry_inventory_reach_ordinary_execution() {
     }
 }
 
+/// A service grant permits reading driver settings until the access mask on the file or directory gives the service write access.
+///
 /// ´claim:loophome:driver-settings-reader-validates-directory-and-file-acl-masks´
 /// ´test:crate:driver-settings-reader-validates-directory-and-file-acl-masks´
 #[test]
@@ -4832,6 +4896,8 @@ fn driver_settings_reader_validates_directory_and_file_acl_masks() {
     crate::driver_launch::read_driver_setting(&path, owner).expect("restored grants");
 }
 
+/// Both ways of reading allocations reject a write grant on either the ledger or its parent.
+///
 /// ´claim:loophome:allocations-readers-validate-parent-and-ledger-acl-masks´
 /// ´test:crate:allocations-readers-validate-parent-and-ledger-acl-masks´
 #[test]
@@ -4864,6 +4930,8 @@ fn allocations_readers_validate_parent_and_ledger_acl_masks() {
     }
 }
 
+/// Choosing Codex or Claude changes just one backend value in a copy of the arguments and requires one unambiguous selector.
+///
 /// ´claim:loophome:driver-launch-backend-selection-is-explicit-and-bounded´
 /// ´test:crate:driver-launch-backend-selection-is-explicit-and-bounded´
 #[test]

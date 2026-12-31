@@ -40,6 +40,8 @@ impl Drop for Fixture {
     }
 }
 
+/// First use records empty worker and permission lists explicitly, and reopening keeps retired names and unrelated preferences byte for byte.
+///
 /// ´claim:loophome:mail-birth-creates-explicit-empty-configuration-and-preserves-valid-retries´
 /// ´test:unit:mail-birth-creates-explicit-empty-configuration-and-preserves-valid-retries´
 #[test]
@@ -73,6 +75,8 @@ fn mail_birth_creates_explicit_empty_configuration_and_preserves_valid_retries()
     .expect("file-only read grant");
 }
 
+/// Losing the configuration cannot free a retired name or turn an existing workers directory into a fresh installation.
+///
 /// ´claim:loophome:mail-configuration-loss-never-resets-retained-worker-names´
 /// ´test:unit:mail-configuration-loss-never-resets-retained-worker-names´
 #[test]
@@ -94,6 +98,8 @@ fn mail_configuration_loss_never_resets_retained_worker_names() {
     assert!(!other.path().exists());
 }
 
+/// A second writer sees the first writer’s reservation when it takes the lock, so saving its own leaves both names on file.
+///
 /// ´claim:loophome:mail-configuration-writers-preserve-each-others-reservations´
 /// ´test:unit:mail-configuration-writers-preserve-each-others-reservations´
 #[test]
@@ -129,6 +135,8 @@ fn mail_configuration_writers_preserve_each_others_reservations() {
     assert_eq!(store.configuration.workers.len(), 2);
 }
 
+/// Correcting the private directories’ permissions leaves the mail service able to traverse them and the queued bytes intact.
+///
 /// ´claim:loophome:root-mode-correction-preserves-mail-search-acl-and-queued-bytes´
 /// ´test:unit:root-mode-correction-preserves-mail-search-acl-and-queued-bytes´
 #[test]
@@ -173,6 +181,8 @@ fn root_mode_correction_preserves_mail_search_acl_and_queued_bytes() {
     assert_eq!(fs::read(queued).expect("preserved bytes"), b"opaque\0bytes");
 }
 
+/// If the service loses access to a parent after opening the settings, publication fails and the old file stays intact.
+///
 /// ´claim:loophome:mail-configuration-replacement-rechecks-ancestor-grants´
 /// ´test:unit:mail-configuration-replacement-rechecks-ancestor-grants´
 #[test]
@@ -190,6 +200,8 @@ fn mail_configuration_replacement_rechecks_ancestor_grants() {
     assert_eq!(fs::read(fixture.path()).expect("unchanged source"), before);
 }
 
+/// Preview leaves the files and their change times alone and refuses a missing lock or ineffective grant without repairing either.
+///
 /// ´claim:loophome:mail-configuration-preview-never-creates-or-repairs-state´
 /// ´test:unit:mail-configuration-preview-never-creates-or-repairs-state´
 #[test]

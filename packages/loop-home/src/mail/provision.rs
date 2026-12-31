@@ -544,6 +544,8 @@ mod tests {
         }
     }
 
+    /// Preview detects a missing mailbox or absent default grants without creating directories or changing the draft folder’s metadata.
+    ///
     /// ´claim:loophome:mail-layout-preview-refuses-missing-default-grants-without-repair´
     /// ´test:unit:mail-layout-preview-refuses-missing-default-grants-without-repair´
     #[test]
@@ -581,6 +583,8 @@ mod tests {
         assert!(acl::verify_draft_default(&draft, fixture.uid).is_err());
     }
 
+    /// Retrying setup before or after publication preserves every byte of queued and already read mail.
+    ///
     /// ´claim:loophome:mail-layout-retry-preserves-queued-and-read-bytes´
     /// ´test:unit:mail-layout-retry-preserves-queued-and-read-bytes´
     #[test]
@@ -602,6 +606,8 @@ mod tests {
         }
     }
 
+    /// Setup can finish a staging tree, but a missing folder in a published mailbox requires attention and stays missing.
+    ///
     /// ´claim:loophome:mail-layout-finishes-staging-but-refuses-partial-public-folders´
     /// ´test:unit:mail-layout-finishes-staging-but-refuses-partial-public-folders´
     #[test]
@@ -620,6 +626,8 @@ mod tests {
         assert!(!fixture.path.join("mail/read").exists());
     }
 
+    /// A world-writable inbox, outbox, draft folder, read folder or mailbox root makes setup refuse the layout.
+    ///
     /// ´claim:loophome:mail-layout-refuses-cross-actor-folder-permissions´
     /// ´test:unit:mail-layout-refuses-cross-actor-folder-permissions´
     #[test]

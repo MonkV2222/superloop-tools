@@ -43,6 +43,8 @@ fn identity(name: &str, uid: u32) -> Identity {
     }
 }
 
+/// An interrupted reservation can finish on retry, but retirement keeps the name taken even when a new worker reuses the UID.
+///
 /// ´claim:loophome:worker-birth-retains-interrupted-and-retired-identities´
 /// ´test:unit:worker-birth-retains-interrupted-and-retired-identities´
 #[test]
@@ -84,6 +86,8 @@ fn worker_birth_retains_interrupted_and_retired_identities() {
     assert_eq!(store.configuration.workers[0].state, WorkerState::Retired);
 }
 
+/// When two workers try to reserve one UID at the same time, only one succeeds and only one record survives.
+///
 /// ´claim:loophome:worker-birth-reservation-serializes-concurrent-uid-claims´
 /// ´test:unit:worker-birth-reservation-serializes-concurrent-uid-claims´
 #[test]
@@ -113,6 +117,8 @@ fn worker_birth_reservation_serializes_concurrent_uid_claims() {
     assert_eq!(fixture.open().configuration.workers.len(), 1);
 }
 
+/// A worker name can start with a digit and end in a hyphen, but a leading hyphen, uppercase letter or path separator earns an invalid-name error.
+///
 /// ´claim:loophome:worker-birth-uses-the-mail-identity-production´
 /// ´test:unit:worker-birth-uses-the-mail-identity-production´
 #[test]
@@ -154,6 +160,8 @@ fn worker_birth_uses_the_mail_identity_production() {
     }
 }
 
+/// After a reservation fails to reach disk, neither retry nor activation can treat it as saved and reopening shows no worker.
+///
 /// ´claim:loophome:worker-birth-never-acknowledges-an-unwritten-in-memory-reservation´
 /// ´test:unit:worker-birth-never-acknowledges-an-unwritten-in-memory-reservation´
 #[test]
@@ -174,6 +182,8 @@ fn worker_birth_never_acknowledges_an_unwritten_in_memory_reservation() {
     assert!(store.configuration.workers.is_empty());
 }
 
+/// The loop’s own record keeps a name reserved through activation and retirement even without an outside receipt.
+///
 /// ´claim:loophome:missing-protected-receipt-does-not-reuse-surviving-loop-history´
 /// ´test:unit:missing-protected-receipt-does-not-reuse-surviving-loop-history´
 #[test]
@@ -198,6 +208,8 @@ fn missing_protected_receipt_does_not_reuse_surviving_loop_history() {
     unreserved(&store, &replacement).expect("retired UID is released");
 }
 
+/// If workers, birth records or a staging directory survive, a missing configuration stops setup before it writes an empty replacement.
+///
 /// ´claim:loophome:missing-configuration-never-resets-protected-birth-history´
 /// ´test:unit:missing-configuration-never-resets-protected-birth-history´
 #[test]

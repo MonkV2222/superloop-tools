@@ -520,6 +520,8 @@ mod tests {
     use super::*;
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 
+    /// Checking mail access leaves a missing grant or a changed access list exactly as it found it, including the directory’s change time and permissions.
+    ///
     /// ´claim:loophome:mail-ancestor-verification-never-repairs-drift´
     /// ´test:unit:mail-ancestor-verification-never-repairs-drift´
     #[test]
