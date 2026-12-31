@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- On macOS, the executable fixture helper now writes through a separate `/bin/dd` process and checks that rewrites retain the original inode. The subprocess tests exercise capture loss with a broken pipe and generate binary test data in the C locale. Linux keeps the GNU copy command and `/dev/full` test.
+
 ## [0.37.0] - 2026-12-31
 
 ### Upgrading from 0.36.0
