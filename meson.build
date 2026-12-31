@@ -117,7 +117,9 @@ else:
         children[:] = [name for name in children if name != '.git' and base / name != root / 'target' and not (base / name / 'meson-private').is_dir()]
         paths.extend(str((base / name).relative_to(root)) for name in children if (base / name).is_symlink())
         children[:] = [name for name in children if not (base / name).is_symlink()]
-        paths.extend(str((base / name).relative_to(root)) for name in files)
+        # An archive consumer supplies the lock after extraction. Git also omits it.
+        paths.extend(str((base / name).relative_to(root)) for name in files
+                     if base / name != root / 'Cargo.lock')
 for path in sorted(set(paths) - {''}):
     encoded = path.encode()
     classes = [kind for kind, pattern, prefix in selectors if (path.startswith(pattern) if prefix else pattern.fullmatch(encoded) is not None)]
