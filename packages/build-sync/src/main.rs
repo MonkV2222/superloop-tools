@@ -62,7 +62,7 @@ struct CensusArgs {
     report: PathBuf,
     #[arg(long, default_value = "cargo")]
     cargo: PathBuf,
-    #[arg(long)]
+    #[arg(long, requires = "installations_only")]
     ledger: Option<PathBuf>,
     /// Check only installation declarations in a documents-only repository.
     #[arg(long)]
@@ -119,24 +119,10 @@ fn census() -> ExitCode {
             return exit.exit_code();
         }
     };
-    let ledger = args.ledger.or_else(|| {
-        std::env::current_exe()
-            .ok()?
-            .parent()?
-            .ancestors()
-            .take(3)
-            .map(|parent| parent.join("dependency-ledger.jsonl"))
-            .find(|candidate| candidate.is_file())
-    });
-    let Some(ledger) = ledger else {
-        return finish(Err(
-            "census requires --ledger or its Meson build's dependency-ledger.jsonl".into(),
-        ));
-    };
     finish(build_sync::census::run(
         &args.root,
         &args.cargo,
-        &ledger,
+        args.ledger.as_deref(),
         &args.report,
         args.installations_only,
     ))

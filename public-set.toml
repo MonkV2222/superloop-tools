@@ -262,9 +262,6 @@ pattern = "packages/build-sync/Cargo.toml"
 pattern = "packages/build-sync/README.md"
 
 [[include.rows]]
-pattern = "packages/build-sync/dependency-ledger.jsonl.in"
-
-[[include.rows]]
 pattern = "programs/installed.txt"
 
 [[include.rows]]

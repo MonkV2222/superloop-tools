@@ -136,7 +136,6 @@ foreach entry : publication
 endforeach
 
 root_manifest = meson.project_source_root() / 'Cargo.toml'
-dependency_ledger = []
 
 tools_source_commit = get_option('tools_source_commit')
 if tools_source_commit == ''
@@ -515,18 +514,6 @@ test('cargo-fmt', cargo_fmt, args: ['--all', '--check'], suite: 'cargo', workdir
 test('cargo-clippy', cargo, args: ['clippy', '--workspace', '--all-targets', '--locked', '--', '-D', 'warnings'], suite: 'cargo', workdir: meson.project_source_root(), timeout: 3600, is_parallel: false)
 test('cargo-test', cargo, args: ['test', '--profile', 'gate', '--workspace', '--locked', '--no-fail-fast'], env: {'SUPERLOOP_TEST_BINARY': staged['superloop'][0].full_path(), 'SUPERLOOP_TEST_CLAUDE_HOOK': staged['superloop-claude-hook'][0].full_path(), 'SUPERLOOP_TEST_ANTIGRAVITY_HOOK': staged['superloop-antigravity-hook'][0].full_path(), 'RUNTIME_TEST_BINARY': staged['superloop-runtime'][0].full_path(), 'STEWARD_TEST_EXPORTER': meson.project_build_root() / 'versioned-infra-steward-transcript-export', 'PUBLIC_PACK_TEST_LINTER': pinned_linter.full_path(), 'SUPERLOOP_TEST_REQUESTS_HELPER': staged['requests-helper'][0].full_path()}, depends: [staged['requests-helper'], staged['superloop'], staged['superloop-claude-hook'], staged['superloop-antigravity-hook'], staged['superloop-runtime'], staged['superloop-lane']], suite: 'cargo', workdir: meson.project_source_root(), timeout: 7200, is_parallel: false)
 
-dependency_ledger += ['''
-''']
-
-ledger_configuration = configuration_data()
-
-ledger_configuration.set('ROWS', '\n'.join(dependency_ledger))
-configure_file(
-  input: 'packages/build-sync/dependency-ledger.jsonl.in',
-  output: 'dependency-ledger.jsonl',
-  configuration: ledger_configuration,
-)
-
 test('release-dependency-audit', cargo,
   args: ['deny', '--locked', '--workspace', 'check', 'advisories', 'sources'],
   suite: 'release', workdir: meson.project_source_root(), timeout: 900)
@@ -546,7 +533,7 @@ else
   test('release-installed-files', find_program('sh'), args: ['-c', 'echo "loop_registry adds site links" && exit 77'], suite: 'release')
 endif
 
-test('release-dependency-census', staged['build-sync'][0], args: ['census', '--root', meson.project_source_root(), '--ledger', meson.project_build_root() / 'dependency-ledger.jsonl', '--report', meson.project_build_root() / 'dependency-census.json'], depends: staged['build-sync'], suite: 'release', timeout: 1200)
+test('release-dependency-census', staged['build-sync'][0], args: ['census', '--root', meson.project_source_root(), '--report', meson.project_build_root() / 'dependency-census.json'], depends: staged['build-sync'], suite: 'release', timeout: 1200)
 
 test('release-pack-archive-consumer', python, args: [files('packages/superloop-pack/tests/consumer.py'), '--root', meson.project_source_root(), '--pack', staged['superloop-pack'][0], '--linter', pinned_linter, '--cargo', cargo.full_path(), '--lock', meson.project_source_root() / 'Cargo.lock', '--shared-manifest', 'public-set.shared.toml', '--battery', 'archive'], depends: staged['superloop-pack'], suite: 'release', timeout: 1800)
 test('shared-release-pack-consumer', python, args: [files('packages/superloop-pack/tests/consumer.py'), '--root', meson.project_source_root(), '--pack', staged['superloop-pack'][0], '--linter', pinned_linter, '--cargo', cargo.full_path(), '--lock', meson.project_source_root() / 'Cargo.lock', '--shared-manifest', 'public-set.shared.toml', '--battery', 'shared'], depends: staged['superloop-pack'], suite: 'shared-release', timeout: 1800)

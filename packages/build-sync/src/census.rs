@@ -1,4 +1,4 @@
-//! Compare Meson's dependency declarations with Cargo's resolved workspace.
+//! Compare Cargo's workspace declarations with Cargo's resolved workspace.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -35,26 +35,6 @@ fn record(root: &Path, path: &str) -> Result<Option<String>> {
 
 fn manifest(path: &Path) -> Result<Value> {
     toml::from_str(&read(path)?).map_err(|error| format!("decode {}: {error}", path.display()))
-}
-
-fn rows(path: &Path) -> Result<Vec<Value>> {
-    let source = read(path)?;
-    let mut rows = Vec::new();
-    for block in source.split("dependency_ledger += ['''\n").skip(1) {
-        if block.starts_with("''']") {
-            continue;
-        }
-        let (body, _) = block
-            .split_once("\n''']")
-            .ok_or_else(|| format!("{}: unterminated dependency ledger", path.display()))?;
-        for line in body.lines().filter(|line| !line.is_empty()) {
-            rows.push(
-                serde_json::from_str(line)
-                    .map_err(|error| format!("{}: invalid ledger row: {error}", path.display()))?,
-            );
-        }
-    }
-    Ok(rows)
 }
 
 fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
@@ -118,14 +98,14 @@ fn reachable(start: &str, target: &str, edges: &BTreeMap<String, BTreeSet<String
 pub fn run(
     root: &Path,
     cargo: &Path,
-    configured_ledger: &Path,
+    configured_ledger: Option<&Path>,
     report: &Path,
     installations_only: bool,
 ) -> Result<()> {
-    let result = if installations_only {
-        measure_installations(root, configured_ledger)
-    } else {
-        measure(root, cargo, configured_ledger)
+    let result = match (installations_only, configured_ledger) {
+        (true, Some(path)) => measure_installations(root, path),
+        (true, None) => Err("--installations-only requires --ledger".into()),
+        (false, _) => measure(root, cargo),
     };
     let document = match &result {
         Ok(document) => document.clone(),
@@ -152,6 +132,48 @@ pub fn run(
     }
 }
 
+fn rows(path: &Path) -> Result<Vec<Value>> {
+    let source = read(path)?;
+    let mut rows = Vec::new();
+    for block in source.split("dependency_ledger += ['''\n").skip(1) {
+        if block.starts_with("''']") {
+            continue;
+        }
+        let (body, _) = block
+            .split_once("\n''']")
+            .ok_or_else(|| format!("{}: unterminated dependency ledger", path.display()))?;
+        for line in body.lines().filter(|line| !line.is_empty()) {
+            rows.push(
+                serde_json::from_str(line)
+                    .map_err(|error| format!("{}: invalid ledger row: {error}", path.display()))?,
+            );
+        }
+    }
+    Ok(rows)
+}
+
+fn check_configured_ledger(path: &Path, expected: &[Value]) -> Result<()> {
+    let mut actual = read(path)?
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            serde_json::from_str::<Value>(line)
+                .map(|row| row.to_string())
+                .map_err(|error| error.to_string())
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut expected: Vec<_> = expected.iter().map(Value::to_string).collect();
+    actual.sort();
+    expected.sort();
+    if actual != expected {
+        return Err(
+            "configured Meson ledger differs from source declarations; reconfigure the build"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 fn measure_installations(root: &Path, configured_ledger: &Path) -> Result<Value> {
     let root = root
         .canonicalize()
@@ -166,35 +188,11 @@ fn measure_installations(root: &Path, configured_ledger: &Path) -> Result<Value>
     )
 }
 
-fn measure(root: &Path, cargo: &Path, configured_ledger: &Path) -> Result<Value> {
+fn measure(root: &Path, cargo: &Path) -> Result<Value> {
     let root = root
         .canonicalize()
         .map_err(|error| format!("root: {error}"))?;
     let workspace = manifest(&root.join("Cargo.toml"))?;
-    let members = workspace["workspace"]["members"]
-        .as_array()
-        .ok_or("workspace.members must be explicit")?;
-    let mut ledger = rows(&root.join("meson.build"))?;
-    for member in members {
-        let path = member.as_str().ok_or("workspace member must be a path")?;
-        ledger.extend(rows(&root.join(path).join("meson.build"))?);
-    }
-    for row in &ledger {
-        if let Some(path) = row.get("when_source_absent") {
-            let path = path
-                .as_str()
-                .ok_or("when_source_absent must name a source path")?;
-            if !superloop_publication_profile::safe_path(path) {
-                return Err("when_source_absent must be a normalized relative path".into());
-            }
-        }
-    }
-    ledger.retain(|row| {
-        row.get("when_source_absent")
-            .and_then(Value::as_str)
-            .is_none_or(|path| !root.join(path).exists())
-    });
-    check_configured_ledger(configured_ledger, &ledger)?;
     if !root.join("Cargo.lock").is_file() {
         return Err("Missing Cargo.lock. Run python3 packages/build-sync/workspace.py resolve . in the workspace root with Cargo 1.100 or later and cargo-deny. For older Cargo, copy in a lock made and checked with current Cargo.".into());
     }
@@ -272,28 +270,6 @@ fn package_destinations(root: &Path, roster: &[Value], findings: &mut Vec<String
         if !names.contains(name) {
             findings.push(format!("package lacks a recorded destination: {name}"));
         }
-    }
-    Ok(())
-}
-
-fn check_configured_ledger(path: &Path, expected: &[Value]) -> Result<()> {
-    let mut actual = read(path)?
-        .lines()
-        .filter(|line| !line.is_empty())
-        .map(|line| {
-            serde_json::from_str::<Value>(line)
-                .map(|row| row.to_string())
-                .map_err(|error| error.to_string())
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let mut expected: Vec<_> = expected.iter().map(Value::to_string).collect();
-    actual.sort();
-    expected.sort();
-    if actual != expected {
-        return Err(
-            "configured Meson ledger differs from source declarations; reconfigure the build"
-                .into(),
-        );
     }
     Ok(())
 }

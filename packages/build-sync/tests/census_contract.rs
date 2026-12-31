@@ -101,11 +101,6 @@ impl Fixture {
         }
         fs::write(root.path().join("packages/README.md"), readme).expect("README");
         packages.push(json!({"id":"petgraph","name":"petgraph","version":"0.8.3","source":"registry+fixture"}));
-        ledger(
-            &root.path().join("meson.build"),
-            &[
-            ],
-        );
         let metadata = json!({"workspace_members":["base","tool"],"packages":packages,
         "resolve":{"nodes":[
             {"id":"base","deps":[],"features":[]},
@@ -142,14 +137,11 @@ impl Fixture {
         if report.exists() {
             fs::remove_file(&report).expect("remove prior report before the next invocation");
         }
-        let mut configured = Vec::new();
-        for relative in [
-            "meson.build",
-            "packages/base/meson.build",
-            "packages/tool/meson.build",
-        ] {
+        let ledger = build.join("dependency-ledger.jsonl");
+        if documents {
+            let mut configured = Vec::new();
             let source =
-                fs::read_to_string(self.root.path().join(relative)).expect("source ledger");
+                fs::read_to_string(self.root.path().join("meson.build")).expect("source ledger");
             for block in source.split("dependency_ledger += ['''\n").skip(1) {
                 configured.push(
                     block
@@ -159,9 +151,8 @@ impl Fixture {
                         .to_owned(),
                 );
             }
+            fs::write(&ledger, configured.join("\n")).expect("configured ledger");
         }
-        let ledger = build.join("dependency-ledger.jsonl");
-        fs::write(&ledger, configured.join("\n")).expect("configured ledger");
         let output = output_serialized(
             Command::new(env!("CARGO_BIN_EXE_build-sync"))
                 .arg("census")
@@ -170,8 +161,8 @@ impl Fixture {
                 .arg(self.root.path())
                 .arg("--cargo")
                 .arg(self.root.path().join("cargo-fixture"))
-                .arg("--ledger")
-                .arg(ledger)
+                .args(documents.then_some("--ledger"))
+                .args(documents.then_some(ledger))
                 .arg("--report")
                 .arg(&report),
         )
@@ -433,22 +424,6 @@ fn census_refuses_missing_package_destination() {
     );
 }
 
-/// A misspelled ledger kind cannot silently bypass the relevant check.
-/// ´test:integration:census-refuses-unknown-ledger-kind´
-#[test]
-fn census_refuses_unknown_ledger_kind() {
-    let fixture = Fixture::new();
-    let path = fixture.root.path().join("packages/tool/meson.build");
-    let mut source = fs::read_to_string(&path).expect("ledger");
-    source.push_str("\ndependency_ledger += ['''\n{\"kind\":\"cal\"}\n''']\n");
-    fs::write(path, source).expect("unknown kind");
-    assert!(
-        fixture.run()["unaccounted"]
-            .to_string()
-            .contains("unknown dependency ledger kind: cal")
-    );
-}
-
 /// A metadata launch refusal retains the actual production diagnostic at the requested path.
 /// # Panics
 /// Panics only if fixture setup fails or the built census loses its refusal report.
@@ -467,8 +442,6 @@ fn census_retains_report_before_metadata_can_start() {
             .arg(fixture.root.path())
             .arg("--cargo")
             .arg(&missing)
-            .arg("--ledger")
-            .arg(fixture.root.path().join("dependency-ledger.jsonl"))
             .arg("--report")
             .arg(&report),
     )
@@ -647,8 +620,14 @@ fn census_installations_without_cargo() {
     let ledger = root.join("dependency-ledger.jsonl");
     fs::write(&ledger, configured).expect("configured ledger");
     let report = root.join("report.json");
-    build_sync::census::run(root, Path::new("absent-cargo"), &ledger, &report, true)
-        .expect("document census");
+    build_sync::census::run(
+        root,
+        Path::new("absent-cargo"),
+        Some(&ledger),
+        &report,
+        true,
+    )
+    .expect("document census");
     let value: Value = serde_json::from_slice(&fs::read(report).expect("report")).expect("JSON");
     assert_eq!(value["scope"], "installations");
     assert_eq!(value["unaccounted"], json!([]));
