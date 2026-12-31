@@ -829,6 +829,8 @@ fn identity_and_launch_records_are_byte_stable() {
     }
 }
 
+/// The shell runs the configured hook with just the pre-tool-use argument even when its path contains quotes and a dollar sign, and launch refuses a relative path before starting a command.
+///
 /// ´claim:worker:configured-hook-registration-quotes-path-and-refuses-relative-path´
 /// ´test:crate:configured-hook-registration-quotes-path-and-refuses-relative-path´
 #[test]
@@ -1037,6 +1039,8 @@ fn the_row_records_the_runners_rev_parse_not_the_argument() {
     assert_ne!(rows[0].commit, "c0ffee");
 }
 
+/// An empty run table does not free a UID that another harness still holds in the mail records.
+///
 /// ´claim:runworker:mail-uid-history-outlives-the-run-table´
 /// ´test:crate:prepare-retains-mail-uid-history-after-the-run-table-is-empty´
 #[test]
@@ -1091,6 +1095,8 @@ fn prepare_retains_mail_uid_history_after_the_run_table_is_empty() {
     assert!(receipt.exists());
 }
 
+/// If the mail service refuses a reservation, preparation stops at that command and leaves a row for the operator to close.
+///
 /// ´claim:runworker:birth-reservation-precedes-worker-home-effects´
 /// ´test:crate:failed-mail-reservation-does-not-create-or-remove-a-worker-home´
 #[test]
@@ -2053,6 +2059,8 @@ fn mail_address_boundaries_are_unambiguous() {
     }
 }
 
+/// A successful close asks the mail service to retire the worker, empties the run table and reports the UID as released.
+///
 /// ´claim:runworker:close-releases-the-row-only-after-mail-retirement´
 /// ´test:crate:close-releases-the-row-only-after-mail-retirement´
 #[test]
@@ -2085,6 +2093,8 @@ fn close_releases_the_row_only_after_mail_retirement() {
     );
 }
 
+/// Preparing the same lane again can reuse its UID, but it gets a new claim and a new mail reservation.
+///
 /// ´claim:runworker:close-and-reprepare-reserve-distinct-worker-birth-names´
 /// ´test:crate:close-and-reprepare-reserve-distinct-worker-birth-names´
 #[test]
@@ -2133,6 +2143,8 @@ fn close_and_reprepare_reserve_distinct_worker_birth_names() {
     assert_eq!(retired.argv[retired.argv.len() - 3], names[0]);
 }
 
+/// While a launch holds the lifetime lock, close reports the lane as busy and keeps its row.
+///
 /// ´claim:runworker:close-serializes-with-the-whole-launch-lifetime´
 /// ´test:crate:close-serializes-with-the-whole-launch-lifetime´
 #[test]
@@ -2160,6 +2172,8 @@ fn close_serializes_with_the_whole_launch_lifetime() {
     );
 }
 
+/// Launch and watch both direct the operator to migrate an old worker home before either starts a command.
+///
 /// ´claim:runworker:launch-and-watch-refuse-legacy-execution-homes´
 /// ´test:crate:launch-and-watch-refuse-legacy-execution-homes´
 #[test]

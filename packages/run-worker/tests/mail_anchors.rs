@@ -147,6 +147,8 @@ impl Drop for Fixture {
     }
 }
 
+/// Verification leaves a missing lock missing, and retirement can still mark the receipt in the directories it opened before they moved.
+///
 /// # Panics
 /// Panics if the real rootless map or any worker lifetime transition is unmeasured or refused.
 /// ´claim:runworker:worker-lifetime-retains-namespace-capabilities´
@@ -245,6 +247,8 @@ assert not (root/'worker-homes/lane-a').exists()
     );
 }
 
+/// A missing manifest or a change to the declared operation or inode stops the worker from reserving a mail identity.
+///
 /// # Panics
 /// Panics if missing or altered declarations reach a worker mutation.
 /// ´claim:runworker:worker-entry-refuses-capability-substitution´
@@ -321,6 +325,8 @@ fn worker_entry_refuses_capability_substitution() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("anchor-missing"));
 }
 
+/// Reservation fails if the executable is writable by others, the loop directory becomes too open or the prepared mail configuration disappears.
+///
 /// # Panics
 /// Panics if a changed live mode or absent prepared configuration bypasses its refusal.
 /// ´claim:runworker:worker-entry-rechecks-modes-and-prepared-configuration´
@@ -369,6 +375,8 @@ fn worker_entry_rechecks_modes_and_prepared_configuration() {
     );
 }
 
+/// Even in a verified directory, an allocations file owned by the namespace’s overflow UID stops reservation before it creates any birth records.
+///
 /// # Panics
 /// Panics if the namespace cannot measure the bind, or the production receiver accepts its overflow-owned child.
 /// ´claim:runworker:worker-entry-refuses-overflow-child´
