@@ -153,7 +153,7 @@ fn door_operation_comes_from_private_word() {
     }
 }
 
-fn raw(bytes: &[u8], mode: u32, wanted: SealFlag, readonly: bool) -> OwnedFd {
+fn raw(bytes: &[u8], mode: nix::libc::mode_t, wanted: SealFlag, readonly: bool) -> OwnedFd {
     let fd = memfd_create(
         "door-frame-test",
         MFdFlags::MFD_CLOEXEC | MFdFlags::MFD_ALLOW_SEALING,

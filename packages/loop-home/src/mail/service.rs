@@ -59,7 +59,7 @@ struct SourceObservation {
     links: u64,
     owner: u32,
     group: u32,
-    mode: u32,
+    mode: libc::mode_t,
     modified: i64,
     modified_ns: i64,
 }

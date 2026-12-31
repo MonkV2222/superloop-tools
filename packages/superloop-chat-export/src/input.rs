@@ -48,7 +48,7 @@ pub enum Reached<T> {
     Refused,
 }
 
-const fn kind_of(mode: u32) -> EntryKind {
+const fn kind_of(mode: nix::libc::mode_t) -> EntryKind {
     let format = mode & SFlag::S_IFMT.bits();
     if format == SFlag::S_IFREG.bits() {
         EntryKind::File

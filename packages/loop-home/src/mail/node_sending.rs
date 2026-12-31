@@ -275,7 +275,7 @@ fn endpoints(spool: &Path, parties: &Parties) -> Fallible<Endpoints> {
 pub(super) fn create(
     parent: &File,
     name: &str,
-    mode: u32,
+    mode: nix::libc::mode_t,
     place: &'static str,
 ) -> nix::Result<File> {
     let file = File::from(openat2(

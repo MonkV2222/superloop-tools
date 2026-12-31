@@ -573,7 +573,7 @@ impl ClientSocketIdentity {
 
 fn open_client_runs_root_with(
     root_path: &Path,
-    ancestor_stat: impl FnOnce(&Path) -> Result<(u32, u32), LaneError>,
+    ancestor_stat: impl FnOnce(&Path) -> Result<(libc::mode_t, u32), LaneError>,
 ) -> Result<std::os::fd::OwnedFd, LaneError> {
     let ancestor = root_path
         .parent()

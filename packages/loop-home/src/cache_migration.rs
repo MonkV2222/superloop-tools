@@ -122,7 +122,12 @@ fn required<'a>(fd: Option<&'a OwnedFd>, path: &Path) -> Result<&'a OwnedFd, Mig
     fd.ok_or_else(|| refused(path, "required migration stage is absent"))
 }
 
-fn owner_mode(fd: &OwnedFd, path: &Path, uid: u32, mode: u32) -> Result<(), MigrationFailure> {
+fn owner_mode(
+    fd: &OwnedFd,
+    path: &Path,
+    uid: u32,
+    mode: nix::libc::mode_t,
+) -> Result<(), MigrationFailure> {
     let stat = fstat(fd).map_err(|error| refused(path, error.to_string()))?;
     if stat.st_uid != uid || stat.st_gid != uid || stat.st_mode & 0o7777 != mode {
         return Err(refused(

@@ -7344,7 +7344,11 @@ fn pin_runtime_dir(
     Ok((root_fd, runtime_fd))
 }
 
-fn create_runtime_file(parent: &OwnedFd, name: &str, mode: u32) -> Result<fs::File, LaneError> {
+fn create_runtime_file(
+    parent: &OwnedFd,
+    name: &str,
+    mode: libc::mode_t,
+) -> Result<fs::File, LaneError> {
     nix::fcntl::openat(
         parent,
         name,
