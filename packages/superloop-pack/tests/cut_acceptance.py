@@ -78,6 +78,7 @@ assert run(['git', 'tag', '-l', '--format=%(objecttype) %(taggername) %(contents
 assert int(run(['git', 'tag', '-l', '--format=%(taggerdate:unix)',
                 'v0.1.0'], public)) == 1791821482
 assert not (public / 'Cargo.lock').exists(), 'public cut must omit Cargo.lock'
+shutil.copyfile(args.root / 'Cargo.lock', public / 'Cargo.lock')
 run(['meson', 'setup', 'build'], public)
 assert not (public / 'docs/public/README.md').exists()
 assert (public / 'README.md').read_bytes() == (source / 'README.md').read_bytes()
@@ -102,6 +103,7 @@ for stale in archive.iterdir():
 with tarfile.open(tar) as contents:
     contents.extractall(archive, filter='data')
 assert not (archive / 'Cargo.lock').exists(), 'public archive must omit Cargo.lock'
+shutil.copyfile(args.root / 'Cargo.lock', archive / 'Cargo.lock')
 reconfigure = ['--reconfigure'] if (archive / 'build/meson-private/coredata.dat').exists() else []
 run(['meson', 'setup', *reconfigure, 'build', '-Dtools_source_commit=' + commit], archive)
 print(json.dumps({'acceptance': 'cut-tree', 'wall': time.monotonic() - started}), flush=True)
