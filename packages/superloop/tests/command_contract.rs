@@ -28,7 +28,7 @@ fn refused(action: &str, loop_name: &str, input: &Value, rule: &str) {
     assert_eq!(refusal["rule"], rule, "{refusal}");
 }
 
-/// A status request with an unknown schema gets a format error even when the loop name is empty.
+/// A status request with schema 2 for the fixture loop gets a format error before any custody error.
 ///
 /// ´claim:command:direct-command-unknown-envelope-refuses-before-identity-lookup´
 /// ´test:integration:direct-command-unknown-envelope-refuses-before-identity-lookup´
@@ -42,7 +42,7 @@ fn direct_command_unknown_envelope_refuses_before_identity_lookup() {
     );
 }
 
-/// A caller cannot make a malformed status request pass the custody check by naming a different user in the environment.
+/// With a caller-supplied home, a valid status request for a loop named differently from the caller’s account draws a custody refusal.
 ///
 /// ´claim:command:direct-command-caller-environment-cannot-select-loop-identity´
 /// ´test:integration:direct-command-caller-environment-cannot-select-loop-identity´

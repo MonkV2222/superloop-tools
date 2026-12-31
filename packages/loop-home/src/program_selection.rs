@@ -4502,7 +4502,7 @@ mod tests {
         }
     }
 
-    /// The selection directory keeps its place under the caller’s home even when an alternate registry omits the requested loop.
+    /// The selection directory comes from the home alone, and a registry that omits the requested loop yields a conflict.
     ///
     /// # Panics
     /// Panics if a registry override relocates the selection directory or bypasses binding.
@@ -4674,7 +4674,7 @@ mod tests {
             .expect("matching admission");
     }
 
-    /// When two child commands use the same executable, the child gets only its admitted argument list and an unknown option is refused.
+    /// When two commands share an executable, the handoff keeps the requested arguments and refuses an unlisted combination.
     ///
     /// # Panics
     /// Panics if a repeated executable path selects a different fixed argument vector.
@@ -6633,7 +6633,7 @@ mod tests {
         );
     }
 
-    /// Even a resume with no selection to read releases the installation guard once and keeps the missing document as the original cause.
+    /// When the selection is missing and releasing the installation guard fails, resume reports that single failed attempt and keeps the missing selection as the cause.
     ///
     /// # Panics
     /// Panics if a refused resume does not consume and report its installation guard.

@@ -13,7 +13,7 @@ use serde_json::Value;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-/// A host request can select agy in place of Codex or Claude, but a saved driver that already selects agy fails validation.
+/// A host request can replace a configured Codex with agy, but a saved driver that names agy or an unknown backend fails validation.
 ///
 /// # Panics
 /// Panics if a host Agy request requires an Agy selector in workers settings.

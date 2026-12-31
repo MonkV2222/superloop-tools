@@ -2143,7 +2143,7 @@ fn close_and_reprepare_reserve_distinct_worker_birth_names() {
     assert_eq!(retired.argv[retired.argv.len() - 3], names[0]);
 }
 
-/// While a launch holds the lifetime lock, close reports the lane as busy and keeps its row.
+/// With the lifetime lock held by the fixture, close reports the lane as busy and keeps its row.
 ///
 /// ´claim:runworker:close-serializes-with-the-whole-launch-lifetime´
 /// ´test:crate:close-serializes-with-the-whole-launch-lifetime´

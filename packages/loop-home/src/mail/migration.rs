@@ -940,7 +940,7 @@ mod tests {
             );
         }
     }
-    /// A different file with the same contents in the destination stops migration, verification and rollback alike.
+    /// When the original is moved aside and a copy takes its place, migration and rollback refuse the copy and verification refuses the directory with both files.
     ///
     /// ´claim:loophome:migration-refuses-forged-destination-and-new-source-entries´
     /// ´test:unit:migration-refuses-forged-destination-and-new-source-entries´

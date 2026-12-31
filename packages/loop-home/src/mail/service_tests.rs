@@ -937,7 +937,7 @@ fn mail_retention_probes_recorded_names_without_listing_inboxes() {
     assert_eq!(io::NAME_SCANS.with(std::cell::Cell::get), 0);
 }
 
-/// Even a wake every millisecond starts just four scans in the first second, and the next second can start immediately.
+/// A wake every millisecond starts four scans in the first second, and a last start one second in the past calls for no delay.
 ///
 /// ´claim:loophome:mail-wake-scan-starts-have-a-minimum-gap´
 /// ´test:unit:mail-wake-scan-starts-have-a-minimum-gap´

@@ -8971,7 +8971,7 @@ mod tests {
         );
     }
 
-    /// Usage, execution, internal and publication errors each tell the caller which backend failed and why.
+    /// Usage, execution, internal and publication errors each give the backend’s name and a fixed message for that kind of failure.
     ///
     /// ´claim:lanelifecycle:fixed-diagnostics-use-the-backend-binary-name´
     /// ´test:unit:backend-name-prefixes-fixed-diagnostics´
@@ -10037,7 +10037,7 @@ mod tests {
         );
     }
 
-    /// A rebuilt report distinguishes twelve seconds derived from a measured duration from a zero entered because the duration is unknown.
+    /// The rebuilt record labels a supplied twelve seconds as coming from the duration and a supplied zero as unknown.
     ///
     /// ´claim:lanelifecycle:the-reconstruction-record-names-the-wall-derivation-it-used´
     /// ´test:unit:the-reconstruction-record-names-its-wall-derivation´
@@ -10065,7 +10065,7 @@ mod tests {
         );
     }
 
-    /// More time asleep increases the boot clock reading without adding a second to the reported awake time or wall charge.
+    /// The monitor prints the boot and awake readings it receives in separate fields even when only the boot reading changes.
     ///
     /// ´claim:lanelifecycle:the-monitor-record-states-awake-accounting-beside-the-two-clock-reads´
     /// ´test:unit:the-monitor-record-carries-awake-accounting-and-both-clock-reads´
@@ -10397,7 +10397,7 @@ mod tests {
         assert_eq!(parse_lock(b""), None);
     }
 
-    /// The monitor allows two whole seconds of difference between clocks when looking for a suspension.
+    /// The threshold for a suspected suspension is set to two whole seconds.
     ///
     /// ´claim:lanelifecycle:the-suspend-gap-tolerance-is-two-whole-seconds´
     /// ´test:unit:the-suspend-gap-tolerance-is-two-whole-seconds´

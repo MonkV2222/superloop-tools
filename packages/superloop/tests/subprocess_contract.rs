@@ -699,7 +699,7 @@ fn entry_retired_setting_names_the_driver_vector() {
     );
 }
 
-/// An ordinary command can return its own status without a backend list, but a driver needs an entry for its backend and malformed settings stop both routes.
+/// An ordinary command can return its own status without a backend list, a driver needs an entry for its backend, and a malformed list stops ordinary entry.
 ///
 /// ´claim:loophome:ordinary-entry-needs-no-backend-vectors´
 /// ´test:integration:ordinary-entry-needs-no-backend-vectors´

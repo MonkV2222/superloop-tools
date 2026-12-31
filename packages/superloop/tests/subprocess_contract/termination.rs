@@ -129,7 +129,7 @@ fn background_start_foreground_resume_reads_terminal() {
     job_control_case("fg");
 }
 
-/// When the private command stops itself, its caller sees the same stop signal and can resume the job to read input.
+/// When the controller sends SIGSTOP to the private command’s group, the caller sees the same stop and can resume the job to read input.
 ///
 /// # Panics
 /// Panics only if fixture setup fails or an explicit private SIGSTOP is lost.
@@ -282,7 +282,7 @@ fn assert_unsafe_runtime_refused(directory: &TestDir) {
     }
 }
 
-/// Even a client in its own group that ignores termination cannot finish its work after the driver stops the outer group and the grace period expires.
+/// Five seconds after the driver signals the outer group, the client in a separate group that ignored termination has left no completion file.
 ///
 /// # Panics
 /// Panics if the installed entry's nested relays leave a TERM-resistant client
@@ -350,7 +350,7 @@ fn driver_budget_kills_entered_client_through_both_relays() {
     );
 }
 
-/// A stop signal during publication still leaves a complete answer from the configured backend.
+/// After the entry receives a shutdown signal, the stand-in driver that ignores it can finish its two-second wait and leave the complete answer on disk.
 ///
 /// # Panics
 /// Panics if a configured keeper entry cuts off the private publication after a service stop.
@@ -582,7 +582,7 @@ fi
     command
 }
 
-/// A command that inherited an ignored hangup can finish reading its input and exit successfully after both groups receive that signal.
+/// A command that inherited an ignored hangup can finish reading and exit successfully after the entry and the private group receive that signal.
 ///
 /// # Panics
 /// Panics only if fixture setup fails or the entry overrides an ignored hangup.
@@ -934,7 +934,7 @@ exec /usr/bin/env -i PATH={root}:/usr/bin:/bin ENTRY_REAL={real} /bin/sh -c "$sc
     assert!(String::from_utf8_lossy(&output.stderr).contains("exit=0 "));
 }
 
-/// Verification can capture the real relay’s output and succeed when the container receives no inherited list of watched signals.
+/// Verification succeeds through the real relay even though the container stub receives no list of watched signals in its environment.
 ///
 /// # Panics
 /// Panics only if Capture fails to transport the watched set through the relay.

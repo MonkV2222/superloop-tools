@@ -331,7 +331,7 @@ mod descriptor_tests {
     use std::os::fd::{AsFd as _, AsRawFd as _, OwnedFd};
     use std::os::unix::net::UnixStream;
 
-    /// Ordinary entry saves standard input across the outer shell and a child can send a reply back through that same socket.
+    /// The outer script saves and restores standard input, and in a separate run a child can reply through a socket supplied as its input.
     ///
     /// # Panics
     /// Panics if ordinary entry loses the private socket carried as stdin.

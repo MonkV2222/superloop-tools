@@ -308,7 +308,7 @@ mod tests {
         );
     }
 
-    /// The agent gets the current request, its capability class and the reviewed rubric, with no shape record or earlier decision markers.
+    /// Given just the current request, its capability class and the reviewed rubric, the builder includes all three in the agent’s input and omits the shape record.
     ///
     /// ´claim:command:direct-agent-input-excludes-learned-history´
     /// ´test:unit:direct-judge-agent-input-excludes-learned-history´

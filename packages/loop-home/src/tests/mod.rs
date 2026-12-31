@@ -3731,7 +3731,7 @@ fn ordinary_entry_fixture(settings_present: bool, words: &[&str]) -> (TestDir, c
     (directory, plan)
 }
 
-/// Private Codex publication asks the supervisor for a renewal grace period in the outer command.
+/// The outer script for private Codex publication includes the option that asks for extra time to renew.
 ///
 /// # Panics
 /// Panics if a configured keeper entry does not mark its private publication route for stop grace.
@@ -3874,7 +3874,7 @@ fn host_settings_explicit_file_does_not_inherit_default() {
     );
 }
 
-/// A missing host file tells the caller whom to ask, and a bad backend entry or unsafe permissions identify the offending file.
+/// A missing host file tells the caller whom to ask, a bad backend entry identifies the file and unsafe permissions name the required mode.
 ///
 /// ´claim:loophome:host-settings-missing-unknown-and-custody-refuse´
 /// ´test:crate:host-settings-missing-unknown-and-custody-refuse´
