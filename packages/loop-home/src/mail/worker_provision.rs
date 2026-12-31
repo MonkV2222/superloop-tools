@@ -1557,7 +1557,7 @@ mod tests {
         take_custody(&folder, service).expect("interruption retry");
     }
 
-    /// A process still using the worker’s effective UID blocks retirement, while an unrelated process or a vanished entry lets it proceed.
+    /// A worker’s real, effective, saved or filesystem UID alone blocks retirement until the process gives it up or disappears.
     ///
     /// ´claim:loophome:retirement-refuses-processes-retaining-any-worker-uid´
     /// ´test:unit:retirement-refuses-processes-retaining-any-worker-uid´
@@ -1566,8 +1566,16 @@ mod tests {
         let fixture = Fixture::new();
         let process = fixture.root.join("123");
         fs::create_dir(&process).expect("process");
-        fs::write(process.join("status"), "Uid:\t1000\t3000\t1000\t1000\n").expect("status");
-        assert!(worker_quiet(&fixture.root, 3000).is_err());
+        for slot in 0..4 {
+            let mut ids = ["1000"; 4];
+            ids[slot] = "3000";
+            let status = format!("Uid:\t{}\n", ids.join("\t"));
+            fs::write(process.join("status"), status).expect("status");
+            assert!(
+                worker_quiet(&fixture.root, 3000).is_err(),
+                "worker UID in slot {slot} must block retirement"
+            );
+        }
         fs::write(process.join("status"), "Uid:\t1000\t1000\t1000\t1000\n").expect("released");
         worker_quiet(&fixture.root, 3000).expect("quiet UID");
         std::os::unix::fs::symlink(fixture.root.join("gone"), fixture.root.join("124"))
