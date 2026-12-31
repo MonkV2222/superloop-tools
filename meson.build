@@ -1,4 +1,5 @@
-project('superloop-tools', version: '0.37.0', meson_version: '>=1.12.0')
+# fs.relative_to needs Meson 1.3 to compare declared files with the inventory.
+project('superloop-tools', version: '0.37.0', meson_version: '>=1.3.0')
 
 # Cargo builds the workspace once. Meson stages each program with its build record.
 programs = {

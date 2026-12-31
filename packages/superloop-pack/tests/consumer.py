@@ -44,6 +44,10 @@ def run(argv, cwd, env=None):
     result = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True)
     print(json.dumps({'argv': argv, 'status': result.returncode,
                       'wall': time.monotonic() - started}), flush=True)
+    if (result.returncode and env and env.get('RUSTUP_TOOLCHAIN') == '1.90.0'
+            and 'requires rustc' in result.stderr):
+        raise SystemExit('A dependency in the shared lock requires a newer compiler than Rust 1.90.0.\n'
+                         + result.stderr)
     assert result.returncode == 0, result.stdout + result.stderr
     return result.stdout
 
@@ -303,6 +307,7 @@ def record_toolchain(name, cwd, environment, channel=None):
 
 def fresh_lock(project, fixture=None):
     environment = dict(os.environ, RUSTUP_TOOLCHAIN="nightly",
+                       CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS="allow",
                        CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="7 days",
                        CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE="deny")
     version = run([args.cargo, '--version'], project, environment)
