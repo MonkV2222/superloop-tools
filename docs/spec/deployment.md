@@ -78,7 +78,7 @@ Cache hits do not establish source provenance and cannot substitute for a requir
 
 Source work trees, Meson build directories, Rust target directories, package caches, compiler temporaries, link outputs, and generated test data shall use the domain's assigned disk-backed workspace surface. A memory-backed system temporary surface may hold only small bounded control data and shall never be the fallback for build or bulk-install staging.
 
-Before launch, the build controller resolves the registered workspace and temporary roots, verifies their declared storage class and ownership, and checks the current run-specific free-space margin. Missing placement, insufficient margin, or fallback prevents the build. The path and capacity are registry facts; disk-backed placement and preflight are durable constraints. On a server, check the assigned node work area before starting a large build under (`[ORCHESTRATION-rule:server:disk-backed-workspace]`).
+Before launch, the build controller resolves the registered workspace and temporary roots, verifies their declared storage class and ownership, and checks the current run-specific free-space margin. Missing placement, insufficient margin, or fallback prevents the build. The path and capacity are registry facts; disk-backed placement and preflight are durable constraints. Server builds also satisfy (`[ORCHESTRATION-rule:server:disk-backed-workspace]`) in their assigned node work area (`[ORCHESTRATION-def:oper:node-work-area]`).
 
 **Scenario (Host compile overrun)** · `scenario:deployment:host-compile-overrun`
 
