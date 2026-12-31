@@ -940,7 +940,7 @@ mod tests {
             );
         }
     }
-    /// When the original is moved aside and a copy takes its place, migration and rollback refuse the copy and verification refuses the directory with both files.
+    /// A new source file stops verification, and moving the original aside and leaving an identical copy in its place blocks migration, verification and rollback.
     ///
     /// ´claim:loophome:migration-refuses-forged-destination-and-new-source-entries´
     /// ´test:unit:migration-refuses-forged-destination-and-new-source-entries´
@@ -951,6 +951,14 @@ mod tests {
         let state = fixture.state();
         prepare(&state, fixture.sources()).expect("backup");
         apply(&state).expect("move");
+        let late = fixture.root.join("new/late");
+        fs::write(&late, b"late").expect("new source after move");
+        assert_eq!(
+            verify(&state).expect_err("new source").to_string(),
+            "changed-source: migration source is not empty"
+        );
+        fs::remove_file(late).expect("restore empty source");
+
         let manifest = load(&state).expect("manifest");
         let path = fixture
             .root
