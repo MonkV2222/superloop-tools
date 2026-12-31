@@ -19,6 +19,7 @@ use std::sync::Arc;
 use nix::dir::{Dir, Type};
 use nix::errno::Errno;
 use nix::fcntl::{AtFlags, OFlag, openat};
+use nix::libc::mode_t;
 use nix::sys::stat::{Mode, SFlag, fstat, fstatat};
 
 /// The flags every folder below the projects folder is opened with.
@@ -48,7 +49,7 @@ pub enum Reached<T> {
     Refused,
 }
 
-const fn kind_of(mode: u32) -> EntryKind {
+const fn kind_of(mode: mode_t) -> EntryKind {
     let format = mode & SFlag::S_IFMT.bits();
     if format == SFlag::S_IFREG.bits() {
         EntryKind::File

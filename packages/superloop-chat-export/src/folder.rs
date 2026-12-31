@@ -20,6 +20,7 @@ use std::sync::{Mutex, PoisonError};
 use nix::dir::{Dir, Type};
 use nix::errno::Errno;
 use nix::fcntl::{AtFlags, OFlag, openat, renameat};
+use nix::libc::mode_t;
 use nix::sys::stat::{FchmodatFlags, Mode, SFlag, fchmodat, fstat, fstatat, mkdirat};
 use nix::unistd::{UnlinkatFlags, geteuid, unlinkat};
 use sha2::{Digest, Sha256};
@@ -37,7 +38,7 @@ const DIRECTORY: OFlag = OFlag::O_RDONLY
 static TEMPORARY: AtomicU64 = AtomicU64::new(0);
 
 /// The only mode a staging folder has: its owner's alone.
-const STAGING_MODE: u32 = 0o700;
+const STAGING_MODE: mode_t = 0o700;
 
 /// What stands at a path inside a folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,7 +79,7 @@ fn refused(what: &str, path: &str) -> io::Error {
     )
 }
 
-const fn kind_of(mode: u32) -> Kind {
+const fn kind_of(mode: mode_t) -> Kind {
     let format = mode & SFlag::S_IFMT.bits();
     if format == SFlag::S_IFREG.bits() {
         Kind::File
