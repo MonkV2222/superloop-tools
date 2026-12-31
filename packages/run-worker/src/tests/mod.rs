@@ -2059,7 +2059,7 @@ fn mail_address_boundaries_are_unambiguous() {
     }
 }
 
-/// Closing a prepared run ends with mail retirement, leaves an empty table and tells the caller the UID is free.
+/// Failed mail retirement keeps the prepared row intact until a successful retry frees the UID.
 ///
 /// ´claim:runworker:close-releases-the-row-only-after-mail-retirement´
 /// ´test:crate:close-releases-the-row-only-after-mail-retirement´
@@ -2076,6 +2076,14 @@ fn close_releases_the_row_only_after_mail_retirement() {
     )
     .expect("prepared");
     let close = parse_invocation(["close", "alpha", "rw1"]).expect("close grammar");
+    let prepared = table::read_rows(&fixture.table()).expect("prepared row");
+    assert_eq!(prepared.len(), 1);
+    runner.statuses.extend([0, 2]);
+    let error = execute(&close, &fixture.environment(), &mut runner, &mut Vec::new())
+        .expect_err("mail retirement failed");
+    assert_eq!(error.message(), "mail-birth-retire exited 2");
+    assert_eq!(table::read_rows(&fixture.table()).expect("retained"), prepared);
+
     let mut output = Vec::new();
     execute(&close, &fixture.environment(), &mut runner, &mut output).expect("retired");
     assert_eq!(
