@@ -231,15 +231,20 @@ def build(root, output, cargo, commit, release_tag, resolution):
 if __name__ == "__main__":
     mode, source, *arguments = sys.argv[1:]
     root = Path(source)
-    if mode == "outputs":
-        print("\n".join("cargo-" + name for name in binaries(root)))
     elif mode == "resolve":
         try:
             resolve(root, arguments)
         except subprocess.CalledProcessError as error:
             raise SystemExit(error.returncode) from error
     elif mode == "build":
-        output, cargo, commit, release_tag, resolution = arguments
+        output, cargo, commit, release_tag, resolution, *programs = arguments
+        expected = set(binaries(root))
+        declared = set(programs)
+        if declared != expected:
+            raise SystemExit(
+                f"check the program table in meson.build: missing {sorted(expected - declared)}, "
+                f"unknown {sorted(declared - expected)}"
+            )
         build(root, Path(output), cargo, commit, release_tag, resolution)
     else:
         raise SystemExit("unknown workspace build operation")

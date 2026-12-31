@@ -66,59 +66,9 @@ pkg_permission_triage_excluded_prose = []
 
 pkg_permission_triage_excluded_toml = []
 
-pkg_permission_triage_sync_outputs = []
-
-pkg_permission_triage_sync_permission_triage_assemble = custom_target(
-  'sync-permission-triage-assemble',
-  output: ['permission-triage-assemble', 'permission-triage-assemble.build.json'],
-  input: workspace_build,
-  command: [find_program('env'), workspace_sync, '--artifact', meson.project_build_root() / 'cargo-permission-triage-assemble', build_identity_args, '--domain', domain, cargo.full_path(), root_manifest, 'permission-triage', 'permission-triage-assemble', '@OUTPUT0@'],
-  build_by_default: true,
-  install: true,
-  install_dir: [get_option('libexecdir') / 'superloop', get_option('datadir') / 'superloop' / 'build-records'],
-  install_tag: 'harness-private',
-)
-pkg_permission_triage_sync_outputs += pkg_permission_triage_sync_permission_triage_assemble
-
-pkg_permission_triage_sync_permission_triage_topology = custom_target(
-  'sync-permission-triage-topology',
-  output: ['permission-triage-topology', 'permission-triage-topology.build.json'],
-  input: workspace_build,
-  command: [find_program('env'), workspace_sync, '--artifact', meson.project_build_root() / 'cargo-permission-triage-topology', build_identity_args, '--domain', domain, cargo.full_path(), root_manifest, 'permission-triage', 'permission-triage-topology', '@OUTPUT0@'],
-  build_by_default: true,
-  install: true,
-  install_dir: [get_option('libexecdir') / 'superloop', get_option('datadir') / 'superloop' / 'build-records'],
-  install_tag: 'harness-private',
-)
-pkg_permission_triage_sync_outputs += pkg_permission_triage_sync_permission_triage_topology
-
-pkg_permission_triage_sync_hook = custom_target(
-  'sync-permission-triage-hook',
-  output: ['permission-triage-hook', 'permission-triage-hook.build.json'],
-  input: workspace_build,
-  command: [find_program('env'), workspace_sync, '--artifact', meson.project_build_root() / 'cargo-permission-triage-hook', build_identity_args, '--domain', domain, cargo.full_path(), root_manifest, 'permission-triage', 'permission-triage-hook', '@OUTPUT0@'],
-  build_by_default: true,
-  install: true,
-  install_dir: [get_option('libexecdir') / 'superloop' / 'hooks', get_option('datadir') / 'superloop' / 'build-records'],
-  install_tag: 'harness-private',
-)
-pkg_permission_triage_sync_outputs += pkg_permission_triage_sync_hook
-
-pkg_permission_triage_sync_requests = custom_target(
-  'sync-requests-helper',
-  output: ['requests-helper', 'requests-helper.build.json'],
-  input: workspace_build,
-  command: [find_program('env'), workspace_sync, '--artifact', meson.project_build_root() / 'cargo-requests-helper', build_identity_args, '--domain', domain, cargo.full_path(), root_manifest, 'permission-triage', 'requests-helper', '@OUTPUT0@'],
-  build_by_default: true,
-  install: true,
-  install_dir: [get_option('libexecdir') / 'superloop', get_option('datadir') / 'superloop' / 'build-records'],
-  install_tag: 'harness-private',
-)
-pkg_permission_triage_sync_outputs += pkg_permission_triage_sync_requests
-
 dependency_ledger += ['''
-{"kind":"program","identity":"libexec/permission-triage-assemble","output":"packages/permission-triage/permission-triage-assemble","package":"permission-triage","version_authority":"packages/permission-triage/Cargo.toml","form":"rust","installation_class":"libexec","cargo_binary":"permission-triage-assemble"}
-{"kind":"program","identity":"libexec/permission-triage-topology","output":"packages/permission-triage/permission-triage-topology","package":"permission-triage","version_authority":"packages/permission-triage/Cargo.toml","form":"rust","installation_class":"libexec","cargo_binary":"permission-triage-topology"}
-{"kind":"program","identity":"libexec/permission-triage-hook","output":"packages/permission-triage/permission-triage-hook","package":"permission-triage","version_authority":"packages/permission-triage/Cargo.toml","form":"rust","installation_class":"libexec","cargo_binary":"permission-triage-hook"}
-{"kind":"program","identity":"libexec/requests-helper","output":"packages/permission-triage/requests-helper","package":"permission-triage","version_authority":"packages/permission-triage/Cargo.toml","form":"rust","installation_class":"libexec","cargo_binary":"requests-helper"}
+{"kind":"program","identity":"libexec/permission-triage-assemble","output":"permission-triage-assemble","package":"permission-triage","version_authority":"packages/permission-triage/Cargo.toml","form":"rust","installation_class":"libexec","cargo_binary":"permission-triage-assemble"}
+{"kind":"program","identity":"libexec/permission-triage-topology","output":"permission-triage-topology","package":"permission-triage","version_authority":"packages/permission-triage/Cargo.toml","form":"rust","installation_class":"libexec","cargo_binary":"permission-triage-topology"}
+{"kind":"program","identity":"libexec/permission-triage-hook","output":"permission-triage-hook","package":"permission-triage","version_authority":"packages/permission-triage/Cargo.toml","form":"rust","installation_class":"libexec","cargo_binary":"permission-triage-hook"}
+{"kind":"program","identity":"libexec/requests-helper","output":"requests-helper","package":"permission-triage","version_authority":"packages/permission-triage/Cargo.toml","form":"rust","installation_class":"libexec","cargo_binary":"requests-helper"}
 ''']

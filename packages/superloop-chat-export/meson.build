@@ -60,19 +60,6 @@ pkg_superloop_chat_export_excluded_prose = []
 
 pkg_superloop_chat_export_excluded_toml = []
 
-pkg_superloop_chat_export_sync_outputs = []
-
-pkg_superloop_chat_export_sync_chat_export = custom_target(
-  'sync-superloop-chat-export',
-  output: ['superloop-chat-export', 'superloop-chat-export.build.json'],
-  input: workspace_build,
-  command: [find_program('env'), workspace_sync, '--artifact', meson.project_build_root() / 'cargo-superloop-chat-export', build_identity_args, '--domain', domain, cargo.full_path(), root_manifest, 'superloop-chat-export', 'superloop-chat-export', '@OUTPUT0@'],
-  build_by_default: true,
-  install: true,
-  install_dir: [get_option('bindir'), get_option('datadir') / 'superloop' / 'build-records'],
-)
-pkg_superloop_chat_export_sync_outputs += pkg_superloop_chat_export_sync_chat_export
-
 dependency_ledger += ['''
-{"kind":"program","identity":"bin/superloop-chat-export","output":"packages/superloop-chat-export/superloop-chat-export","package":"superloop-chat-export","version_authority":"packages/superloop-chat-export/Cargo.toml","form":"rust","installation_class":"bin","cargo_binary":"superloop-chat-export"}
+{"kind":"program","identity":"bin/superloop-chat-export","output":"superloop-chat-export","package":"superloop-chat-export","version_authority":"packages/superloop-chat-export/Cargo.toml","form":"rust","installation_class":"bin","cargo_binary":"superloop-chat-export"}
 ''']

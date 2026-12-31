@@ -25,19 +25,6 @@ pkg_superloop_pack_excluded_prose = []
 
 pkg_superloop_pack_excluded_toml = []
 
-pkg_superloop_pack_sync_outputs = []
-
-pkg_superloop_pack_sync_public_pack = custom_target(
-  'sync-public-pack',
-  output: ['superloop-pack', 'superloop-pack.build.json'],
-  input: workspace_build,
-  command: [find_program('env'), workspace_sync, '--artifact', meson.project_build_root() / 'cargo-superloop-pack', build_identity_args, '--domain', domain, cargo.full_path(), root_manifest, 'superloop-pack', 'superloop-pack', '@OUTPUT0@'],
-  build_by_default: true,
-  install: true,
-  install_dir: [get_option('bindir'), get_option('datadir') / 'superloop' / 'build-records'],
-)
-pkg_superloop_pack_sync_outputs += pkg_superloop_pack_sync_public_pack
-
 dependency_ledger += ['''
-{"kind":"program","identity":"bin/superloop-pack","output":"packages/superloop-pack/superloop-pack","package":"superloop-pack","version_authority":"packages/superloop-pack/Cargo.toml","form":"rust","installation_class":"bin","cargo_binary":"superloop-pack"}
+{"kind":"program","identity":"bin/superloop-pack","output":"superloop-pack","package":"superloop-pack","version_authority":"packages/superloop-pack/Cargo.toml","form":"rust","installation_class":"bin","cargo_binary":"superloop-pack"}
 ''']

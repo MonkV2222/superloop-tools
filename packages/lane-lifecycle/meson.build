@@ -20,5 +20,3 @@ pkg_lane_lifecycle_excluded_rust = []
 pkg_lane_lifecycle_excluded_prose = []
 
 pkg_lane_lifecycle_excluded_toml = []
-
-pkg_lane_lifecycle_sync_outputs = []

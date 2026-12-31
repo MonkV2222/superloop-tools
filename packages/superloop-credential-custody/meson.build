@@ -70,33 +70,12 @@ pkg_superloop_credential_custody_install = []
 pkg_superloop_credential_custody_excluded_rust = []
 pkg_superloop_credential_custody_excluded_prose = []
 pkg_superloop_credential_custody_excluded_toml = []
-pkg_superloop_credential_custody_sync_outputs = []
-pkg_superloop_credential_custody_sync = custom_target(
-  'sync-superloop-credential-custody',
-  output: ['superloop-credential-custody', 'superloop-credential-custody.build.json'],
-  input: workspace_build,
-  command: [find_program('env'), workspace_sync, '--artifact', meson.project_build_root() / 'cargo-superloop-credential-custody', build_identity_args, '--domain', domain, cargo.full_path(), root_manifest, 'superloop-credential-custody', 'superloop-credential-custody', '@OUTPUT0@'],
-  build_by_default: true,
-  install: true,
-  install_dir: [get_option('bindir'), get_option('datadir') / 'superloop' / 'build-records'],
-)
-pkg_superloop_credential_custody_sync_outputs += pkg_superloop_credential_custody_sync
-
-# Rehearsal-only artifact: built and versioned, deliberately never installed.
-pkg_superloop_credential_fixture_sync = custom_target(
-  'sync-credential-fixture',
-  output: ['credential-fixture', 'credential-fixture.build.json'],
-  input: workspace_build,
-  command: [find_program('env'), workspace_sync, '--artifact', meson.project_build_root() / 'cargo-credential-fixture', build_identity_args, '--domain', domain, cargo.full_path(), root_manifest, 'superloop-credential-custody', 'credential-fixture', '@OUTPUT0@'],
-  build_by_default: true,
-)
-pkg_superloop_credential_custody_sync_outputs += pkg_superloop_credential_fixture_sync
 
 # Machine-readable Meson ledger rows.
 dependency_ledger += ['''
-{"kind":"program","identity":"bin/superloop-credential-custody","output":"packages/superloop-credential-custody/superloop-credential-custody","package":"superloop-credential-custody","version_authority":"packages/superloop-credential-custody/Cargo.toml","form":"rust","installation_class":"bin","cargo_binary":"superloop-credential-custody"}
+{"kind":"program","identity":"bin/superloop-credential-custody","output":"superloop-credential-custody","package":"superloop-credential-custody","version_authority":"packages/superloop-credential-custody/Cargo.toml","form":"rust","installation_class":"bin","cargo_binary":"superloop-credential-custody"}
 ''']
 
 dependency_ledger += ['''
-{"kind":"program","identity":"build/credential-fixture","output":"packages/superloop-credential-custody/credential-fixture","package":"superloop-credential-custody","version_authority":"packages/superloop-credential-custody/Cargo.toml","form":"rust","installation_class":"build","cargo_binary":"credential-fixture"}
+{"kind":"program","identity":"build/credential-fixture","output":"credential-fixture","package":"superloop-credential-custody","version_authority":"packages/superloop-credential-custody/Cargo.toml","form":"rust","installation_class":"build","cargo_binary":"credential-fixture"}
 ''']

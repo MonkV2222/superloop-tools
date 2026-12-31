@@ -31,19 +31,6 @@ pkg_superloop_install_excluded_toml = files(
   'tests/fixtures/registry.toml',
 )
 
-pkg_superloop_install_sync_outputs = []
-
-pkg_superloop_install_sync_rulebook_install = custom_target(
-  'sync-rulebook-install',
-  output: ['superloop-install', 'superloop-install.build.json'],
-  input: workspace_build,
-  command: [find_program('env'), workspace_sync, '--artifact', meson.project_build_root() / 'cargo-superloop-install', build_identity_args, '--domain', domain, cargo.full_path(), root_manifest, 'superloop-install', 'superloop-install', '@OUTPUT0@'],
-  build_by_default: true,
-  install: true,
-  install_dir: [get_option('bindir'), get_option('datadir') / 'superloop' / 'build-records'],
-)
-pkg_superloop_install_sync_outputs += pkg_superloop_install_sync_rulebook_install
-
 page_dir = get_option('datadir') / 'superloop-tools' / 'docs'
 page_release = release_tag == '' ? 'unreleased' : release_tag
 page_state = 'unknown'
@@ -54,7 +41,8 @@ endif
 custom_target(
   'installed-pages',
   output: 'INDEX.md',
-  command: [pkg_superloop_install_sync_rulebook_install[0], 'pages',
+  depends: staged['superloop-install'],
+  command: [find_program('env'), staged['superloop-install'][0].full_path(), 'pages',
     '--installed', meson.project_build_root() / 'meson-info' / 'intro-installed.json',
     '--source-root', meson.project_source_root(),
     '--directory', get_option('prefix') / page_dir,
@@ -68,7 +56,7 @@ custom_target(
 )
 
 dependency_ledger += ['''
-{"kind":"program","identity":"bin/superloop-install","output":"packages/superloop-install/superloop-install","package":"superloop-install","version_authority":"packages/superloop-install/Cargo.toml","form":"rust","installation_class":"bin","cargo_binary":"superloop-install"}
+{"kind":"program","identity":"bin/superloop-install","output":"superloop-install","package":"superloop-install","version_authority":"packages/superloop-install/Cargo.toml","form":"rust","installation_class":"bin","cargo_binary":"superloop-install"}
 ''']
 
 dependency_ledger += ['''

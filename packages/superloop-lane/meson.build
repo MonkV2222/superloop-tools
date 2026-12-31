@@ -210,65 +210,9 @@ pkg_superloop_lane_install = files('data/Containerfile', 'data/box-init', 'data/
 pkg_superloop_lane_excluded_rust = []
 pkg_superloop_lane_excluded_prose = []
 pkg_superloop_lane_excluded_toml = []
-pkg_superloop_lane_sync_outputs = []
 
 install_data(pkg_superloop_lane_install + pkg_superloop_lane_toml + files('data/worker-AGENTS.md'), install_dir: get_option('datadir') / 'superloop' / 'lane')
 lane_source_commit = tools_source_commit
-
-pkg_superloop_lane_sync_superloop_lane = custom_target(
-  'sync-superloop-lane',
-  output: ['superloop-lane', 'superloop-lane.build.json'],
-  input: workspace_build,
-  command: [find_program('env'), workspace_sync, '--artifact', meson.project_build_root() / 'cargo-superloop-lane', build_identity_args, '--domain', domain, cargo.full_path(), root_manifest, 'superloop-lane', 'superloop-lane', '@OUTPUT0@'],
-  build_by_default: true,
-  install: true,
-  install_dir: [get_option('bindir'), get_option('datadir') / 'superloop' / 'build-records'],
-)
-pkg_superloop_lane_sync_outputs += pkg_superloop_lane_sync_superloop_lane
-
-pkg_superloop_lane_sync_proxy = custom_target(
-  'sync-superloop-lane-vendor-proxy',
-  output: ['vendor-proxy', 'vendor-proxy.build.json'],
-  input: workspace_build,
-  command: [find_program('env'), workspace_sync, '--artifact', meson.project_build_root() / 'cargo-superloop-lane-vendor-proxy', build_identity_args, '--domain', domain, cargo.full_path(), root_manifest, 'superloop-lane', 'superloop-lane-vendor-proxy', '@OUTPUT0@'],
-  build_by_default: true,
-  install: true,
-  install_dir: [get_option('libexecdir') / 'superloop', get_option('datadir') / 'superloop' / 'build-records'],
-)
-pkg_superloop_lane_sync_outputs += pkg_superloop_lane_sync_proxy
-
-pkg_superloop_lane_sync_stub = custom_target(
-  'sync-superloop-lane-door-ssh',
-  output: ['door-ssh', 'door-ssh.build.json'],
-  input: workspace_build,
-  command: [find_program('env'), workspace_sync, '--artifact', meson.project_build_root() / 'cargo-superloop-lane-door-ssh', build_identity_args, '--domain', domain, cargo.full_path(), root_manifest, 'superloop-lane', 'superloop-lane-door-ssh', '@OUTPUT0@'],
-  build_by_default: true,
-  install: true,
-  install_dir: [get_option('libexecdir') / 'superloop', get_option('datadir') / 'superloop' / 'build-records'],
-)
-pkg_superloop_lane_sync_outputs += pkg_superloop_lane_sync_stub
-
-pkg_superloop_lane_sync_service = custom_target(
-  'sync-superloop-lane-door-service',
-  output: ['door-service', 'door-service.build.json'],
-  input: workspace_build,
-  command: [find_program('env'), workspace_sync, '--artifact', meson.project_build_root() / 'cargo-superloop-lane-door-service', build_identity_args, '--domain', domain, cargo.full_path(), root_manifest, 'superloop-lane', 'superloop-lane-door-service', '@OUTPUT0@'],
-  build_by_default: true,
-  install: true,
-  install_dir: [get_option('libexecdir') / 'superloop', get_option('datadir') / 'superloop' / 'build-records'],
-)
-pkg_superloop_lane_sync_outputs += pkg_superloop_lane_sync_service
-
-pkg_superloop_lane_sync_node_exec = custom_target(
-  'sync-superloop-lane-node-exec',
-  output: ['superloop-lane-node-exec', 'superloop-lane-node-exec.build.json'],
-  input: workspace_build,
-  command: [find_program('env'), workspace_sync, '--artifact', meson.project_build_root() / 'cargo-superloop-lane-node-exec', build_identity_args, '--domain', domain, cargo.full_path(), root_manifest, 'superloop-lane', 'superloop-lane-node-exec', '@OUTPUT0@'],
-  build_by_default: true,
-  install: true,
-  install_dir: [get_option('libexecdir') / 'superloop', get_option('datadir') / 'superloop' / 'build-records'],
-)
-pkg_superloop_lane_sync_outputs += pkg_superloop_lane_sync_node_exec
 
 pkg_superloop_lane_rust += files(
   'src/driver/agy/entry.rs',
@@ -315,15 +259,15 @@ pkg_superloop_lane_prose += files(
 )
 
 dependency_ledger += ['''
-{"kind":"program","identity":"bin/superloop-lane","output":"packages/superloop-lane/superloop-lane","package":"superloop-lane","version_authority":"packages/superloop-lane/Cargo.toml","form":"rust","installation_class":"bin","cargo_binary":"superloop-lane"}
-{"kind":"program","identity":"libexec/vendor-proxy","output":"packages/superloop-lane/vendor-proxy","package":"superloop-lane","version_authority":"packages/superloop-lane/Cargo.toml","form":"rust","installation_class":"libexec","cargo_binary":"superloop-lane-vendor-proxy"}
-{"kind":"program","identity":"libexec/door-ssh","output":"packages/superloop-lane/door-ssh","package":"superloop-lane","version_authority":"packages/superloop-lane/Cargo.toml","form":"rust","installation_class":"libexec","cargo_binary":"superloop-lane-door-ssh"}
-{"kind":"program","identity":"libexec/door-service","output":"packages/superloop-lane/door-service","package":"superloop-lane","version_authority":"packages/superloop-lane/Cargo.toml","form":"rust","installation_class":"libexec","cargo_binary":"superloop-lane-door-service"}
-{"kind":"program","identity":"libexec/superloop-lane-node-exec","output":"packages/superloop-lane/superloop-lane-node-exec","package":"superloop-lane","version_authority":"packages/superloop-lane/Cargo.toml","form":"rust","installation_class":"libexec","cargo_binary":"superloop-lane-node-exec"}
+{"kind":"program","identity":"bin/superloop-lane","output":"superloop-lane","package":"superloop-lane","version_authority":"packages/superloop-lane/Cargo.toml","form":"rust","installation_class":"bin","cargo_binary":"superloop-lane"}
+{"kind":"program","identity":"libexec/vendor-proxy","output":"vendor-proxy","package":"superloop-lane","version_authority":"packages/superloop-lane/Cargo.toml","form":"rust","installation_class":"libexec","cargo_binary":"superloop-lane-vendor-proxy"}
+{"kind":"program","identity":"libexec/door-ssh","output":"door-ssh","package":"superloop-lane","version_authority":"packages/superloop-lane/Cargo.toml","form":"rust","installation_class":"libexec","cargo_binary":"superloop-lane-door-ssh"}
+{"kind":"program","identity":"libexec/door-service","output":"door-service","package":"superloop-lane","version_authority":"packages/superloop-lane/Cargo.toml","form":"rust","installation_class":"libexec","cargo_binary":"superloop-lane-door-service"}
+{"kind":"program","identity":"libexec/superloop-lane-node-exec","output":"superloop-lane-node-exec","package":"superloop-lane","version_authority":"packages/superloop-lane/Cargo.toml","form":"rust","installation_class":"libexec","cargo_binary":"superloop-lane-node-exec"}
 ''']
 
 # Scan the entire workspace release inventory, a superset of lane-linked binaries.
-# The inventory comes from workspace.py and is shared with artifact staging.
+# The program table supplies both this inventory and the staging targets.
 # Allow time for Cargo to rebuild the unit-test positive control under load.
 test('lane-release-fixture-admission-absent', python,
   args: ['-I', files('tests/test_release_admission.py'), '--root', meson.project_source_root(),

@@ -102,5 +102,3 @@ pkg_loop_home_excluded_rust = []
 pkg_loop_home_excluded_prose = []
 
 pkg_loop_home_excluded_toml = []
-
-pkg_loop_home_sync_outputs = []

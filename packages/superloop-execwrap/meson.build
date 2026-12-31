@@ -18,5 +18,3 @@ pkg_superloop_execwrap_excluded_rust = []
 pkg_superloop_execwrap_excluded_prose = []
 
 pkg_superloop_execwrap_excluded_toml = []
-
-pkg_superloop_execwrap_sync_outputs = []

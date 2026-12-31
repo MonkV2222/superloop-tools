@@ -29,19 +29,6 @@ pkg_build_sync_excluded_prose = []
 
 pkg_build_sync_excluded_toml = []
 
-pkg_build_sync_sync_outputs = []
-
-pkg_build_sync_sync_build_sync = custom_target(
-  'sync-build-sync',
-  output: ['build-sync', 'build-sync.build.json'],
-  input: workspace_build,
-  command: [find_program('env'), workspace_sync, '--artifact', meson.project_build_root() / 'cargo-build-sync', build_identity_args, '--domain', domain, cargo.full_path(), root_manifest, 'build-sync', 'build-sync', '@OUTPUT0@'],
-  build_by_default: true,
-  install: true,
-  install_dir: [get_option('libexecdir') / 'superloop', get_option('datadir') / 'superloop' / 'build-records'],
-)
-pkg_build_sync_sync_outputs += pkg_build_sync_sync_build_sync
-
 dependency_ledger += ['''
-{"kind":"program","identity":"libexec/build-sync","output":"packages/build-sync/build-sync","package":"build-sync","version_authority":"packages/build-sync/Cargo.toml","form":"rust","installation_class":"libexec","cargo_binary":"build-sync"}
+{"kind":"program","identity":"libexec/build-sync","output":"build-sync","package":"build-sync","version_authority":"packages/build-sync/Cargo.toml","form":"rust","installation_class":"libexec","cargo_binary":"build-sync"}
 ''']
