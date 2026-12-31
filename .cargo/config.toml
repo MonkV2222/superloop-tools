@@ -2,5 +2,6 @@
 global-min-publish-age = "7 days"
 
 [resolver]
+# Select the newest eligible versions. The Rust 1.90 consumer reports any compiler mismatch.
 incompatible-rust-versions = "allow"
 incompatible-publish-age = "deny"

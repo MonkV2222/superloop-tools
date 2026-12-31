@@ -47,7 +47,8 @@ def run(argv, cwd, env=None):
     if (result.returncode and env and env.get('RUSTUP_TOOLCHAIN') == '1.90.0'
             and 'requires rustc' in result.stderr):
         raise SystemExit('A dependency in the shared lock requires a newer compiler than Rust 1.90.0.\n'
-                         + result.stderr)
+                         'Hold that crate in Cargo.toml as CONTRIBUTING.md describes, or raise '
+                         'rust-version and this check together.\n' + result.stderr)
     assert result.returncode == 0, result.stdout + result.stderr
     return result.stdout
 
@@ -384,6 +385,19 @@ def git_consumer(proof, published, name, dependency_kind, rust_source, toolchain
 
 
 def shared_acceptance(proof):
+    with battery('shared-compiler-refusal'):
+        probe = proof / 'newer'
+        (probe / 'src').mkdir(parents=True)
+        (probe / 'src/lib.rs').touch()
+        (probe / 'Cargo.toml').write_text(
+            '[package]\nname = "newer"\nversion = "0.1.0"\nedition = "2024"\n'
+            'rust-version = "1.91"\n[workspace]\n')
+        try:
+            run([args.cargo, 'build', '--offline'], probe, dict(os.environ, RUSTUP_TOOLCHAIN='1.90.0'))
+        except SystemExit as error:
+            assert 'newer compiler' in str(error) and 'requires rustc 1.91' in str(error), error
+        else:
+            raise AssertionError('Rust 1.90.0 accepted a package that needs 1.91')
     with battery('shared-cut-and-fidelity'):
         source, tag = shared_source(proof)
         first, second = proof / 'shared-first', proof / 'shared-second'
