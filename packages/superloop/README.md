@@ -43,3 +43,5 @@ The built-binary acceptance uses `tests/command_door.py` for the public door exe
 Set Meson's `loop_registry` option to the trusted registry at install. Its install script generates `LOOP-gpg` and `LOOP-ssh` in `libexec/superloop`, copies the root's bytes exactly, and reports unchanged copies on a second invocation. `DESTDIR` contains every generated destination. Bridge argv0 dispatch precedes `--version` and ordinary argument parsing.
 
 The live switch belongs to the orchestrator: move entry callers to `superloop enter`, registry readers to `superloop show`, signing and SSH settings to the generated private bridges, account callers to `superloop account`, and session toggles to the public root. Read back hook registrations and drain old sessions before retiring the old entry, bridges and hook paths. The version is one advance for the entire unreleased lane, not another advance at import.
+
+`superloop` writes the direct command journal and reads it back when it resumes a command.

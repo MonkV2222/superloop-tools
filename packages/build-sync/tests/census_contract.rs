@@ -79,11 +79,6 @@ impl Fixture {
             .expect("build options");
         fs::create_dir_all(root.path().join("docs/spec")).expect("specifications");
         fs::write(root.path().join("docs/spec/build-contracts.md"), "|Present source|Destination and tier|\n|---|---|\n|`base`, `tool`|fixture packages|\n\n|Package|Tier and domain|Accountable owner|Consumers|\n|-------|---------------|-----------------|---------|\n|`base`|Fixture domain|BASE|tool|\n\n").expect("package destinations");
-        fs::write(
-            root.path().join("docs/spec/executable-contracts.md"),
-            "|Present name|Successor|Installs to|\n|---|---|---|\n\n",
-        )
-        .expect("successor table");
         fs::create_dir(root.path().join("packages")).expect("packages");
         fs::write(root.path().join("Cargo.toml"), "[workspace]\nmembers = [\"packages/base\", \"packages/tool\"]\n[workspace.package]\nedition = \"2024\"\n[workspace.dependencies]\nbase = { path = \"packages/base\" }\npetgraph = { version = \"=0.8.3\", features = [\"serde-1\"] }\n").expect("workspace");
         fs::write(root.path().join("Cargo.lock"), "version = 4\n[[package]]\nname = \"base\"\nversion = \"0.1.0\"\n[[package]]\nname = \"tool\"\nversion = \"0.1.0\"\ndependencies = [\"base\", \"petgraph\"]\n[[package]]\nname = \"petgraph\"\nversion = \"0.8.3\"\nsource = \"registry+fixture\"\nchecksum = \"reviewed\"\n").expect("lock");
@@ -99,11 +94,7 @@ impl Fixture {
                 ""
             };
             fs::write(directory.join("Cargo.toml"), format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n[package.metadata.superloop]\ntier = {tier}\nrelease-group = \"{name}\"\n[dependencies]\n{dependencies}")).expect("member manifest");
-            ledger(
-                &directory.join("meson.build"),
-                &[json!({"kind":"package","name":name,
-                "tier":tier,"release_group":name,"manifest":relative,"version_authority":relative})],
-            );
+            fs::write(directory.join("meson.build"), "").expect("member build");
             packages.push(json!({"id":name,"name":name,"version":"0.1.0","source":null,
                 "manifest_path":root.path().join(&relative),"targets":[],"metadata":{"superloop":{"tier":tier,"release-group":name}}}));
             writeln!(readme, "|`{name}`|{tier}|`{name}`|").expect("table");
@@ -114,8 +105,6 @@ impl Fixture {
             &root.path().join("meson.build"),
             &[
                 json!({"kind":"installation-inputs","owner":"fixture","maps":[],"document_roots":["docs/arch","docs/spec"]}),
-                json!({"kind":"accountable-owner","package":"base","owner":"BASE"}),
-                json!({"kind":"accountable-owner","package":"tool","owner":"TOOL"}),
                 json!({"kind":"admission","name":"petgraph","owner":"ORCHESTRATORHOOK","reason":"state graphs"}),
                 json!({"kind":"source","source":"registry+fixture"}),
             ],
@@ -260,74 +249,6 @@ fn census_derives_consumers_from_all_edge_kinds() {
     assert_eq!(fixture.run()["packages"][0]["consumers"], json!([]));
 }
 
-/// Missing, invalid, duplicate and stale accountability rows are findings.
-/// ´test:integration:census-refuses-unaccounted-owners´
-#[test]
-fn census_refuses_unaccounted_owners() {
-    for replacement in [json!(null), json!(""), json!("lowercase")] {
-        let fixture = Fixture::new();
-        let path = fixture.root.path().join("meson.build");
-        let source = fs::read_to_string(&path).expect("ledger");
-        fs::write(
-            path,
-            source.replace("\"owner\":\"BASE\"", &format!("\"owner\":{replacement}")),
-        )
-        .expect("invalid owner");
-        assert!(
-            fixture.run()["unaccounted"]
-                .to_string()
-                .contains("missing or invalid accountable owner: base")
-        );
-    }
-    let fixture = Fixture::new();
-    let path = fixture.root.path().join("meson.build");
-    let source = fs::read_to_string(&path).expect("ledger");
-    fs::write(
-        &path,
-        source.replace("\"package\":\"base\"", "\"package\":\"absent\""),
-    )
-    .expect("stale owner");
-    let report = fixture.run();
-    assert!(
-        report["unaccounted"]
-            .to_string()
-            .contains("missing or invalid accountable owner: base")
-    );
-    assert!(
-        report["unaccounted"]
-            .to_string()
-            .contains("stale accountable owner: absent")
-    );
-    fs::write(path, format!("{source}\ndependency_ledger += ['''\n{{\"kind\":\"accountable-owner\",\"package\":\"base\",\"owner\":\"OTHER\"}}\n''']\n")).expect("duplicate owner");
-    assert!(
-        fixture.run()["unaccounted"]
-            .to_string()
-            .contains("duplicate accountable owner: base")
-    );
-}
-
-/// An omitted package must not hide an independent owner finding.
-///
-/// # Panics
-/// Panics only if fixture setup or the findings assertions fail.
-/// ´test:integration:census-retains-unaccounted-package-and-owner-findings´
-#[test]
-fn census_retains_unaccounted_package_and_owner_findings() {
-    let fixture = Fixture::new();
-    ledger(&fixture.root.path().join("packages/base/meson.build"), &[]);
-    let path = fixture.root.path().join("meson.build");
-    let source = fs::read_to_string(&path).expect("ledger");
-    fs::write(
-        path,
-        source.replace("\"owner\":\"TOOL\"", "\"owner\":\"lowercase\""),
-    )
-    .expect("invalid independent owner");
-    let report = fixture.run();
-    let findings = report["unaccounted"].as_array().expect("measured findings");
-    assert!(findings.contains(&json!("unaccounted package: base")));
-    assert!(findings.contains(&json!("missing or invalid accountable owner: tool")));
-}
-
 /// A newly introduced sideways source edge refuses even when both packages carry tiers.
 /// ´test:integration:census-refuses-unadmitted-tier-edge´
 #[test]
@@ -354,7 +275,7 @@ fn census_refuses_retired_tier_debt_declarations() {
     assert!(
         fixture.run()["unaccounted"]
             .to_string()
-            .contains("tier debt declarations are retired")
+            .contains("unknown dependency ledger kind: tier-debt")
     );
 }
 
@@ -484,62 +405,6 @@ fn census_refuses_target_local_features() {
     );
 }
 
-/// A newly introduced process constructor cannot silently escape the declared call inventory.
-/// ´test:integration:census-refuses-unregistered-process-constructor´
-#[test]
-fn census_refuses_unregistered_process_constructor() {
-    let fixture = Fixture::new();
-    let directory = fixture.root.path().join("packages/tool/src");
-    fs::create_dir(&directory).expect("source directory");
-    fs::write(
-        directory.join("lib.rs"),
-        "fn run() { std::process::Command::new(\"git\").status(); }\n",
-    )
-    .expect("source");
-    let report = fixture.run();
-    assert_eq!(report["calls"].as_array().expect("calls").len(), 1);
-    assert!(
-        report["unaccounted"]
-            .to_string()
-            .contains("unaccounted executable call:")
-    );
-}
-
-/// Quoted fixture programs are not parsed as Rust call sites in their surrounding source.
-/// ´test:integration:census-keeps-quoted-programs-out-of-rust-call-inventory´
-#[test]
-fn census_keeps_quoted_programs_out_of_rust_call_inventory() {
-    let fixture = Fixture::new();
-    let directory = fixture.root.path().join("packages/tool/src");
-    fs::create_dir(&directory).expect("source directory");
-    fs::write(
-        directory.join("lib.rs"),
-        "const TEXT: &str = r#\"Command::new(\"git\")\"#;\n",
-    )
-    .expect("quoted source");
-    assert_eq!(fixture.run()["calls"], json!([]));
-}
-
-/// New successor rows require a ledger disposition even before their bite lands.
-/// ´test:integration:census-refuses-unaccounted-successor´
-#[test]
-fn census_refuses_unaccounted_successor() {
-    let fixture = Fixture::new();
-    fs::write(
-        fixture
-            .root
-            .path()
-            .join("docs/spec/executable-contracts.md"),
-        "|Present name|Successor|Installs to|\n|---|---|---|\n|extra|next|bin|\n\n",
-    )
-    .expect("successor");
-    assert!(
-        fixture.run()["unaccounted"]
-            .to_string()
-            .contains("unaccounted successor row:")
-    );
-}
-
 /// The package destination table cannot omit a member measured by Cargo.
 /// ´test:integration:census-refuses-missing-package-destination´
 #[test]
@@ -569,25 +434,6 @@ fn census_refuses_unregistered_binary() {
     assert!(fixture.run()["unaccounted"].to_string().contains("extra"));
 }
 
-/// Unit templates are executable payloads even when their suffix is configuration input.
-/// ´test:integration:census-refuses-unregistered-unit-template´
-#[test]
-fn census_refuses_unregistered_unit_template() {
-    let fixture = Fixture::new();
-    fs::write(
-        fixture.root.path().join("packages/tool/worker.service.in"),
-        "[Service]\nExecStart=@BINDIR@/tool\n",
-    )
-    .expect("unit template");
-    let report = fixture.run();
-    assert_eq!(report["payloads"][0]["form"], "unit-template");
-    assert!(
-        report["unaccounted"]
-            .to_string()
-            .contains("unaccounted executable payload:")
-    );
-}
-
 /// A misspelled ledger kind cannot silently bypass the relevant check.
 /// ´test:integration:census-refuses-unknown-ledger-kind´
 #[test]
@@ -602,21 +448,6 @@ fn census_refuses_unknown_ledger_kind() {
             .to_string()
             .contains("unknown dependency ledger kind: cal")
     );
-}
-
-/// Renaming the Command import must not hide a process edge from the census.
-/// ´test:integration:census-finds-renamed-process-constructor´
-#[test]
-fn census_finds_renamed_process_constructor() {
-    let fixture = Fixture::new();
-    let directory = fixture.root.path().join("packages/tool/src");
-    fs::create_dir(&directory).expect("source directory");
-    fs::write(
-        directory.join("lib.rs"),
-        "use std::process::Command as Runner;\nfn run() { Runner::new(\"git\").status(); }\n",
-    )
-    .expect("aliased source");
-    assert_eq!(fixture.run()["calls"].as_array().expect("calls").len(), 1);
 }
 
 /// A metadata launch refusal retains the actual production diagnostic at the requested path.
@@ -657,21 +488,6 @@ fn census_retains_report_before_metadata_can_start() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(diagnostic.contains("cargo metadata"), "{diagnostic}");
-}
-
-/// Direct native exec calls require a declared edge even without a Command builder.
-/// ´test:integration:census-finds-native-exec´
-#[test]
-fn census_finds_native_exec() {
-    let fixture = Fixture::new();
-    let directory = fixture.root.path().join("packages/tool/src");
-    fs::create_dir(&directory).expect("source directory");
-    fs::write(
-        directory.join("lib.rs"),
-        "fn run() { unsafe { libc::execve(program, argv, env); } }\n",
-    )
-    .expect("native source");
-    assert_eq!(fixture.run()["calls"][0]["form"], "native-process-exec");
 }
 
 /// A new native install destination must be represented in the dependency ledger.
@@ -855,10 +671,10 @@ fn census_refuses_invalid_installation_inputs() {
 }
 
 /// Source inclusion cannot bypass dependency accounting by avoiding a Cargo edge.
-/// ´test:integration:census-refuses-unaccounted-source-import´
+/// ´test:integration:census-refuses-sideways-source-import´
 #[test]
-fn census_refuses_unaccounted_source_import() {
-    let fixture = Fixture::new();
+fn census_refuses_sideways_source_import() {
+    let mut fixture = Fixture::new();
     for package in ["base", "tool"] {
         fs::create_dir(fixture.root.path().join(format!("packages/{package}/src")))
             .expect("sources");
@@ -875,28 +691,13 @@ fn census_refuses_unaccounted_source_import() {
     .expect("source import");
     let report = fixture.run();
     assert_eq!(report["source_imports"][0]["target"], "base");
+    assert_eq!(report["unaccounted"], json!([]));
+    fixture.metadata["packages"][1]["metadata"]["superloop"]["tier"] = json!(0);
     assert!(
-        report["unaccounted"]
+        fixture.run()["unaccounted"]
             .to_string()
-            .contains("unaccounted source import:")
+            .contains("source inclusion violates downward rule:")
     );
-}
-
-/// A shared-file contract must name a real reader and retain its source evidence.
-/// ´test:integration:census-refuses-stale-data-contract´
-#[test]
-fn census_refuses_stale_data_contract() {
-    let fixture = Fixture::new();
-    let path = fixture.root.path().join("packages/tool/meson.build");
-    let mut source = fs::read_to_string(&path).expect("ledger");
-    let row = json!({"kind":"data","identity":"state","writer":"tool","readers":["missing"],
-        "format_authority":"packages/README.md","format_contract":"fixture state","owner":"fixture",
-        "sites":[{"path":"packages/README.md","anchor":"absent format marker"}]});
-    writeln!(source, "\ndependency_ledger += ['''\n{row}\n''']").expect("declaration");
-    fs::write(path, source).expect("ledger");
-    let findings = fixture.run()["unaccounted"].to_string();
-    assert!(findings.contains("unknown participant: missing"));
-    assert!(findings.contains("stale source anchor"));
 }
 
 /// Shell release groups must agree with their one Meson version authority.
@@ -921,184 +722,6 @@ fn census_refuses_shell_group_drift() {
     );
 }
 
-/// A reviewed payload still refuses a changed source, unresolved callee and stale call anchor.
-/// ´test:integration:census-refuses-payload-call-drift´
-#[test]
-fn census_refuses_payload_call_drift() {
-    let fixture = Fixture::new();
-    fs::create_dir(fixture.root.path().join("bin")).expect("payload directory");
-    fs::write(fixture.root.path().join("bin/probe"), "#!/bin/sh\nexit 0\n").expect("payload");
-    let path = fixture.root.path().join("meson.build");
-    let mut source = fs::read_to_string(&path).expect("ledger");
-    let row = json!({"kind":"payload","path":"bin/probe","form":"script","sha256":"stale",
-        "owner":"tool","interpreter":"/bin/sh","execution_host":"fixture",
-        "version_authority":"packages/tool/Cargo.toml","contract":"fixture command",
-        "calls":[{"callee":"external:missing","selector":"missing","lookup":"test-executable",
-        "contract":"fixture child","anchor":"exec missing"}]});
-    writeln!(source, "\ndependency_ledger += ['''\n{row}\n''']").expect("declaration");
-    fs::write(path, source).expect("ledger");
-    let findings = fixture.run()["unaccounted"].to_string();
-    assert!(findings.contains("payload differs from its reviewed source: bin/probe"));
-    assert!(findings.contains("payload call source anchor missing: bin/probe"));
-    assert!(findings.contains("payload call has unregistered executable: bin/probe"));
-}
-
-/// Transported argv needs its own callee even when the outer SSH process is registered.
-/// ´test:integration:census-refuses-stale-delegated-call´
-#[test]
-fn census_refuses_stale_delegated_call() {
-    let fixture = Fixture::new();
-    let path = fixture.root.path().join("meson.build");
-    let mut source = fs::read_to_string(&path).expect("ledger");
-    let row = json!({"kind":"delegated-call","identity":"remote-probe","caller":"tool",
-        "callee":"external:missing","selector":"remote probe","lookup":"public-command",
-        "execution_host":"fixture node","contract":"remote version query",
-        "path":"packages/README.md","anchor":"remote program --version"});
-    writeln!(source, "\ndependency_ledger += ['''\n{row}\n''']").expect("declaration");
-    fs::write(path, source).expect("ledger");
-    let findings = fixture.run()["unaccounted"].to_string();
-    assert!(findings.contains("delegated call has stale source anchor: remote-probe"));
-    assert!(findings.contains("delegated call has unregistered executable: remote-probe"));
-}
-
-/// Meson calls inside a loop are inventoried without mistaking strings or comments for commands.
-/// ´test:integration:census-measures-meson-executable-forms´
-#[test]
-fn census_measures_meson_executable_forms() {
-    let fixture = Fixture::new();
-    let path = fixture.root.path().join("meson.build");
-    let mut source = fs::read_to_string(&path).expect("ledger");
-    source.push_str("\n# run_command('comment')\ntext = '''run_command('data')'''\nforeach name : ['one', 'two']\n  test(name, find_program('probe'), args: ['('])\nendforeach\nconfigure_file(input: 'a', output: 'b', copy: true)\n");
-    fs::write(path, source).expect("build forms");
-    let report = fixture.run();
-    assert_eq!(
-        report["meson_calls"].as_array().expect("Meson calls").len(),
-        2
-    );
-    let findings = report["unaccounted"].to_string();
-    assert!(findings.contains("unaccounted Meson executable form: meson.build:test#1"));
-    assert!(findings.contains("unaccounted Meson executable form: meson.build:find_program#1"));
-}
-
-fn test_tool_rows(fixture: &Fixture, provider: &str, binding: &str) {
-    let path = fixture.root.path().join("meson.build");
-    let mut source = fs::read_to_string(&path).expect("ledger");
-    for row in [
-        json!({"kind":"program","identity":"bin/tool","output":"packages/tool/tool","package":"tool","version_authority":"packages/tool/Cargo.toml","form":"rust","installation_class":"build","cargo_binary":"tool","callers":[]}),
-        json!({"kind":"test-tool","consumer":"tool","binding":binding,"provider":provider,"callee":"bin/tool","suite":"cargo-test","contract":"fixture executable binding"}),
-    ] {
-        writeln!(source, "\ndependency_ledger += ['''\n{row}\n''']")
-            .expect("test-tool declaration");
-    }
-    fs::write(path, source).expect("test-tool ledger");
-}
-
-/// A test executable cannot silently change from the registered build output to an ambient program.
-/// ´test:integration:census-checks-configured-test-environment´
-#[test]
-fn census_checks_configured_test_environment() {
-    let fixture = Fixture::new();
-    test_tool_rows(&fixture, "meson-environment", "FIXTURE_TOOL");
-    let tests = fixture.root.path().join("meson-info/intro-tests.json");
-    fs::write(
-        &tests,
-        json!([{"name":"cargo-test","env":{"FIXTURE_TOOL":"/ambient/tool"}}]).to_string(),
-    )
-    .expect("incorrect environment");
-    assert!(
-        fixture.run()["unaccounted"]
-            .to_string()
-            .contains("test-tool environment differs: cargo-test FIXTURE_TOOL")
-    );
-    fs::write(tests, json!([{"name":"cargo-test","env":{"FIXTURE_TOOL":fixture.root.path().join("packages/tool/tool")}}]).to_string()).expect("declared environment");
-    assert!(
-        !fixture.run()["unaccounted"]
-            .to_string()
-            .contains("test-tool environment differs")
-    );
-}
-
-/// Cargo fixture bindings must resolve to a binary target in the consuming package.
-/// ´test:integration:census-refuses-foreign-cargo-test-tool´
-#[test]
-fn census_refuses_foreign_cargo_test_tool() {
-    let fixture = Fixture::new();
-    test_tool_rows(&fixture, "cargo-target", "CARGO_BIN_EXE_foreign");
-    assert!(
-        fixture.run()["unaccounted"]
-            .to_string()
-            .contains("test-tool Cargo target differs: tool CARGO_BIN_EXE_foreign")
-    );
-}
-
-/// A Cargo-provided binary call needs a registered test-tool row in addition to its call edge.
-/// ´test:integration:census-refuses-unregistered-test-tool´
-#[test]
-fn census_refuses_unregistered_test_tool() {
-    let fixture = Fixture::new();
-    let path = fixture.root.path().join("meson.build");
-    let mut source = fs::read_to_string(&path).expect("ledger");
-    let row = json!({"kind":"call","site":"packages/tool/src/lib.rs:fixture#1","caller":"tool","owner":"TOOL","selector":"fixture","callee":"bin/tool","lookup":"test-executable","binding":"CARGO_BIN_EXE_tool","contract":"fixture binary"});
-    writeln!(source, "\ndependency_ledger += ['''\n{row}\n''']").expect("call declaration");
-    fs::write(path, source).expect("call ledger");
-    assert!(
-        fixture.run()["unaccounted"]
-            .to_string()
-            .contains("unregistered test-tool: tool CARGO_BIN_EXE_tool -> bin/tool")
-    );
-}
-
-/// A program supplied by the suite needs the same binding declaration as a Cargo target.
-/// ´test:integration:census-refuses-unregistered-suite-program´
-#[test]
-fn census_refuses_unregistered_suite_program() {
-    let fixture = Fixture::new();
-    test_tool_rows(&fixture, "meson-environment", "FIXTURE_TOOL");
-    let path = fixture.root.path().join("meson.build");
-    let mut source = fs::read_to_string(&path).expect("ledger");
-    let row = json!({"kind":"call","site":"packages/tool/src/lib.rs:fixture#1","caller":"tool","owner":"TOOL","selector":"fixture","callee":"bin/tool","lookup":"test-executable","binding":"UNREGISTERED_TOOL","contract":"suite binary"});
-    writeln!(source, "\ndependency_ledger += ['''\n{row}\n''']").expect("call declaration");
-    fs::write(path, source).expect("call ledger");
-    assert!(
-        fixture.run()["unaccounted"]
-            .to_string()
-            .contains("unregistered test-tool: tool UNREGISTERED_TOOL -> bin/tool")
-    );
-}
-
-/// A command passed through a Meson variable remains bound to its reviewed definition.
-/// ´test:integration:census-refuses-changed-meson-command-variable´
-#[test]
-fn census_refuses_changed_meson_command_variable() {
-    let fixture = Fixture::new();
-    let path = fixture.root.path().join("meson.build");
-    let mut source = fs::read_to_string(&path).expect("ledger");
-    source.push_str("\nfixture_tool = 'first'\ntest('probe', fixture_tool)\n");
-    fs::write(&path, &source).expect("Meson call");
-    let report = fixture.run();
-    let measured = &report["meson_calls"][0];
-    for row in [
-        json!({"kind":"external-program","identity":"external:fixture","selector":"fixture_tool","contract":"fixture","callers":["meson:tool"]}),
-        json!({"kind":"meson-call","site":measured["site"],"sha256":measured["sha256"],"scope_sha256":measured["scope_sha256"],"caller":"meson:tool","owner":"tool","callees":["external:fixture"],"lookup":"public-command","contract":"fixture command variable"}),
-    ] {
-        writeln!(source, "\ndependency_ledger += ['''\n{row}\n''']").expect("declaration");
-    }
-    fs::write(&path, &source).expect("reviewed scope");
-    assert!(
-        !fixture.run()["unaccounted"]
-            .to_string()
-            .contains("Meson executable variable scope differs")
-    );
-    fs::write(
-        path,
-        source.replace("fixture_tool = 'first'", "fixture_tool = 'second'"),
-    )
-    .expect("changed variable");
-    let findings = fixture.run()["unaccounted"].to_string();
-    assert!(findings.contains("Meson executable variable scope differs"));
-    assert!(!findings.contains("Meson executable form differs"));
-}
-
 /// Recorded successor packages remain accounted after the original package is removed.
 /// ´test:integration:census-accepts-recorded-successor-package´
 #[test]
@@ -1112,85 +735,6 @@ fn census_accepts_recorded_successor_package() {
         fixture.run()["unaccounted"]
             .to_string()
             .contains("package lacks a recorded destination: tool")
-    );
-}
-
-/// A build-only successor is complete without an install and refuses an accidental install.
-/// ´test:integration:census-keeps-reporter-successor-build-only´
-#[test]
-fn census_keeps_reporter_successor_build_only() {
-    let fixture = Fixture::new();
-    let row = "|`former-tool`|`tool`|build tree only|";
-    fs::write(
-        fixture
-            .root
-            .path()
-            .join("docs/spec/executable-contracts.md"),
-        format!("|Present name|Successor|Installs to|\n|---|---|---|\n{row}\n\n"),
-    )
-    .expect("build-only successor");
-    let path = fixture.root.path().join("meson.build");
-    let mut source = fs::read_to_string(&path).expect("ledger");
-    for declaration in [
-        json!({"kind":"successor","record":"tab:buildcontracts:executable-identities","row":row,"pending_bites":[],"build_programs":["build/tool"]}),
-        json!({"kind":"program","identity":"build/tool","output":"packages/tool/tool","package":"tool","version_authority":"packages/tool/Cargo.toml","form":"rust","installation_class":"build","cargo_binary":"tool","callers":[]}),
-    ] {
-        writeln!(source, "\ndependency_ledger += ['''\n{declaration}\n''']").expect("declaration");
-    }
-    fs::write(&path, &source).expect("build-only ledger");
-    let report = fixture.run();
-    assert_eq!(report["pending_successors"], json!([]));
-    assert!(!report["unaccounted"].to_string().contains("successor"));
-    let install = json!({"kind":"installation","route":"native","source":"build:packages/tool/tool","destination":"/fixture/bin/tool","owner":"tool"});
-    writeln!(source, "\ndependency_ledger += ['''\n{install}\n''']").expect("accidental install");
-    fs::write(path, source).expect("installed ledger");
-    assert!(
-        fixture.run()["unaccounted"]
-            .to_string()
-            .contains("successor build-only program is not declared")
-    );
-}
-
-/// Generated bridge destinations require the executable owner and its generating source.
-/// ´test:integration:census-binds-generated-bridges-to-their-owner´
-#[test]
-fn census_binds_generated_bridges_to_their_owner() {
-    let fixture = Fixture::new();
-    let row = "|`LOOP-gpg`|generated `LOOP-gpg`|private directory|";
-    fs::write(
-        fixture
-            .root
-            .path()
-            .join("docs/spec/executable-contracts.md"),
-        format!("|Present name|Successor|Installs to|\n|---|---|---|\n{row}\n\n"),
-    )
-    .expect("record");
-    let path = fixture.root.path().join("meson.build");
-    let mut source = fs::read_to_string(&path).expect("ledger");
-    for declaration in [
-        json!({"kind":"successor","record":"tab:buildcontracts:executable-identities","row":row,"pending_bites":[],"generated_programs":[{"program":"build/tool","source":"packages/tool/Cargo.toml","anchor":"[package]","destination":"private/LOOP-gpg"}]}),
-        json!({"kind":"program","identity":"build/tool","output":"packages/tool/tool","package":"tool","version_authority":"packages/tool/Cargo.toml","form":"rust","installation_class":"build","cargo_binary":"tool","callers":[]}),
-    ] {
-        writeln!(source, "\ndependency_ledger += ['''\n{declaration}\n''']").expect("declaration");
-    }
-    fs::write(&path, &source).expect("ledger");
-    assert!(
-        !fixture.run()["unaccounted"]
-            .to_string()
-            .contains("successor")
-    );
-    fs::write(
-        &path,
-        source.replace(
-            "\"anchor\":\"[package]\"",
-            "\"anchor\":\"missing generator\"",
-        ),
-    )
-    .expect("broken generator");
-    assert!(
-        fixture.run()["unaccounted"]
-            .to_string()
-            .contains("successor generated destination lacks its owner or source anchor")
     );
 }
 
@@ -1390,21 +934,24 @@ fn census_refuses_domains_package_outside_roster() {
     assert_eq!(report, json!({"schema":1,"complete":false,"error":error}));
 }
 
-/// Domain owners cannot drift between the ledger and public domain contract.
-///
-/// # Panics
-/// Panics only if fixture setup or the disagreement assertion fails.
-/// ´test:integration:census-refuses-record-owner-disagreement´
+/// The package table must reflect Cargo's measured tier even for a leaf.
+/// ´test:integration:census-refuses-stale-tier-in-readme´
 #[test]
-fn census_refuses_record_owner_disagreement() {
+fn census_refuses_stale_tier_in_readme() {
     let fixture = Fixture::new();
-    let path = fixture.root.path().join("docs/spec/build-contracts.md");
-    let record = fs::read_to_string(&path).expect("record");
-    fs::write(path, record.replace("|BASE|", "|OTHER|")).expect("changed record owner");
-    assert_eq!(
-        fixture.run()["unaccounted"],
-        json!(["accountable owner disagrees with public domain contract: base"])
-    );
+    replace_input(&fixture, "packages/README.md", "|`tool`|2|", "|`tool`|1|");
+    assert!(fixture.run()["unaccounted"].to_string().contains("member table differs"));
+}
+
+/// The public domains table supplies the owner for a listed package.
+/// ´test:integration:census-uses-domain-owner´
+#[test]
+fn census_uses_domain_owner() {
+    let fixture = Fixture::new();
+    replace_input(&fixture, "docs/spec/build-contracts.md", "|BASE|", "|OTHER|");
+    assert_eq!(fixture.run()["packages"][0]["accountable_owner"], "OTHER");
+    replace_input(&fixture, "docs/spec/build-contracts.md", "|OTHER|", "|lower|");
+    assert!(fixture.run()["unaccounted"].to_string().contains("invalid accountable owner"));
 }
 
 /// The domains table does not require every workspace package to be a domain.

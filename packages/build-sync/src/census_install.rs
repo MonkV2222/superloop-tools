@@ -319,7 +319,7 @@ pub fn inventory(
 pub fn programs(programs: &[Value], installed: &[Value], findings: &mut Vec<String>) {
     for program in programs {
         let class = program["installation_class"].as_str().unwrap_or_default();
-        if class == "build" || class == "infra" {
+        if class == "infra" {
             continue;
         }
         let output = format!("build:{}", program["output"].as_str().unwrap_or_default());
@@ -333,6 +333,12 @@ pub fn programs(programs: &[Value], installed: &[Value], findings: &mut Vec<Stri
                     && !program["source"].is_null()
                     && row["target"]["source"] == program["source"])
         });
+        if class == "build" {
+            if present {
+                findings.push(format!("build-only program installed: {}", program["identity"].as_str().unwrap_or_default()));
+            }
+            continue;
+        }
         let pending =
             program["identity"] == "bin/superloop-lane" && program["pending_install_bite"] == 4;
         if !present && !pending {
@@ -351,7 +357,7 @@ pub fn programs(programs: &[Value], installed: &[Value], findings: &mut Vec<Stri
 }
 
 #[cfg(test)]
-mod tests {
+mod coverage_tests {
     use super::enabled;
     use serde_json::json;
 
@@ -403,5 +409,21 @@ mod tests {
         assert!(enabled(&row, &json!([])).is_err());
         assert!(enabled(&row, &json!([{"name":"server_kits","value":"true"}])).is_err());
         assert_eq!(enabled(&json!({}), &json!([])), Ok(true));
+    }
+}
+
+#[cfg(test)]
+mod program_tests {
+    use serde_json::json;
+
+    /// A native installation cannot promote a build-only fixture.
+    /// ´test:unit:census-refuses-installed-fixture´
+    #[test]
+    fn refuses_installed_fixture() {
+        let program = json!({"identity":"build/tool","output":"packages/tool/tool","installation_class":"build"});
+        let installed = json!({"route":"native","source":"build:packages/tool/tool"});
+        let mut findings = Vec::new();
+        super::programs(&[program], &[installed], &mut findings);
+        assert_eq!(findings, ["build-only program installed: build/tool"]);
     }
 }

@@ -60,3 +60,5 @@ The retirement report names each removed destination and its recovery place. Rep
 ## Rollback · `sec:steward:rollback`
 
 Stop new timers, drain the service, restore the account and group names with their original numeric identifiers, restore the saved programs, units, drop-ins and sudo rules, reload systemd and restore each old timer's recorded state. Restore each client's recorded exporter path in the same hold. Preserve spool, ledger, invocation outputs, letters and journal evidence; rollback does not move or rewrite state. Reconcile the last completed case before resuming a consumer.
+
+`steward-spool-append` appends cases to the pending spool. `steward-runner` reads it and subtracts cases with durable dispositions before assembling the next batch.

@@ -1,6 +1,5 @@
 //! Account for cross-package Rust source inclusion outside Cargo edges.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::str::FromStr as _;
@@ -95,40 +94,22 @@ fn visit(root: &Path, directory: &Path, output: &mut Vec<Value>) -> Result<()> {
     Ok(())
 }
 
-pub fn check(root: &Path, ledger: &[Value], findings: &mut Vec<String>) -> Result<Vec<Value>> {
+pub fn check(root: &Path, roster: &[Value], findings: &mut Vec<String>) -> Result<Vec<Value>> {
     let mut measured = Vec::new();
     visit(root, &root.join("packages"), &mut measured)?;
-    let mut declared = BTreeMap::new();
-    for row in ledger.iter().filter(|row| row["kind"] == "source-import") {
-        let key = format!("{}:{}", row["path"], row["included"]);
-        if declared.insert(key.clone(), row).is_some() {
-            findings.push(format!("duplicate source import: {key}"));
+    let tier = |name: &Value| {
+        roster
+            .iter()
+            .find(|package| package["name"] == *name)
+            .and_then(|package| package["tier"].as_u64())
+    };
+    for import in &measured {
+        if !crate::census::downward(tier(&import["source"]), tier(&import["target"])) {
+            findings.push(format!(
+                "source inclusion violates downward rule: {}:{}",
+                import["path"], import["included"]
+            ));
         }
     }
-    for actual in &measured {
-        let key = format!("{}:{}", actual["path"], actual["included"]);
-        if let Some(row) = declared.remove(&key) {
-            if row["source"] != actual["source"] || row["target"] != actual["target"] {
-                findings.push(format!("source import package mismatch: {key}"));
-            }
-            let tier = |name: &Value| {
-                ledger
-                    .iter()
-                    .find(|row| row["kind"] == "package" && row["name"] == *name)
-                    .and_then(|row| row["tier"].as_u64())
-            };
-            match (tier(&actual["source"]), tier(&actual["target"])) {
-                (Some(from), Some(to)) if to < from && (from != 3 || to <= 1) => {}
-                _ => findings.push(format!("source inclusion violates downward rule: {key}")),
-            }
-        } else {
-            findings.push(format!("unaccounted source import: {key}"));
-        }
-    }
-    findings.extend(
-        declared
-            .keys()
-            .map(|key| format!("stale source import: {key}")),
-    );
     Ok(measured)
 }

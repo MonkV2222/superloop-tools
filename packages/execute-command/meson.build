@@ -36,7 +36,3 @@ pkg_execute_command_excluded_rust = []
 pkg_execute_command_excluded_prose = []
 pkg_execute_command_excluded_toml = []
 pkg_execute_command_sync_outputs = []
-
-dependency_ledger += ['''
-{"kind":"package","name":"execute-command","manifest":"packages/execute-command/Cargo.toml","tier":1,"release_group":"execute-command","version_authority":"packages/execute-command/Cargo.toml"}
-''']

@@ -1,4 +1,5 @@
 //! Committed Python-oracle agreement and named specification-divergence fixtures.
+//! The hook tests read the committed input, starting state and expected result for each case.
 
 mod oracle_support;
 

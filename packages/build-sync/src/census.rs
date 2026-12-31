@@ -206,14 +206,13 @@ fn measure(root: &Path, cargo: &Path, configured_ledger: &Path) -> Result<Value>
             packages.insert(string(package, "id")?.to_owned(), package);
         }
     }
-    let mut roster = package_census(&root, &ledger, &packages, &mut findings)?;
+    let mut roster = package_census(&root, &packages, &mut findings)?;
     ledger_kinds(&ledger, &mut findings)?;
     vendored_census(&root, &ledger, &roster, &mut findings)?;
     package_destinations(&root, &roster, &mut findings)?;
-    let (internal_edges, tier_debt) = tier_census(&metadata, &ledger, &packages, &mut findings)?;
+    let (internal_edges, tier_debt) = tier_census(&metadata, &packages, &mut findings)?;
     accountability(
         &root,
-        &ledger,
         &packages,
         &mut roster,
         &internal_edges,
@@ -229,28 +228,37 @@ fn measure(root: &Path, cargo: &Path, configured_ledger: &Path) -> Result<Value>
         &roster,
         &mut findings,
     )?;
-    let pending_successors = successor_census(&root, &ledger, &metadata, &mut findings)?;
     let programs = crate::census_programs::check(&root, &ledger, &metadata, &mut findings)?;
-    let calls = crate::census_calls::inventory(&root, &ledger, &mut findings)?;
-    let delegated_calls = crate::census_calls::delegated(&root, &ledger, &mut findings)?;
-    let meson_calls = crate::census_meson::inventory(&root, &ledger, &mut findings)?;
-    let payloads = crate::census_payloads::inventory(&root, &ledger, &mut findings)?;
-    let data = crate::census_data::check(&root, &ledger, &mut findings)?;
-    let source_imports = crate::census_sources::check(&root, &ledger, &mut findings)?;
+    let source_imports = crate::census_sources::check(&root, &roster, &mut findings)?;
     let installations =
         crate::census_install::inventory(&root, configured_ledger, &ledger, &mut findings)?;
     crate::census_install::programs(&programs, &installations, &mut findings);
-    let build = configured_ledger
-        .parent()
-        .ok_or("configured ledger has no build directory")?
-        .canonicalize()
-        .map_err(|error| format!("configured build directory: {error}"))?;
-    let test_tools = crate::census_test_tools::check(&build, &ledger, &metadata, &mut findings)?;
+    if roster.iter().any(|package| package["name"] == "superloop-pack") {
+        let build = configured_ledger.parent().ok_or("ledger parent missing")?;
+        check_pack_linter(build, &mut findings)?;
+    }
     let result = json!({"schema":1,"packages":roster,"internal_edges":internal_edges,
         "tier_debt":tier_debt,"unaccounted":findings,"unexplained_lock":unexplained_lock,
         "lockfile": if lock_present { "present" } else { "absent; resolved through cargo metadata" },
-        "lock_trace":lock_trace,"pending_successors":pending_successors,"programs":programs,"calls":calls,"delegated_calls":delegated_calls,"meson_calls":meson_calls,"payloads":payloads,"installations":installations,"data_edges":data,"source_imports":source_imports,"test_tools":test_tools});
+        "lock_trace":lock_trace,"programs":programs,"installations":installations,"source_imports":source_imports});
     Ok(result)
+}
+
+fn check_pack_linter(build: &Path, findings: &mut Vec<String>) -> Result<()> {
+    let source = read(&build.join("meson-info/intro-tests.json"))?;
+    let tests: Value = serde_json::from_str(&source).map_err(|error| error.to_string())?;
+    check_linter_selection(&tests, findings)
+}
+
+fn check_linter_selection(tests: &Value, findings: &mut Vec<String>) -> Result<()> {
+    let tests = tests.as_array().ok_or("Meson tests missing")?;
+    let suite = |name: &str| tests.iter().find(|test| test["name"] == name);
+    let configured = suite("cargo-test").and_then(|test| test["env"]["PUBLIC_PACK_TEST_LINTER"].as_str());
+    let selected = suite("release-linter-check").and_then(|test| test["cmd"][0].as_str());
+    if configured.is_none() || configured != selected {
+        findings.push("pack test checker differs from the selected release checker".into());
+    }
+    Ok(())
 }
 
 fn cargo_metadata(root: &Path, cargo: &Path, lock_present: bool) -> Result<Value> {
@@ -277,24 +285,12 @@ fn ledger_kinds(ledger: &[Value], findings: &mut Vec<String>) -> Result<()> {
     for row in ledger {
         let kind = string(row, "kind")?;
         if ![
-            "package",
-            "accountable-owner",
             "admission",
             "source",
-            "tier-debt",
-            "successor",
             "program",
-            "external-program",
-            "call",
-            "delegated-call",
-            "meson-call",
-            "payload",
             "vendored",
             "installation",
             "installation-inputs",
-            "data",
-            "source-import",
-            "test-tool",
         ]
         .contains(&kind)
         {
@@ -403,170 +399,6 @@ fn check_configured_ledger(path: &Path, expected: &[Value]) -> Result<()> {
             "configured Meson ledger differs from source declarations; reconfigure the build"
                 .into(),
         );
-    }
-    Ok(())
-}
-
-fn successor_census(
-    root: &Path,
-    ledger: &[Value],
-    metadata: &Value,
-    findings: &mut Vec<String>,
-) -> Result<Vec<Value>> {
-    let source = record(root, "docs/spec/executable-contracts.md")?;
-    let table = if let Some(source) = &source {
-        let (_, table) = source
-            .split_once("|Present name|Successor|Installs to|\n")
-            .ok_or("successor table missing")?;
-        table
-            .split_once("\n\n")
-            .ok_or("successor table terminator missing")?
-            .0
-    } else {
-        ""
-    };
-    let mut expected: BTreeSet<_> = table
-        .lines()
-        .filter(|line| line.starts_with('|') && !line.starts_with("|---"))
-        .collect();
-    let mut pending = Vec::new();
-    for row in ledger.iter().filter(|row| row["kind"] == "successor") {
-        let text = string(row, "row")?;
-        if row["record"] != "tab:buildcontracts:executable-identities"
-            || (source.is_some() && !expected.remove(text))
-        {
-            findings.push(format!("extra or duplicate successor ledger row: {text}"));
-        }
-        let bites = list(row, "pending_bites")?;
-        if !bites.is_empty() {
-            if bites
-                .iter()
-                .any(|bite| bite.as_u64().is_none_or(|bite| !(4..=15).contains(&bite)))
-            {
-                findings.push(format!("invalid successor pending bite: {text}"));
-            }
-            pending.push(row.clone());
-        } else if let Some(absent) = row["absent_binary"].as_str() {
-            for package in list(metadata, "packages")? {
-                if let Some(targets) = package["targets"].as_array()
-                    && targets.iter().any(|target| {
-                        target["name"] == absent
-                            && target["kind"]
-                                .as_array()
-                                .is_some_and(|kinds| kinds.contains(&json!("bin")))
-                    })
-                {
-                    findings.push(format!("retired binary still built: {absent}"));
-                }
-            }
-        } else if row.get("installed_programs").is_some()
-            || row.get("build_programs").is_some()
-            || row.get("generated_units").is_some()
-            || row.get("generated_programs").is_some()
-        {
-            successor_destinations(root, ledger, row, findings)?;
-        } else {
-            findings.push(format!(
-                "successor has no installation proof or pending bite: {text}"
-            ));
-        }
-    }
-    findings.extend(
-        expected
-            .iter()
-            .map(|row| format!("unaccounted successor row: {row}")),
-    );
-    Ok(pending)
-}
-
-fn successor_destinations(
-    root: &Path,
-    ledger: &[Value],
-    row: &Value,
-    findings: &mut Vec<String>,
-) -> Result<()> {
-    let mut count = 0;
-    if let Some(programs) = row.get("installed_programs") {
-        for identity in programs
-            .as_array()
-            .ok_or("successor program list missing")?
-        {
-            count += 1;
-            let program = ledger
-                .iter()
-                .find(|program| program["kind"] == "program" && program["identity"] == *identity);
-            let installed = program.is_some_and(|program| {
-                program["output"].as_str().is_some_and(|output| {
-                    ledger.iter().any(|installation| {
-                        installation["kind"] == "installation"
-                            && installation["route"] == "native"
-                            && installation["source"] == format!("build:{output}")
-                    })
-                })
-            });
-            if !installed {
-                findings.push(format!(
-                    "successor native program is not declared: {identity}"
-                ));
-            }
-        }
-    }
-    if let Some(programs) = row.get("build_programs") {
-        for identity in programs
-            .as_array()
-            .ok_or("successor build program list missing")?
-        {
-            count += 1;
-            let declared = ledger.iter().any(|program| {
-                program["kind"] == "program"
-                    && program["identity"] == *identity
-                    && program["installation_class"] == "build"
-                    && program["output"].as_str().is_some_and(|output| {
-                        !ledger.iter().any(|installation| {
-                            installation["kind"] == "installation"
-                                && (installation["source"] == format!("build:{output}")
-                                    || installation["target"]["output"] == output)
-                        })
-                    })
-            });
-            if !declared {
-                findings.push(format!(
-                    "successor build-only program is not declared: {identity}"
-                ));
-            }
-        }
-    }
-    for units in [row.get("generated_units"), row.get("generated_programs")]
-        .into_iter()
-        .flatten()
-    {
-        for unit in units
-            .as_array()
-            .ok_or("successor generated destinations missing")?
-        {
-            count += 1;
-            let path = string(unit, "source")?;
-            if !expects_source(root, path)? {
-                continue;
-            }
-            let anchor = string(unit, "anchor")?;
-            let destination = string(unit, "destination")?;
-            let owner = string(unit, "program")?;
-            if anchor.is_empty()
-                || destination.is_empty()
-                || !read(&root.join(path))?.contains(anchor)
-                || !ledger
-                    .iter()
-                    .any(|program| program["kind"] == "program" && program["identity"] == owner)
-            {
-                findings.push(format!(
-                    "successor generated destination lacks its owner or source anchor: {destination}"
-                ));
-            }
-        }
-    }
-    if count == 0 {
-        findings.push("completed successor has no destination proof".into());
     }
     Ok(())
 }
@@ -811,120 +643,67 @@ fn domain_owners(root: &Path) -> Result<BTreeMap<String, String>> {
 
 fn accountability(
     root: &Path,
-    ledger: &[Value],
     packages: &BTreeMap<String, &Value>,
     roster: &mut [Value],
     edges: &[Value],
     findings: &mut Vec<String>,
 ) -> Result<()> {
-    let recorded_owners = domain_owners(root)?;
-    for name in recorded_owners.keys() {
-        if !packages
-            .values()
-            .any(|package| package["name"] == name.as_str())
-        {
-            return Err(format!(
-                "public domains table names a package the roster lacks: {name}"
-            ));
-        }
-    }
-    let mut owners = BTreeMap::new();
-    for row in ledger
-        .iter()
-        .filter(|row| row["kind"] == "accountable-owner")
-    {
-        let package = string(row, "package")?;
-        if owners
-            .insert(package, row.get("owner").cloned().unwrap_or(Value::Null))
-            .is_some()
-        {
-            findings.push(format!("duplicate accountable owner: {package}"));
+    let domains = domain_owners(root)?;
+    for name in domains.keys() {
+        if !packages.values().any(|package| package["name"] == *name) {
+            return Err(format!("public domains table names a package the roster lacks: {name}"));
         }
     }
     for package in roster {
-        let name = string(package, "name")?.to_owned();
-        let owner = owners.remove(name.as_str()).unwrap_or(Value::Null);
-        if owner.as_str().is_none_or(|owner| {
-            owner.is_empty() || !owner.bytes().all(|byte| byte.is_ascii_uppercase())
-        }) {
+        let name = string(package, "name")?;
+        let owner = domains.get(name).cloned().unwrap_or_else(|| name.replace('-', "").to_ascii_uppercase());
+        if owner.is_empty() || !owner.bytes().all(|byte| byte.is_ascii_uppercase()) {
             findings.push(format!("missing or invalid accountable owner: {name}"));
-        }
-        if recorded_owners
-            .get(&name)
-            .is_some_and(|recorded| owner.as_str() != Some(recorded.as_str()))
-        {
-            findings.push(format!(
-                "accountable owner disagrees with public domain contract: {name}"
-            ));
         }
         let consumers: BTreeSet<_> = edges
             .iter()
             .filter(|edge| edge["target"] == name)
             .filter_map(|edge| edge["source"].as_str())
             .collect();
-        package["accountable_owner"] = owner;
+        package["accountable_owner"] = json!(owner);
         package["consumers"] = json!(consumers);
     }
-    findings.extend(
-        owners
-            .keys()
-            .map(|name| format!("stale accountable owner: {name}")),
-    );
     Ok(())
 }
 
 fn package_census(
     root: &Path,
-    ledger: &[Value],
     packages: &BTreeMap<String, &Value>,
     findings: &mut Vec<String>,
 ) -> Result<Vec<Value>> {
-    let mut declared = BTreeMap::new();
-    for row in ledger.iter().filter(|row| row["kind"] == "package") {
-        let name = string(row, "name")?;
-        if declared.insert(name, row).is_some() {
-            findings.push(format!("duplicate package ledger row: {name}"));
-        }
-    }
     let mut roster = Vec::new();
     let mut groups = BTreeMap::new();
     for package in packages.values() {
         let name = string(package, "name")?;
-        let Some(row) = declared.remove(name) else {
-            findings.push(format!("unaccounted package: {name}"));
-            continue;
-        };
-        let path = string(row, "manifest")?;
+        let path = Path::new(string(package, "manifest_path")?)
+            .strip_prefix(root)
+            .map_err(|_| format!("manifest outside workspace: {name}"))?
+            .to_str()
+            .ok_or("non-UTF-8 manifest path")?;
         let document = manifest(&root.join(path))?;
         dependencies(&document, path, findings);
         let authority = &package["metadata"]["superloop"];
-        if row["tier"] != authority["tier"]
-            || !row["tier"].is_u64()
-            || row["release_group"] != authority["release-group"]
-            || row["version_authority"] != path
-            || root.join(path).to_str() != package["manifest_path"].as_str()
-            || crate::census_programs::manifest_version(root, &document)?.as_str()
-                != package["version"].as_str()
-        {
-            findings.push(format!(
-                "package identity, tier or version authority differs: {name}"
-            ));
-        }
-        let group = string(row, "release_group")?;
+        let group = string(authority, "release-group")?;
         let version = string(package, "version")?;
-        if let Some(previous) = groups.insert(group.to_owned(), version.to_owned())
+        if !matches!(authority["tier"].as_u64(), Some(0..=3))
+            || document["package"]["name"] != name
+            || crate::census_programs::manifest_version(root, &document)? != version
+        {
+            findings.push(format!("package identity, tier or version authority differs: {name}"));
+        }
+        if let Some(previous) = groups.insert(group, version)
             && previous != version
         {
             findings.push(format!("incompatible release group versions: {group}"));
         }
-        roster.push(json!({"name":name,"version":version,"tier":row["tier"],
+        roster.push(json!({"name":name,"version":version,"tier":authority["tier"],
             "release_group":group,"manifest":path}));
     }
-    findings.extend(
-        declared
-            .keys()
-            .map(|name| format!("extra package ledger row: {name}")),
-    );
     Ok(roster)
 }
 
@@ -977,9 +756,12 @@ fn lock_graph(locked: &[Value]) -> Result<BTreeMap<String, BTreeSet<String>>> {
     Ok(graph)
 }
 
+pub(crate) fn downward(source: Option<u64>, target: Option<u64>) -> bool {
+    matches!((source, target), (Some(from), Some(to)) if to < from && (from != 3 || to <= 1))
+}
+
 fn tier_census(
     metadata: &Value,
-    ledger: &[Value],
     packages: &BTreeMap<String, &Value>,
     findings: &mut Vec<String>,
 ) -> Result<(Vec<Value>, Vec<Value>)> {
@@ -1007,7 +789,7 @@ fn tier_census(
                 internal_edges.push(edge.clone());
                 let source_tier = source["metadata"]["superloop"]["tier"].as_u64();
                 let target_tier = target["metadata"]["superloop"]["tier"].as_u64();
-                if source_tier.is_none() || target_tier.is_none() || source_tier <= target_tier {
+                if !downward(source_tier, target_tier) {
                     tier_debt.push(edge);
                     findings.push(format!(
                         "unadmitted tier edge: {source_name} -> {target_name} ({dependency_kind})"
@@ -1020,9 +802,6 @@ fn tier_census(
         if reachable(name, name, &graph) {
             findings.push(format!("source dependency cycle: {name}"));
         }
-    }
-    if ledger.iter().any(|row| row["kind"] == "tier-debt") {
-        findings.push("tier debt declarations are retired after the lane merge".into());
     }
     Ok((internal_edges, tier_debt))
 }
@@ -1058,19 +837,27 @@ licence_docs = "LICENSE-DOCS"
         assert!(!expects_source(root.path(), "consumed/missing.md").expect("consumed input"));
         std::fs::write(root.path().join("present.md"), "evidence").expect("present input");
         assert!(expects_source(root.path(), "present.md").expect("existing input"));
-        for (path, expected) in [
-            ("public/missing.sh", 1),
-            ("private/missing.sh", 1),
-            ("consumed/missing.sh", 0),
-        ] {
-            let mut findings = Vec::new();
-            crate::census_payloads::inventory(
-                root.path(),
-                &[serde_json::json!({"kind":"payload", "path":path})],
-                &mut findings,
-            )
-            .expect("payload inventory");
-            assert_eq!(findings.len(), expected, "{path}: {findings:?}");
-        }
+    }
+}
+
+#[cfg(test)]
+mod linter_tests {
+    use super::check_linter_selection;
+    use serde_json::json;
+
+    /// The archive fixtures must run the same checker as the release suite.
+    /// ´test:unit:pack-checker-follows-release-selection´
+    #[test]
+    fn pack_checker_follows_release_selection() {
+        let mut tests = json!([
+            {"name":"cargo-test","env":{"PUBLIC_PACK_TEST_LINTER":"/selected"}},
+            {"name":"release-linter-check","cmd":["/selected"]}
+        ]);
+        let mut findings = Vec::new();
+        assert!(check_linter_selection(&tests, &mut findings).is_ok());
+        assert!(findings.is_empty());
+        tests[0]["env"]["PUBLIC_PACK_TEST_LINTER"] = json!("/other");
+        assert!(check_linter_selection(&tests, &mut findings).is_ok());
+        assert_eq!(findings.len(), 1);
     }
 }

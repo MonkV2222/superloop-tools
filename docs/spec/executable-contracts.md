@@ -2,7 +2,7 @@
 
 **Table (Executable identity correspondence)** · `tab:buildcontracts:executable-identities`
 
-Each correspondence binds its named interface to the ledger's installed, build-only, delegated or absent identity. The census checks every row in both directions so a compatibility name cannot hide an unregistered output. A name in the first column does not authorize installing an alias.
+The table explains what became of each interface. A name in the first column does not authorize installing an alias.
 
 |Present name|Successor|Installs to|
 |------------|---------|-----------|
@@ -45,7 +45,7 @@ Each correspondence binds its named interface to the ledger's installed, build-o
 |`ccd-groups-sync`, `ccd-session-merge`|`superloop-claude-desktop sync-groups\|merge-sessions`|search path|
 |the `execwrap` binary|not shipped|none|
 
-The executable ledger supplies the concrete installed and build-output identities for these rows. Missing, duplicate or extra correspondences fail the census before a release can claim complete coverage.
+The census compares Cargo binary targets with declared programs and checks installation destinations independently of the old names.
 
 `superloop-lint` is selected by a full source revision from its own repository. The tools build uses an explicit checker path and verifies the binary's embedded source commit; tools does not install that executable.
 

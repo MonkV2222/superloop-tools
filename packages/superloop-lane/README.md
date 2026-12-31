@@ -1379,3 +1379,5 @@ The agreement at this boundary is:
 |Direct adapter|Answered in part: command-lifetime custody and the four proposed results are distinct.|Typed result binding, sustained exclusion, fresh comparison and return evidence.|
 
 For the active allowance table see ``packages/superloop-lane/src/driver/codex/README.md``, section ``sec:codexlane:rate-limits``.
+
+`superloop-lane` publishes the policy snapshot for `superloop`. The orchestrator and `permission-triage` read the provisioning report to identify the registry that the lane selected.

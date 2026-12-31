@@ -112,3 +112,5 @@ Successful calls without unpublished event or budget evidence write nothing to s
 `.feed-offset` contains one nonnegative ASCII decimal byte position followed by LF. A missing, unreadable, malformed, or negative offset recovers to zero; a positive offset beyond a regressed or missing event source is an `evidence_continuity_failure`. Bare inspection leaves every cursor absent or byte- and metadata-identical. `--save-offset` saves `.feed-offset` and `.budget-notice` after capture publication. Budget transitions publish once; legacy letter positions and receipt sidecars are ignored.
 
 With `--save-offset`, the offset advances to the sampled event size only after the entire envelope is written and flushed. An incomplete publication retains the previous accepted offset. Capture invocations must not share one offset file concurrently.
+
+`lane-lifecycle` writes the monitor sidecar for `superloop-lane`. The lane saves the feed offset after consumption so either participant can resume at the next unread byte.

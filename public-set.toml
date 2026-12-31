@@ -262,28 +262,13 @@ pattern = "packages/build-sync/meson.build"
 pattern = "packages/build-sync/src/census.rs"
 
 [[include.rows]]
-pattern = "packages/build-sync/src/census_calls.rs"
-
-[[include.rows]]
-pattern = "packages/build-sync/src/census_data.rs"
-
-[[include.rows]]
 pattern = "packages/build-sync/src/census_install.rs"
-
-[[include.rows]]
-pattern = "packages/build-sync/src/census_meson.rs"
-
-[[include.rows]]
-pattern = "packages/build-sync/src/census_payloads.rs"
 
 [[include.rows]]
 pattern = "packages/build-sync/src/census_programs.rs"
 
 [[include.rows]]
 pattern = "packages/build-sync/src/census_sources.rs"
-
-[[include.rows]]
-pattern = "packages/build-sync/src/census_test_tools.rs"
 
 [[include.rows]]
 pattern = "packages/build-sync/src/identity.rs"
