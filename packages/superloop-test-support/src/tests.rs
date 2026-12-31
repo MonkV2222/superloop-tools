@@ -30,9 +30,11 @@ fn hold_writer(path: &Path) -> Holder {
         .stdin(Stdio::from(writer))
         .spawn()
         .expect("start holder");
-    let inherited = fs::metadata(format!("/proc/{}/fd/0", child.id())).expect("held descriptor");
+    let pid = child.id();
+    let holder = Holder(Some(child));
+    let inherited = fs::metadata(format!("/proc/{pid}/fd/0")).expect("held descriptor");
     assert_eq!(identity(&metadata), identity(&inherited));
-    Holder(Some(child))
+    holder
 }
 
 /// ´test:unit:staged-writer-does-not-block-published-executable´
