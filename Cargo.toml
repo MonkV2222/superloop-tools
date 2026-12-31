@@ -45,7 +45,7 @@ nix = { version = "0.32", features = ["process", "signal", "fs", "term", "dir", 
 # Graph features include serde-1 for state serialization; dot_parser and
 # rayon stay off. Consumers use DiGraph, NodeIndex, Direction and visit.
 petgraph = { version = "0.8", features = ["serde-1"] }
-proc-macro2 = { version = "1", features = ["span-locations"] }
+proc-macro2 = "1"
 pulldown-cmark = { version = "0.13", default-features = false }
 redb = { version = "=5.0.0", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }

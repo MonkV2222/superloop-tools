@@ -100,11 +100,3 @@ dependency_ledger += ['''
 dependency_ledger += ['''
 {"kind":"program","identity":"build/credential-fixture","output":"packages/superloop-credential-custody/credential-fixture","package":"superloop-credential-custody","version_authority":"packages/superloop-credential-custody/Cargo.toml","form":"rust","installation_class":"build","cargo_binary":"credential-fixture"}
 ''']
-
-# The native Cargo example is test-only: no versioned program or staging target.
-
-# The watchdog control uses the fixed held interpreter and event-driven pidfd observations.
-
-# The CLI adapter is private and exercised only with a native test peer here.
-
-# Campaign metadata extends the existing exclusive receipt owner.

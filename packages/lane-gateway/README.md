@@ -157,6 +157,8 @@ No file or mode a worker controls stops the shared serve. Every serve touch of a
 
 The explicit state-root override is a non-empty `LANE_GATEWAY_STATE`, used verbatim. Otherwise, a non-empty `XDG_STATE_HOME` selects `XDG_STATE_HOME/lane-gateway`; without one, a non-empty `HOME` selects `HOME/.local/state/lane-gateway`. A missing or empty `HOME` when neither earlier value is available produces `gateway default state is unavailable`. An estate that kept its state under a source checkout preserves that location by setting `LANE_GATEWAY_STATE` to it. Tests supply isolated temporary roots. Deregistration removes only the live TOML registration, preserving audit and watermark evidence.
 
+`lane-gateway` publishes registrations for its own use and for `lane-lifecycle`. The latter also reads the execution budget that the gateway sets.
+
 ```text
 registrations/lane-031.toml
 audit/lane-031.jsonl
@@ -181,5 +183,3 @@ Each request, queued or parked proposal, refusal, verdict, registration change, 
 `SUPERLOOP_GATEWAY_SERVICE_BIN` and `SUPERLOOP_GATEWAY_REQUESTS_HELPER` select absolute private executable paths, with configured install-path defaults. `SUPERLOOP_GATEWAY_LOOP` names the calling loop and `PERMISSION_TRIAGE_LOOP_REGISTRY` its private registry. `LANE_GATEWAY_RUNNER_ARGV` names the private runner by exact absolute path. The runner requires `GATEWAY_RUNNER_SSH`, `GATEWAY_RUNNER_LANES`, `GATEWAY_RUNNER_REMOTE_WRAPPER`, `GATEWAY_RUNNER_RUST_ENV` and `GATEWAY_RUNNER_REMOTE_PATH`. Node roots and the node search path come from those settings. Derived Cargo target, mirror commit and budget are forwarded after sourcing the configured node environment.
 
 The service publishes `execution-budgets/LANE/SEQ.json` before claiming approved execution. Its schema, lane, sequence and timeout in seconds let the lifecycle reader bound progress credit without reading the private request journal or the retired proposal-body directory. Existing active executions are drained before migration.
-
-`lane-gateway` publishes registrations for its own use and for `lane-lifecycle`. The latter also reads the execution budget that the gateway sets.

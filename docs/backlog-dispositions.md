@@ -454,7 +454,7 @@ Search the 545 decisions by the old label. Each line records the decision at the
 - ``prob:build:mesons-cargo-suite-passes-libtests-slow-test-notices-through`` — Kept in backlog — Run directly, cargo test says after a minute which test is still running. Under meson test --suite cargo that line stays hidden until the suite ends or its limit of 7,200 seconds is reached.
 - ``prob:build:the-installer-reads-an-installed-inventory-back-against-its-frozen-one`` — Kept in backlog — superloop-install inventory lists a staged release with digests and modes. To see that the installed files match, I write a shell loop. The last time it compared 103 files.
 - ``open:build:a-release-is-light-enough-to-follow-every-deploy`` — Kept in backlog — A release that only changes the number still costs every loop a step.
-- ``prob:build:request-core-self-execution-row-names-its-owner`` — Kept in backlog — The build ledger names the wrong owner for a call.
+- ``prob:build:request-core-self-execution-row-names-its-owner`` — Superseded · ``CHANGELOG.md`` — The build ledger names the wrong owner for a call.
 - ``prob:build:lockless-census-reads-the-generated-lock`` — Superseded · ``.gitignore`` — The lock is ignored by git, so the clean-tree test of ``meson.build`` 10 no longer sees it. Declined — ``absent; resolved through cargo metadata`` describes the starting state and how resolution happened, even when resolution wrote a lock.
 - ``prob:build:census-refuses-an-absent-unclassified-map`` — Declined — A declared map with a wrong path is passed over without a word. The tools install without maps now.
 - ``prob:build:data-fixtures-are-inventoried-or-the-guide-names-the-kinds-it-means`` — Kept in backlog — The guide asks for a package declaration as well as a public classification. Existing lane JSON fixtures have only the latter.
@@ -522,7 +522,7 @@ Search the 545 decisions by the old label. Each line records the decision at the
 - ``prob:docs:the-tools-backlogs-older-process-identifiers-are-swept`` — Merged into ``prob:linter:commit-bodies-and-tracked-prose-are-checked-for-the-process-identifier-forms`` — Process names belong in private records.
 - ``prob:docs:contributing-guide-names-the-invalidation-step-for-copied-checkouts`` — Kept in backlog — My copied checkout tests the tree it was copied from.
 - ``prob:build:a-warm-build-target-is-trimmed-to-its-live-generation`` — Declined — Each account has a quota visible with df and manages its own trimming.
-- ``prob:docs:a-changed-meson-call-re-pins-its-ledger-and-runs-the-dependency-census`` — Kept in backlog — My tests are green and the release check refuses a program call.
+- ``prob:docs:a-changed-meson-call-re-pins-its-ledger-and-runs-the-dependency-census`` — Superseded · ``CHANGELOG.md`` — My tests are green and the release check refuses a program call.
 - ``prob:docs:process-constructor-addition-has-a-ledger-row`` — Merged into ``prob:docs:a-changed-meson-call-re-pins-its-ledger-and-runs-the-dependency-census`` — A new process start is found only by the census.
 - ``prob:docs:lint-site-measurement-names-its-lower-bound`` — Declined — Cargo does not lint a crate whose dependency failed, so one pass gives a lower bound. --keep-going gives more. Only a compiler move needs such a count, and its next pass shows the rest.
 - ``prob:docs:each-long-running-operation-states-its-life-cycle`` — Superseded · ``README.md`` — Each known operation has an item (door request, lane step, custody keeper). The principle in ``README.md`` now gives the four life-cycle questions.

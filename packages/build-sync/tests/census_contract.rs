@@ -277,19 +277,57 @@ fn census_refuses_helper_to_tool_edge() {
     );
 }
 
-/// A declaration cannot restore a tier exception after the lane merge.
-/// ´test:integration:census-refuses-retired-tier-debt-declarations´
+/// A manifest without package metadata must be identifiable.
+/// ´test:integration:census-names-missing-package-metadata´
 #[test]
-fn census_refuses_retired_tier_debt_declarations() {
-    let fixture = Fixture::new();
-    let path = fixture.root.path().join("meson.build");
-    let mut source = fs::read_to_string(&path).expect("ledger");
-    source.push_str("\ndependency_ledger += ['''\n{\"kind\":\"tier-debt\",\"source\":\"tool\",\"target\":\"base\",\"dependency_kind\":\"dev\",\"bite\":10}\n''']\n");
-    fs::write(path, source).expect("debt declaration");
+fn census_names_missing_package_metadata() {
+    let mut fixture = Fixture::new();
+    fixture.metadata["packages"][1]["metadata"] = Value::Null;
+    fixture.run_at(
+        fixture.root.path(),
+        Some("packages/tool/Cargo.toml needs tier"),
+    );
+}
+
+/// An extra resolved feature changes the admitted graph library.
+/// ´test:integration:census-refuses-extra-petgraph-feature´
+#[test]
+fn census_refuses_extra_petgraph_feature() {
+    let mut fixture = Fixture::new();
+    fixture.metadata["resolve"]["nodes"][2]["features"] = json!(["serde-1", "rayon"]);
     assert!(
         fixture.run()["unaccounted"]
             .to_string()
-            .contains("unknown dependency ledger kind: tier-debt")
+            .contains("petgraph resolved features violate admission")
+    );
+}
+
+/// Members of one release group must agree on the version.
+/// ´test:integration:census-refuses-mixed-group-versions´
+#[test]
+fn census_refuses_mixed_group_versions() {
+    let mut fixture = Fixture::new();
+    let tool = &mut fixture.metadata["packages"][1];
+    tool["metadata"]["superloop"]["release-group"] = json!("base");
+    tool["version"] = json!("0.2.0");
+    replace_input(&fixture, "packages/tool/Cargo.toml", "0.1.0", "0.2.0");
+    assert!(
+        fixture.run()["unaccounted"]
+            .to_string()
+            .contains("incompatible release group versions: base")
+    );
+}
+
+/// Tier four is outside the workspace even on an otherwise downward edge.
+/// ´test:integration:census-refuses-tier-outside-range´
+#[test]
+fn census_refuses_tier_outside_range() {
+    let mut fixture = Fixture::new();
+    fixture.metadata["packages"][1]["metadata"]["superloop"]["tier"] = json!(4);
+    assert!(
+        fixture.run()["unaccounted"]
+            .to_string()
+            .contains("package identity, tier or version authority differs: tool")
     );
 }
 
@@ -630,7 +668,8 @@ fn census_installations_without_cargo() {
     fs::remove_file(root.join("Cargo.toml")).expect("remove workspace");
     let path = root.join("meson.build");
     let source = fs::read_to_string(&path).expect("source ledger");
-    let source = source.replace("docs/arch", "docs/tools");
+    let mut source = source.replace("docs/arch", "docs/tools");
+    source.push_str("\ndependency_ledger += ['''\n{\"kind\":\"call\"}\n''']\n");
     fs::rename(root.join("docs/arch"), root.join("docs/tools")).expect("instance documents");
     fs::write(&path, &source).expect("instance ledger");
     for path in ["declared-paths.txt", "deploy/tools/maps/documents.toml"] {

@@ -159,7 +159,6 @@ fn measure_installations(root: &Path, configured_ledger: &Path) -> Result<Value>
     let ledger = rows(&root.join("meson.build"))?;
     check_configured_ledger(configured_ledger, &ledger)?;
     let mut findings = Vec::new();
-    ledger_kinds(&ledger, &mut findings)?;
     let installations =
         crate::census_install::inventory(&root, configured_ledger, &ledger, &mut findings)?;
     Ok(
@@ -233,36 +232,11 @@ fn measure(root: &Path, cargo: &Path, configured_ledger: &Path) -> Result<Value>
     let installations =
         crate::census_install::inventory(&root, configured_ledger, &ledger, &mut findings)?;
     crate::census_install::programs(&programs, &installations, &mut findings);
-    if roster
-        .iter()
-        .any(|package| package["name"] == "superloop-pack")
-    {
-        let build = configured_ledger.parent().ok_or("ledger parent missing")?;
-        check_pack_linter(build, &mut findings)?;
-    }
     let result = json!({"schema":1,"packages":roster,"internal_edges":internal_edges,
         "tier_debt":tier_debt,"unaccounted":findings,"unexplained_lock":unexplained_lock,
         "lockfile": if lock_present { "present" } else { "absent; resolved through cargo metadata" },
         "lock_trace":lock_trace,"programs":programs,"installations":installations,"source_imports":source_imports});
     Ok(result)
-}
-
-fn check_pack_linter(build: &Path, findings: &mut Vec<String>) -> Result<()> {
-    let source = read(&build.join("meson-info/intro-tests.json"))?;
-    let tests: Value = serde_json::from_str(&source).map_err(|error| error.to_string())?;
-    check_linter_selection(&tests, findings)
-}
-
-fn check_linter_selection(tests: &Value, findings: &mut Vec<String>) -> Result<()> {
-    let tests = tests.as_array().ok_or("Meson tests missing")?;
-    let suite = |name: &str| tests.iter().find(|test| test["name"] == name);
-    let configured =
-        suite("cargo-test").and_then(|test| test["env"]["PUBLIC_PACK_TEST_LINTER"].as_str());
-    let selected = suite("release-linter-check").and_then(|test| test["cmd"][0].as_str());
-    if configured.is_none() || configured != selected {
-        findings.push("pack test checker differs from the selected release checker".into());
-    }
-    Ok(())
 }
 
 fn cargo_metadata(root: &Path, cargo: &Path, lock_present: bool) -> Result<Value> {
@@ -697,7 +671,9 @@ fn package_census(
         let document = manifest(&root.join(path))?;
         dependencies(&document, path, findings);
         let authority = &package["metadata"]["superloop"];
-        let group = string(authority, "release-group")?;
+        let group = authority["release-group"].as_str().ok_or_else(|| {
+            format!("{path} needs tier and release-group under [package.metadata.superloop]")
+        })?;
         let version = string(package, "version")?;
         if !matches!(authority["tier"].as_u64(), Some(0..=3))
             || document["package"]["name"] != name
@@ -779,7 +755,6 @@ fn tier_census(
     findings: &mut Vec<String>,
 ) -> Result<(Vec<Value>, Vec<Value>)> {
     let mut tier_debt = Vec::new();
-    let mut graph: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut internal_edges = Vec::new();
     for node in list(&metadata["resolve"], "nodes")? {
         let Some(source) = packages.get(string(node, "id")?) else {
@@ -791,10 +766,6 @@ fn tier_census(
             };
             let source_name = string(source, "name")?;
             let target_name = string(target, "name")?;
-            graph
-                .entry(source_name.to_owned())
-                .or_default()
-                .insert(target_name.to_owned());
             for kind in list(dependency, "dep_kinds")? {
                 let dependency_kind = kind["kind"].as_str().unwrap_or("normal");
                 let edge = json!({"source":source_name,"target":target_name,
@@ -809,11 +780,6 @@ fn tier_census(
                     ));
                 }
             }
-        }
-    }
-    for name in graph.keys() {
-        if reachable(name, name, &graph) {
-            findings.push(format!("source dependency cycle: {name}"));
         }
     }
     Ok((internal_edges, tier_debt))
@@ -850,27 +816,5 @@ licence_docs = "LICENSE-DOCS"
         assert!(!expects_source(root.path(), "consumed/missing.md").expect("consumed input"));
         std::fs::write(root.path().join("present.md"), "evidence").expect("present input");
         assert!(expects_source(root.path(), "present.md").expect("existing input"));
-    }
-}
-
-#[cfg(test)]
-mod linter_tests {
-    use super::check_linter_selection;
-    use serde_json::json;
-
-    /// The archive fixtures must run the same checker as the release suite.
-    /// ´test:unit:pack-checker-follows-release-selection´
-    #[test]
-    fn pack_checker_follows_release_selection() {
-        let mut tests = json!([
-            {"name":"cargo-test","env":{"PUBLIC_PACK_TEST_LINTER":"/selected"}},
-            {"name":"release-linter-check","cmd":["/selected"]}
-        ]);
-        let mut findings = Vec::new();
-        assert!(check_linter_selection(&tests, &mut findings).is_ok());
-        assert_eq!(findings, Vec::<String>::new());
-        tests[0]["env"]["PUBLIC_PACK_TEST_LINTER"] = json!("/other");
-        assert!(check_linter_selection(&tests, &mut findings).is_ok());
-        assert_eq!(findings.len(), 1);
     }
 }

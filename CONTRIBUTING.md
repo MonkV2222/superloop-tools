@@ -75,7 +75,7 @@ Each heading or named environment mints one label of its declared kind, and an e
 
 A design proposing an internal crate dependency names both crates' declared tiers beside the edge, so that the edge can be checked against (`rule:buildcontracts:tiers`).
 
-Declare each new tracked file in the appropriate inventory reached from ``meson.build``, fit it to a partition in ``.linter/owners.toml``, and classify it in ``public-set.toml``. A root guide belongs in the root prose inventory; package code, tests and data belong in their package declarations. Give a new document a reader-facing route and regenerate any affected projection instead of hand-editing generated regions.
+Declare each new tracked file in the appropriate inventory reached from ``meson.build``, fit it to a partition in ``.linter/owners.toml``, and classify it in ``public-set.toml``. A root guide belongs in the root prose inventory; package code, tests and data belong in their package declarations. A new program, installed file or outside crate still needs its ledger row; the census names the missing one. Give a new document a reader-facing route and regenerate any affected projection instead of hand-editing generated regions.
 
 Use Rust or Meson for implementation work under the repository's build decisions. Follow rustfmt and clippy; use ``fmt::Write`` when writing formatted fragments into a string, iterator idioms where appropriate, and document a new panic condition in the function's Panics section. Tests should exercise the production boundary and refusal behavior, including distinct identities when custody is the subject; a fixture that proves only a helper's own assumptions is not the acceptance evidence.
 

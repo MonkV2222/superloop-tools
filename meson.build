@@ -850,7 +850,7 @@ dependency_ledger += ['''
 {"kind":"admission","name":"minijinja","reason":"Embedded export templates","owner":"SUPERLOOPCHATEXPORT"}
 {"kind":"admission","name":"nix","reason":"Unix process and namespace operations","owner":"LOOPHOME"}
 {"kind":"admission","name":"petgraph","reason":"Hook state graphs and linter graph analysis","owner":"ORCHESTRATORHOOK"}
-{"kind":"admission","name":"proc-macro2","reason":"Rust source locations","owner":"BUILDSYNC"}
+{"kind":"admission","name":"proc-macro2","reason":"Finds Rust files included from another package","owner":"BUILDSYNC"}
 {"kind":"admission","name":"pulldown-cmark","reason":"Markdown event parsing for transcript export","owner":"SUPERLOOPCHATEXPORT"}
 {"kind":"admission","name":"superloop-lint","reason":"Repository declaration assertions use the selected external linter library","owner":"BUILDSYNC"}
 {"kind":"admission","name":"superloop-publication-profile","reason":"Pack and census consume the selected publication profile implementation","owner":"SUPERLOOPPACK"}

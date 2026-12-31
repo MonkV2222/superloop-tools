@@ -41,7 +41,3 @@ pkg_superloop_pack_sync_outputs += pkg_superloop_pack_sync_public_pack
 dependency_ledger += ['''
 {"kind":"program","identity":"bin/superloop-pack","output":"packages/superloop-pack/superloop-pack","package":"superloop-pack","version_authority":"packages/superloop-pack/Cargo.toml","form":"rust","installation_class":"bin","cargo_binary":"superloop-pack"}
 ''']
-
-# Publication command dependencies.
-
-# Bounded citation-process fixtures.
