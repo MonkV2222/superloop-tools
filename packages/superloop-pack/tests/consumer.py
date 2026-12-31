@@ -301,7 +301,31 @@ def record_toolchain(name, cwd, environment, channel=None):
                       'rustc': rustc, 'cargo': cargo}), flush=True)
 
 
-def toolchain_workspace(proof, published, toolchain):
+def fresh_lock(project, fixture=None):
+    environment = dict(os.environ, RUSTUP_TOOLCHAIN="nightly",
+                       CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="7 days",
+                       CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE="deny")
+    version = run([args.cargo, '--version'], project, environment)
+    assert tuple(map(int, version.split()[1].split('.')[:2])) >= (1, 100), version
+    run([args.cargo, 'generate-lockfile'], project, environment)
+    checks = ['advisories', 'sources']
+    if fixture:
+        # cargo-deny cannot match file URLs in allow-git. Only the local cut
+        # and the default registry can supply these disposable consumers.
+        checks.remove('sources')
+        for package in tomllib.loads((project / 'Cargo.lock').read_text())['package']:
+            if 'source' in package:
+                assert package['source'] in (fixture, 'registry+https://github.com/rust-lang/crates.io-index'), package
+    audit = run([args.cargo, 'deny', '--locked', '--workspace',
+                 '--config', args.root / 'deny.toml', 'check', *checks], project, environment)
+    print(audit, flush=True)
+    run([args.cargo, 'fetch', '--locked'], project, environment)
+    lock = (project / 'Cargo.lock').read_bytes()
+    print(lock.decode(), flush=True)
+    return lock
+
+
+def toolchain_workspace(proof, published, toolchain, lock):
     workspace = proof / ('workspace-' + toolchain)
     run(['git', 'clone', '--no-hardlinks', '-q', published, workspace], proof)
     assert not (workspace / 'Cargo.lock').exists()
@@ -311,8 +335,7 @@ def toolchain_workspace(proof, published, toolchain):
     record_toolchain(toolchain, workspace, environment)
     print(f'CARGO_SOURCE {toolchain} registry=local-cache mode=offline '
           'git=none', flush=True)
-    run([args.cargo, 'generate-lockfile', '--offline'], workspace, environment)
-    lock = (workspace / 'Cargo.lock').read_bytes()
+    (workspace / 'Cargo.lock').write_bytes(lock)
     print(json.dumps({'toolchain': toolchain,
                       'resolution_sha256': hashlib.sha256(lock).hexdigest(),
                       'resolved_packages': len(tomllib.loads(lock.decode())['package'])}), flush=True)
@@ -320,7 +343,7 @@ def toolchain_workspace(proof, published, toolchain):
     run([args.cargo, 'test', '--locked', '--no-fail-fast', '--offline'], workspace, environment)
 
 
-def git_consumer(proof, published, name, dependency_kind, rust_source, toolchain):
+def git_consumer(proof, published, name, dependency_kind, rust_source, toolchain, locks):
     project = proof / (name + '-' + toolchain)
     (project / 'src').mkdir(parents=True)
     commit = run(['git', 'rev-parse', 'HEAD'], published).strip()
@@ -343,12 +366,16 @@ def git_consumer(proof, published, name, dependency_kind, rust_source, toolchain
     record_toolchain(name + '-' + toolchain, project, environment)
     print(f'CARGO_SOURCE {name} registry=reachable-index mode=online '
           'git=file-url', flush=True)
-    run([args.cargo, 'generate-lockfile'], project, environment)
-    lock = (project / 'Cargo.lock').read_bytes()
+    if name not in locks:
+        # The fixture consumes the local commit under test in place of a hosted release.
+        fixture = f'git+{published.resolve().as_uri()}?rev={commit}#{commit}'
+        locks[name] = fresh_lock(project, fixture)
+    lock = locks[name]
+    (project / 'Cargo.lock').write_bytes(lock)
     print(json.dumps({'consumer': name, 'rev': commit,
                       'resolution_sha256': hashlib.sha256(lock).hexdigest(),
                       'resolved_packages': len(tomllib.loads(lock.decode())['package'])}), flush=True)
-    run([args.cargo, 'test', '--locked', '--no-fail-fast'], project, environment)
+    run([args.cargo, 'test', '--locked', '--no-fail-fast', '--offline'], project, environment)
 
 
 def shared_acceptance(proof):
@@ -369,9 +396,10 @@ def shared_acceptance(proof):
         shared_refusals(proof, source, tag, first)
     with battery('shared-emitted-linter'):
         run([args.linter, 'check', '--root', first], first)
+    lock = fresh_lock(first)
     for toolchain in ('nightly', 'stable', '1.90.0'):
         with battery('shared-' + toolchain + '-workspace'):
-            toolchain_workspace(proof, first, toolchain)
+            toolchain_workspace(proof, first, toolchain, lock)
     consumers = (
         ('execwrap-consumer', 'dependencies',
          '#[test] fn published_api() { let _ = superloop_execwrap::Stream::Stdout; }\n'
@@ -449,10 +477,11 @@ fn main() {}
          'assert_eq!(std::fs::read(&path).unwrap(), b"fixture"); '
          'std::fs::remove_file(path).unwrap(); } }\n'),
     )
+    locks = {}
     for toolchain in ('stable', '1.90.0'):
         for name, dependency_kind, rust_source in consumers:
             with battery('shared-' + name + '-' + toolchain):
-                git_consumer(proof, first, name, dependency_kind, rust_source, toolchain)
+                git_consumer(proof, first, name, dependency_kind, rust_source, toolchain, locks)
 
 
 test_version_patterns()
@@ -542,12 +571,12 @@ if args.battery == 'archive':
             dependencies += name + ' = { path = ' + json.dumps(str(library)) + ' }\n'
         (product / 'Cargo.toml').write_text('[package]\nname="consumer"\nversion="0.1.0"\nedition="2024"\n[dependencies]\n' + dependencies)
         (product / 'src/main.rs').write_text('fn main() { let _ = superloop_cli_common::host_priority::MARKER_ENV; }\n')
-        shutil.copyfile(args.lock, product / 'Cargo.lock')
+        fresh_lock(product)
         environment = os.environ.copy()
         environment['CARGO_HOME'] = environment.get('CARGO_HOME', str(Path.home() / '.cargo'))
         environment.pop('HOME', None)
         record_toolchain('installation', product, environment, channel='installed')
-        run([args.cargo, 'build', '--offline'], product, environment)
+        run([args.cargo, 'build', '--locked', '--offline'], product, environment)
         report_battery('archive', archive_before)
 
 if args.battery == 'shared':
