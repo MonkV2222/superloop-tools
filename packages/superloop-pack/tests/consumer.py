@@ -571,12 +571,12 @@ if args.battery == 'archive':
             dependencies += name + ' = { path = ' + json.dumps(str(library)) + ' }\n'
         (product / 'Cargo.toml').write_text('[package]\nname="consumer"\nversion="0.1.0"\nedition="2024"\n[dependencies]\n' + dependencies)
         (product / 'src/main.rs').write_text('fn main() { let _ = superloop_cli_common::host_priority::MARKER_ENV; }\n')
-        fresh_lock(product)
+        shutil.copyfile(args.lock, product / 'Cargo.lock')
         environment = os.environ.copy()
         environment['CARGO_HOME'] = environment.get('CARGO_HOME', str(Path.home() / '.cargo'))
         environment.pop('HOME', None)
         record_toolchain('installation', product, environment, channel='installed')
-        run([args.cargo, 'build', '--locked', '--offline'], product, environment)
+        run([args.cargo, 'build', '--offline'], product, environment)
         report_battery('archive', archive_before)
 
 if args.battery == 'shared':

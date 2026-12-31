@@ -116,27 +116,40 @@ def resolve(root, fix):
     if tuple(map(int, version.split()[1].split(".")[:2])) < (1, 100):
         raise SystemExit("use Cargo 1.100 or later for the minimum publication age")
     lock = Path("Cargo.lock")
-    if len(fix) not in (0, 2):
-        raise SystemExit("usage: resolve ROOT [PACKAGE PRECISE_VERSION]")
-    for key in ("CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE", "CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE"):
-        if key in os.environ:
+    if len(fix) % 2:
+        raise SystemExit("usage: resolve ROOT [PACKAGE FIXED_VERSION]...")
+    for key in os.environ:
+        if key.startswith("CARGO_") and key.endswith("_PUBLISH_AGE"):
             raise SystemExit(f"unset {key} to use the workspace age policy")
+    if subprocess.run(["cargo", "deny", "--version"]).returncode:
+        raise SystemExit("install cargo-deny before resolving dependencies")
     lock.unlink(missing_ok=True)
-    subprocess.run(["cargo", "generate-lockfile"], check=True)
-    if fix:
-        name, precise = fix
-        before = lock.read_text().splitlines()
-        subprocess.run(["cargo", "update", name, "--precise", precise], check=True,
-                       env=dict(os.environ, CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="0 days"))
-        print("\n".join(difflib.unified_diff(before, lock.read_text().splitlines(),
-                                             "seven days", "urgent fix", lineterm="")), flush=True)
-    digest = file_digest(lock)
-    print("Cargo.lock sha256", digest, flush=True)
-    subprocess.run(["cargo", "deny", "--locked", "--workspace", "check",
-                    "advisories", "sources"], check=True)
-    subprocess.run(["cargo", "fetch", "--locked"], check=True)
-    if file_digest(lock) != digest:
-        raise SystemExit("Cargo.lock changed during the audit or fetch")
+    try:
+        subprocess.run(["cargo", "generate-lockfile"], check=True)
+        for name, precise in zip(fix[::2], fix[1::2]):
+            before = lock.read_text().splitlines()
+            subprocess.run(["cargo", "update", name, "--precise", precise], check=True,
+                           env=dict(os.environ, CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="0 days"))
+            print("\n".join(difflib.unified_diff(before, lock.read_text().splitlines(),
+                                                 "seven days", "urgent fix", lineterm="")), flush=True)
+        digest = file_digest(lock)
+        print("Cargo.lock sha256", digest, flush=True)
+        subprocess.run(["cargo", "deny", "--locked", "--workspace", "check",
+                        "advisories", "sources"], check=True)
+        subprocess.run(["cargo", "fetch", "--locked"], check=True)
+        if file_digest(lock) != digest:
+            raise SystemExit("Cargo.lock changed during the audit or fetch")
+    except BaseException:
+        if lock.is_file():
+            refused = Path("target/Cargo.lock.refused")
+            try:
+                refused.parent.mkdir(exist_ok=True)
+                lock.replace(refused)
+            except OSError:
+                lock.unlink(missing_ok=True)
+                raise
+            print(f"Refused lock saved as {refused}. See CONTRIBUTING.md.", file=sys.stderr)
+        raise
 
 
 def build(root, output, cargo, commit, release_tag, resolution):

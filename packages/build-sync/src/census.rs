@@ -196,7 +196,7 @@ fn measure(root: &Path, cargo: &Path, configured_ledger: &Path) -> Result<Value>
     });
     check_configured_ledger(configured_ledger, &ledger)?;
     if !root.join("Cargo.lock").is_file() {
-        return Err("missing Cargo.lock: run cargo generate-lockfile at the workspace root".into());
+        return Err("Missing Cargo.lock. Run python3 packages/build-sync/workspace.py resolve . in the workspace root with Cargo 1.100 or later and cargo-deny. For older Cargo, copy in a lock made and checked with current Cargo.".into());
     }
     let metadata = cargo_metadata(&root, cargo)?;
     let mut findings = Vec::new();

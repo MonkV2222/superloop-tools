@@ -1,6 +1,7 @@
 """Verify the fixture admission is absent from the complete release artifact set.
 """
 import argparse
+import contextlib
 import hashlib
 import importlib.util
 import json
@@ -272,6 +273,47 @@ print(json.dumps({"reason": "compiler-artifact", "package_id": "fixture",
     return workspace, output, cargo_home, cargo
 
 
+def check_resolution(builder):
+    with tempfile.TemporaryDirectory(prefix="resolution-") as directory:
+        root = Path(directory)
+        cargo = root / "cargo"
+        cargo.write_text("""#!/bin/sh
+echo "$*:${CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE-default}" >> calls
+case "$1" in
+    -V) echo "cargo $VERSION" ;;
+    generate-lockfile) echo baseline > Cargo.lock ;;
+    update) echo "$2 $4" >> Cargo.lock ;;
+    deny) test "$2" = --version || exit "$AUDIT" ;;
+esac
+""")
+        cargo.chmod(0o700)
+        lock = root / "Cargo.lock"
+        calls = root / "calls"
+        for version, fixes, audit, failure in [
+                ("1.99.0", [], "0", "1.100"),
+                ("1.100.0", ["one"], "0", "usage"),
+                ("1.100.0", [], "1", "audit"),
+                ("1.100.0", ["one", "2", "two", "3"], "0", None)]:
+            calls.write_text("")
+            lock.write_text("previous")
+            with patch.dict(os.environ, PATH=str(root), VERSION=version, AUDIT=audit), contextlib.chdir(root):
+                try:
+                    builder.resolve(root, fixes)
+                except SystemExit as error:
+                    require(failure and failure in str(error), "wrong preflight refusal")
+                    require(lock.read_text() == "previous", "preflight removed the lock")
+                except subprocess.CalledProcessError:
+                    require(failure == "audit" and not lock.exists(), "audit left a usable lock")
+                    require((root / "target/Cargo.lock.refused").read_text() == "baseline\n",
+                            "refused lock missing")
+                    require("fetch" not in calls.read_text(), "fetch followed a failed audit")
+                else:
+                    require(failure is None, "resolution unexpectedly passed")
+                    updates = [line for line in calls.read_text().splitlines() if not line.endswith(":default")]
+                    require(updates == ["update one --precise 2:0 days", "update two --precise 3:0 days"],
+                            "only urgent updates may drop the delay")
+
+
 def test_release_producer_dependencies(builder, source):
     """Exercise configuration races and newly created inputs through the producer.
 
@@ -343,6 +385,7 @@ def test_release_build_record(source):
         "workspace_record", source / "packages/build-sync/workspace.py")
     builder = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(builder)
+    check_resolution(builder)
     test_release_producer_dependencies(builder, source)
     with tempfile.TemporaryDirectory(prefix="release-record-") as directory:
         root = Path(directory)

@@ -1,7 +1,8 @@
 [advisories]
 version = 2
 yanked = "deny"
-unmaintained = "all"
+unmaintained = "workspace"
+unsound = "all"
 
 [sources]
 unknown-registry = "deny"

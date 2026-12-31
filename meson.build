@@ -20,7 +20,7 @@ fs = import('fs')
 domain = get_option('domain')
 
 if not fs.is_file('Cargo.lock')
-  error('Missing Cargo.lock. Run cargo generate-lockfile from the workspace root before setup.')
+  error('Missing Cargo.lock. Run python3 packages/build-sync/workspace.py resolve . in the workspace root with Cargo 1.100 or later and cargo-deny. For older Cargo, copy in a lock made and checked with current Cargo.')
 endif
 workspace_lock = files('Cargo.lock')
 resolution = fs.hash('Cargo.lock', 'sha256')
@@ -950,6 +950,9 @@ configure_file(
   configuration: ledger_configuration,
 )
 
+test('release-dependency-audit', cargo,
+  args: ['deny', '--locked', '--workspace', 'check', 'advisories', 'sources'],
+  suite: 'release', workdir: meson.project_source_root(), timeout: 900)
 test('release-dependency-census', pkg_build_sync_sync_build_sync[0], args: ['census', '--root', meson.project_source_root(), '--ledger', meson.project_build_root() / 'dependency-ledger.jsonl', '--report', meson.project_build_root() / 'dependency-census.json'], depends: pkg_build_sync_sync_build_sync, suite: 'release', timeout: 1200)
 
 test('release-pack-archive-consumer', python, args: [files('packages/superloop-pack/tests/consumer.py'), '--root', meson.project_source_root(), '--pack', pkg_superloop_pack_sync_public_pack[0], '--linter', pinned_linter, '--cargo', cargo.full_path(), '--lock', meson.project_source_root() / 'Cargo.lock', '--shared-manifest', 'public-set.shared.toml', '--battery', 'archive'], depends: pkg_superloop_pack_sync_public_pack, suite: 'release', timeout: 1800)
