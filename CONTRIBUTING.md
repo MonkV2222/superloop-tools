@@ -127,31 +127,13 @@ For an urgent advisory fix, run ``python3 packages/build-sync/workspace.py resol
 
 A failed resolution can leave evidence in ``target/Cargo.lock.refused``. Keep it with the audit report. For a withdrawn version, resolve afresh. If a fix is unavailable or maintenance has ceased, replace the dependency or record a reviewed exception in ``deny.toml`` under `[advisories]` with `ignore = [{ id = "RUSTSEC-YYYY-NNNN", reason = "why it cannot affect this build | removal condition | backlog item" }]`. Operations leaves the installation in place, sends the audit result to the maintainer and waits for a corrected release. Only maintainers change the exceptions.
 
-Use an empty record directory outside the checkout for `RECORD` and capture both output streams and the exit status of each command there. Stop at the first failure. The tools gate includes the following operations, with ``BUILDDIR`` and ``LINTER`` supplied by the working letter. The touched packages also run their focused tests. Use the gate's declared test-tool bindings and profile for the workspace battery so a missing fixture program is not mistaken for a product failure.
+Start in a clean checkout on Linux. You need Python 3.11 or later, Git, Meson, Ninja, cargo-deny, unzip, GnuPG (`gpg`), a C compiler (`cc`), `setpriv`, `unshare`, rootless Podman at ``/usr/bin/podman`` and rustup with nightly (rustfmt and Clippy), stable and 1.90.0. Build the checker from the `superloop-lint` revision named in ``Cargo.toml`` and set `SUPERLOOP_LINTER_BINARY` to it. Choose a new record directory outside the checkout for every attempt. A whole run takes the better part of an hour on a fast machine and longer elsewhere.
 
 ```sh
-set -eu
-rustc -Vv
-cargo -V
-cargo deny --version
-python3 packages/build-sync/workspace.py resolve .
-sha256sum Cargo.lock > "$RECORD/lock.sha256"
-cp Cargo.lock "$RECORD/"
-meson setup -Ddomain=server "$BUILDDIR" .
-sha256sum -c "$RECORD/lock.sha256"
-ninja -j4 -C "$BUILDDIR"
-sha256sum -c "$RECORD/lock.sha256"
-cargo fmt --all -- --check
-cargo clippy --locked --workspace --all-targets -- -D warnings
-RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
-cargo test --locked --workspace --no-fail-fast
-meson test -C "$BUILDDIR" --suite lint --suite release --suite shared-release --print-errorlogs
-"$LINTER" check --root .
-"$LINTER" project --root .
-"$LINTER" fmt --check .
-git diff --check
-sha256sum -c "$RECORD/lock.sha256"
+python3 packages/build-sync/gate.py "$RECORD" --known "$KNOWN"
 ```
+
+Omit the last two arguments to require a clean pass. If your account has known failures, check the last release tag there first and review its `failures` file. Use that reviewed file for `KNOWN`. Never derive the list from the candidate being judged. Give each failure one line such as `-p example --lib tests::reads_home` or `-p example --test smoke starts`. The last line says GREEN or RED. The record holds the revision, tool versions, lock and checksum, audit output, build directory, suite reports and resource measurements. Save the record with the exit status.
 
 A release may pass on the short check when only text and its version stamp changed since the last fully green whole check. The short check is linter and formatter, the complete locked build, and the Meson suites `lint`, `release` and `shared-release`. If the resolution, compiler, Cargo or Meson differs from that check, the workspace tests run too. Clippy and rustdoc then stand on the earlier result, and the record names its compiler. Text is a file that no program, test or build step reads. The stamp is the version. Compare file contents and inspect each stamp edit, including changes to manifests and Meson declarations. If the comparison cannot decide, the whole check runs. Text landed without a release needs linter, formatter, and the suites `lint` and `release`. Bind the linter to the candidate when the deployed linter predates its declarations; report the version mismatch rather than weakening the manifest. A public-pack check uses the externally held burn input named by the letter; pass its path without printing or copying its contents. Report the workspace battery before READY FOR VERIFY even when focused tests pass.
 

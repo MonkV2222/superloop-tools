@@ -192,6 +192,7 @@ declaration_files = files(
   '.gitattributes',
   '.gitignore',
   '.cargo/config.toml',
+  'packages/build-sync/gate.py',
   'deny.toml',
   'Cargo.toml',
   'clippy.toml',
@@ -515,7 +516,27 @@ alias_target('binary-syncs', staged.values())
 
 test('cargo-fmt', cargo_fmt, args: ['--all', '--check'], suite: 'cargo', workdir: meson.project_source_root(), timeout: 900, is_parallel: false)
 test('cargo-clippy', cargo, args: ['clippy', '--workspace', '--all-targets', '--locked', '--', '-D', 'warnings'], suite: 'cargo', workdir: meson.project_source_root(), timeout: 3600, is_parallel: false)
-test('cargo-test', cargo, args: ['test', '--profile', 'gate', '--workspace', '--locked', '--no-fail-fast'], env: {'SUPERLOOP_TEST_BINARY': staged['superloop'][0].full_path(), 'SUPERLOOP_TEST_CLAUDE_HOOK': staged['superloop-claude-hook'][0].full_path(), 'SUPERLOOP_TEST_ANTIGRAVITY_HOOK': staged['superloop-antigravity-hook'][0].full_path(), 'RUNTIME_TEST_BINARY': staged['superloop-runtime'][0].full_path(), 'STEWARD_TEST_EXPORTER': meson.project_build_root() / 'versioned-infra-steward-transcript-export', 'PUBLIC_PACK_TEST_LINTER': pinned_linter.full_path(), 'SUPERLOOP_TEST_REQUESTS_HELPER': staged['requests-helper'][0].full_path()}, depends: [staged['requests-helper'], staged['superloop'], staged['superloop-claude-hook'], staged['superloop-antigravity-hook'], staged['superloop-runtime'], staged['superloop-lane']], suite: 'cargo', workdir: meson.project_source_root(), timeout: 7200, is_parallel: false)
+# The test executables and their fixture programs must share the same Cargo profile.
+test_target = run_command(python, '-c', '''
+import json, subprocess, sys
+print(json.loads(subprocess.check_output([sys.argv[1], 'metadata', '--locked', '--no-deps', '--format-version', '1'], cwd=sys.argv[2]))['target_directory'])
+''', cargo, meson.project_source_root(), check: true).stdout().strip()
+test_bin = test_target / 'gate'
+test('cargo-fixtures', cargo,
+  args: ['build', '--profile', 'gate', '--workspace', '--bins', '--locked', '--target-dir', test_target],
+  priority: 1, suite: 'cargo', workdir: meson.project_source_root(), timeout: 3600, is_parallel: false)
+test('cargo-test', cargo,
+  args: ['test', '--profile', 'gate', '--workspace', '--locked', '--no-fail-fast', '--target-dir', test_target],
+  env: {
+    'SUPERLOOP_TEST_BINARY': test_bin / 'superloop',
+    'SUPERLOOP_TEST_CLAUDE_HOOK': test_bin / 'superloop-claude-hook',
+    'SUPERLOOP_TEST_ANTIGRAVITY_HOOK': test_bin / 'superloop-antigravity-hook',
+    'RUNTIME_TEST_BINARY': test_bin / 'superloop-runtime',
+    'STEWARD_TEST_EXPORTER': meson.project_build_root() / 'versioned-infra-steward-transcript-export',
+    'PUBLIC_PACK_TEST_LINTER': pinned_linter.full_path(),
+    'SUPERLOOP_TEST_REQUESTS_HELPER': test_bin / 'requests-helper',
+  },
+  depends: [staged['requests-helper'], staged['superloop'], staged['superloop-claude-hook'], staged['superloop-antigravity-hook'], staged['superloop-runtime'], staged['superloop-lane']], suite: 'cargo', workdir: meson.project_source_root(), timeout: 7200, is_parallel: false)
 
 test('release-dependency-audit', cargo,
   args: ['deny', '--locked', '--workspace', 'check', 'advisories', 'sources'],
