@@ -920,9 +920,6 @@ mod tests {
     #[test]
     fn agy_input_envelope_boundary() {
         super::check_input_len(super::MAX_AGY_INPUT_BYTES).expect("boundary accepted");
-        let refusal = super::clean_before_launch(run.path()).expect_err("launch refusal");
-        assert!(refusal.contains("nested\\nentry"), "{refusal}");
-        assert_eq!(refusal.lines().count(), 1);
         let error =
             super::check_input_len(super::MAX_AGY_INPUT_BYTES + 1).expect_err("oversized refusal");
         assert!(
@@ -1119,6 +1116,9 @@ mod tests {
             super::MAX_CLEANUP_DEPTH
         );
         assert_eq!(stderr, expected.as_bytes());
+        let refusal = super::clean_before_launch(run.path()).expect_err("launch refusal");
+        assert!(refusal.contains("nested\\nentry"), "{refusal}");
+        assert_eq!(refusal.lines().count(), 1);
         for name in std::iter::once("installation_id").chain(super::SIGNIN_FILES) {
             assert!(!cli.join(name).exists());
         }
