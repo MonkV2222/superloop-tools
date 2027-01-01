@@ -4411,7 +4411,10 @@ mod addressed_tests {
     }
 
     fn real_helper_round(root: &Path, input: &[u8]) -> super::super::AddressedHookReply {
-        let reply_path = root.join(format!("addressed-helper-reply-{}.json", std::process::id()));
+        let reply_path = root.join(format!(
+            "addressed-helper-reply-{}.json",
+            std::process::id()
+        ));
         let _cleanup = std::fs::remove_file(&reply_path);
         let mut child = Command::new(std::env::current_exe().expect("test helper executable"))
             .args([
