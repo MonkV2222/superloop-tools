@@ -1,8 +1,12 @@
-use nix::fcntl::{Flock, FlockArg, RenameFlags, renameat2};
+use nix::fcntl::{Flock, FlockArg};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{RenameFlags, renameat2};
+#[cfg(not(target_os = "macos"))]
 use nix::sys::statvfs::fstatvfs;
 use nix::unistd::{Gid, chown};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read as _, Write as _};
 use std::os::fd::AsRawFd as _;
@@ -171,12 +175,13 @@ trait Reader {
         mount: &Path,
         query: &Path,
     ) -> io::Result<FilesystemIdentity>;
-    fn project_inherits(&self, handle: &Self::Handle) -> io::Result<bool>;
+    fn project_inherits(&self, handle: &Self::Handle, volume: &VolumeConfig) -> io::Result<bool>;
     fn counters(&self, handle: &Self::Handle) -> io::Result<Counters>;
 }
 
 struct KernelReader;
 
+#[cfg(not(target_os = "macos"))]
 #[repr(C)]
 #[derive(Default)]
 struct FsXattr {
@@ -189,9 +194,12 @@ struct FsXattr {
 }
 
 // Linux _IOR('X', 31, struct fsxattr): 28 output bytes.
+#[cfg(not(target_os = "macos"))]
 const FS_IOC_FSGETXATTR: libc::c_ulong = 0x801c_581f;
+#[cfg(not(target_os = "macos"))]
 const FS_XFLAG_PROJINHERIT: u32 = 0x0000_0200;
 
+#[cfg(not(target_os = "macos"))]
 #[allow(unsafe_code)]
 fn project_inherits_from_fd(handle: &File) -> io::Result<bool> {
     let mut attrs = FsXattr::default();
@@ -203,6 +211,7 @@ fn project_inherits_from_fd(handle: &File) -> io::Result<bool> {
     Ok(attrs.xflags & FS_XFLAG_PROJINHERIT != 0)
 }
 
+#[cfg(not(target_os = "macos"))]
 impl KernelReader {
     fn identity_from_mountinfo(
         raw: &str,
@@ -261,6 +270,30 @@ impl KernelReader {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn filesystem_stats(handle: &File) -> io::Result<libc::statfs> {
+    let mut stats = std::mem::MaybeUninit::uninit();
+    // SAFETY: the live directory descriptor and correctly sized output are
+    // valid for fstatfs, which initializes the record on success.
+    unsafe {
+        if libc::fstatfs(handle.as_raw_fd(), stats.as_mut_ptr()) == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(stats.assume_init())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn mount_field(field: &[libc::c_char]) -> io::Result<String> {
+    let end = field
+        .iter()
+        .position(|&b| b == 0)
+        .ok_or_else(|| bad("unterminated mount field"))?;
+    String::from_utf8(field[..end].iter().map(|b| b.cast_unsigned()).collect())
+        .map_err(io::Error::other)
+}
+
 impl Reader for KernelReader {
     type Handle = File;
 
@@ -271,6 +304,7 @@ impl Reader for KernelReader {
             .open(query)
     }
 
+    #[cfg(not(target_os = "macos"))]
     fn identity(
         &self,
         handle: &Self::Handle,
@@ -281,10 +315,54 @@ impl Reader for KernelReader {
         Self::identity_from_mountinfo(&raw, handle, mount, query)
     }
 
-    fn project_inherits(&self, handle: &Self::Handle) -> io::Result<bool> {
+    #[cfg(target_os = "macos")]
+    fn identity(
+        &self,
+        handle: &File,
+        mount: &Path,
+        _query: &Path,
+    ) -> io::Result<FilesystemIdentity> {
+        use std::os::macos::fs::MetadataExt as _;
+
+        let stats = filesystem_stats(handle)?;
+        if Path::new(&mount_field(&stats.f_mntonname)?) != mount {
+            return Err(bad("mount absent or query path is on another mount"));
+        }
+        let device = handle.metadata()?.st_dev();
+        if self.open(mount)?.metadata()?.st_dev() != device {
+            return Err(bad("query descriptor device differs from mount"));
+        }
+        // Darwin dev_t uses eight high bits for the major and 24 for the minor.
+        let device = device & 0xffff_ffff;
+        Ok(FilesystemIdentity {
+            major_minor: format!("{}:{}", device >> 24, device & 0x00ff_ffff),
+            filesystem_type: mount_field(&stats.f_fstypename)?,
+            source: mount_field(&stats.f_mntfromname)?,
+        })
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn project_inherits(&self, handle: &Self::Handle, _volume: &VolumeConfig) -> io::Result<bool> {
         project_inherits_from_fd(handle)
     }
 
+    #[cfg(target_os = "macos")]
+    fn project_inherits(&self, _handle: &File, volume: &VolumeConfig) -> io::Result<bool> {
+        // Only these verified native filesystems have volume counters without
+        // Linux project inheritance. Never infer scope for a network mount.
+        if matches!(volume.capacity_scope, CapacityScope::Filesystem)
+            && matches!(volume.identity.filesystem_type.as_str(), "apfs" | "hfs")
+        {
+            Ok(false)
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Linux project attributes unavailable",
+            ))
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
     fn counters(&self, handle: &Self::Handle) -> io::Result<Counters> {
         let stat = fstatvfs(handle).map_err(io::Error::other)?;
         Ok(Counters {
@@ -295,6 +373,22 @@ impl Reader for KernelReader {
             files: stat.files(),
             files_free: stat.files_free(),
             files_available: stat.files_available(),
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn counters(&self, handle: &File) -> io::Result<Counters> {
+        // Darwin statvfs narrows the counters to 32 bits. statfs retains the
+        // full counts and reports a single free inode count for all callers.
+        let stats = filesystem_stats(handle)?;
+        Ok(Counters {
+            fragment_size: u64::from(stats.f_bsize),
+            blocks: stats.f_blocks,
+            blocks_free: stats.f_bfree,
+            blocks_available: stats.f_bavail,
+            files: stats.f_files,
+            files_free: stats.f_ffree,
+            files_available: stats.f_ffree,
         })
     }
 }
@@ -452,7 +546,7 @@ fn read_volume<R: Reader>(
         Ok(identity) if identity != config.identity => Err("identity_mismatch"),
         Ok(_) => match handle.as_ref().map_err(|_| "identity_read_failed") {
             Err(kind) => Err(kind),
-            Ok(handle) => match reader.project_inherits(handle) {
+            Ok(handle) => match reader.project_inherits(handle, config) {
                 Err(_) => Err("project_attribute_unavailable"),
                 Ok(true) => Err("project_scoped_query"),
                 Ok(false) if matches!(config.capacity_scope, CapacityScope::ProjectScoped) => {
@@ -523,6 +617,29 @@ fn ensure_dir(path: &Path, mode: u32, gid: u32) -> io::Result<()> {
     fs::set_permissions(path, fs::Permissions::from_mode(mode))
 }
 
+#[cfg(not(target_os = "macos"))]
+fn rename_exclusive(dir: &File, from: &OsStr, to: &OsStr) -> nix::Result<()> {
+    renameat2(dir, from, dir, to, RenameFlags::RENAME_NOREPLACE)
+}
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn rename_exclusive(dir: &File, from: &OsStr, to: &OsStr) -> nix::Result<()> {
+    use nix::{NixPath as _, errno::Errno};
+    let fd = dir.as_raw_fd();
+    let result = from.with_nix_path(|source| {
+        to.with_nix_path(|target| {
+            // SAFETY: the held directory and both NUL-terminated names remain
+            // valid until this exclusive rename returns.
+            unsafe {
+                libc::renameatx_np(fd, source.as_ptr(), fd, target.as_ptr(), libc::RENAME_EXCL)
+            }
+        })
+    })??;
+    Errno::result(result)?;
+    Ok(())
+}
+
 fn publish(path: &Path, bytes: &[u8], mode: u32, reader_gid: Option<u32>) -> io::Result<()> {
     if bytes.len() > MAX_RECORD_BYTES {
         return Err(bad("record exceeds byte bound"));
@@ -543,20 +660,73 @@ fn publish(path: &Path, bytes: &[u8], mode: u32, reader_gid: Option<u32>) -> io:
     let result = (|| {
         file.write_all(bytes)?;
         file.sync_all()?;
-        renameat2(
+        rename_exclusive(
             &dir,
             temporary
                 .file_name()
                 .ok_or_else(|| bad("temporary name absent"))?,
-            &dir,
             path.file_name().ok_or_else(|| bad("record name absent"))?,
-            RenameFlags::RENAME_NOREPLACE,
         )
         .map_err(io::Error::other)?;
         dir.sync_all()
     })();
     let _removed = fs::remove_file(&temporary);
     result
+}
+
+fn valid_uuid(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(position, byte)| {
+            if matches!(position, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
+}
+
+#[cfg(target_os = "macos")]
+fn new_nonce() -> io::Result<String> {
+    let mut bytes = [0_u8; 16];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    // RFC 9562 UUIDv4 version and variant bits.
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex = format!("{:032x}", u128::from_be_bytes(bytes));
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    ))
+}
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn boot_session_uuid() -> io::Result<String> {
+    let mut bytes = [0_u8; 37];
+    let mut length = bytes.len();
+    // SAFETY: the name is NUL terminated, bytes has length writable bytes,
+    // and a null new value makes this a read-only query.
+    let result = unsafe {
+        libc::sysctlbyname(
+            c"kern.bootsessionuuid".as_ptr(),
+            bytes.as_mut_ptr().cast(),
+            &raw mut length,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if result == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    let uuid = std::str::from_utf8(&bytes[..36]).map_err(io::Error::other)?;
+    if length != bytes.len() || bytes[36] != 0 || !valid_uuid(uuid) {
+        return Err(bad("kernel boot session UUID invalid"));
+    }
+    Ok(uuid.to_owned())
 }
 
 fn read_nonce(state: &Path) -> io::Result<String> {
@@ -566,15 +736,7 @@ fn read_nonce(state: &Path) -> io::Result<String> {
     }
     let text = fs::read_to_string(path)?;
     let nonce = text.trim_end_matches('\n');
-    let valid = nonce.len() == 36
-        && nonce.bytes().enumerate().all(|(position, byte)| {
-            if matches!(position, 8 | 13 | 18 | 23) {
-                byte == b'-'
-            } else {
-                byte.is_ascii_hexdigit()
-            }
-        });
-    if !valid {
+    if !valid_uuid(nonce) {
         return Err(bad("state nonce invalid"));
     }
     Ok(nonce.to_owned())
@@ -594,7 +756,10 @@ fn create_nonce(
     if fs::read_dir(attempts)?.next().is_some() || fs::read_dir(samples)?.next().is_some() {
         return Err(bad("state nonce absent beside existing custody"));
     }
+    #[cfg(not(target_os = "macos"))]
     let nonce = fs::read_to_string("/proc/sys/kernel/random/uuid")?;
+    #[cfg(target_os = "macos")]
+    let nonce = new_nonce()?;
     let nonce = nonce.trim_end_matches('\n');
     if nonce.len() != 36 {
         return Err(bad("kernel nonce invalid"));
@@ -871,7 +1036,10 @@ fn export(state: &Path, after: u64, limit: usize) -> io::Result<Vec<u8>> {
 
 pub fn sample(config: &Path, state: &Path) -> io::Result<serde_json::Value> {
     let config = load_config(config)?;
+    #[cfg(not(target_os = "macos"))]
     let boot_id = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+    #[cfg(target_os = "macos")]
+    let boot_id = boot_session_uuid()?;
     let record = sample_once(&config, state, &KernelReader, now_ns()?, boot_id.trim())?;
     serde_json::to_value(record).map_err(io::Error::other)
 }

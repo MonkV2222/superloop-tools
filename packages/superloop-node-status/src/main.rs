@@ -56,10 +56,14 @@ struct Load {
     ratio: String,
 }
 
+// A single client can query both kinds of peer. Select the reader remotely.
+const LOAD_COMMAND: &str = r#"if [ "$(uname -s)" = Darwin ]; then LC_ALL=C /usr/sbin/sysctl -n hw.logicalcpu vm.loadavg; else echo "$(nproc) $(cut -d" " -f1-3 /proc/loadavg)"; fi"#;
+
 fn parse(bytes: &[u8]) -> Option<Load> {
     let text = std::str::from_utf8(bytes).ok()?;
     let fields: Vec<_> = text.split_whitespace().collect();
-    let [cores, one, five, fifteen] = fields.as_slice() else {
+    let ([cores, one, five, fifteen] | [cores, "{", one, five, fifteen, "}"]) = fields.as_slice()
+    else {
         return None;
     };
     let cores = cores.parse::<u32>().ok().filter(|count| *count > 0)?;
@@ -109,20 +113,25 @@ fn run(args: Args, out: &mut impl io::Write) -> io::Result<()> {
     let mut failures = Vec::new();
     for (node, alias) in nodes.iter().zip(&aliases) {
         let result = transport
-            .read(
-                alias,
-                "echo \"$(nproc) $(cut -d\" \" -f1-3 /proc/loadavg)\"",
-                timeout,
-            )
+            .read(alias, LOAD_COMMAND, timeout)
             .map_err(|error| io::Error::other(format!("transport alias={alias} spawn: {error}")))?;
+        let expired = || {
+            format!(
+                "transport alias={alias} deadline_ms={} expired",
+                timeout.as_millis()
+            )
+        };
+        let Some(result) = result else {
+            let cause = expired();
+            writeln!(out, "{node} unreachable {cause}")?;
+            failures.push(cause);
+            continue;
+        };
         if !result.status.success() {
             let stderr = String::from_utf8_lossy(&result.stderr);
             let last = stderr.lines().last().unwrap_or("");
             let cause = match result.status.code() {
-                Some(124 | 137) => format!(
-                    "transport alias={alias} deadline_ms={} expired",
-                    timeout.as_millis()
-                ),
+                Some(124 | 137) => expired(),
                 Some(code @ 125..=127) => {
                     format!("transport alias={alias} wrapper_exit={code} stderr_last={last:?}")
                 }
@@ -213,5 +222,30 @@ fn main() -> ExitCode {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+/// # Panics
+/// Panics if native sysctl and proc load readings disagree or malformed readings pass.
+/// ´test:unit:node-load-accepts-darwin-and-linux-readings´
+#[test]
+fn node_load_accepts_darwin_and_linux_readings() {
+    for data in ["8\n{ 2.00 3.00 4.00 }\n", "8 2.00 3.00 4.00\n"] {
+        let load = parse(data.as_bytes()).expect("valid load");
+        assert_eq!(load.cores, 8);
+        assert_eq!(load.ratio, "0.250");
+        assert_eq!(
+            load.values.map(f64::to_bits),
+            [2.0, 3.0, 4.0].map(f64::to_bits)
+        );
+    }
+    for data in [
+        "0 { 1 2 3 }",
+        "8 { 1 2 3",
+        "8 { NaN 2 3 }",
+        "8 { 1 2 -3 }",
+        "8 { 1 2 3 } extra",
+    ] {
+        assert!(parse(data.as_bytes()).is_none());
     }
 }

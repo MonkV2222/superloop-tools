@@ -196,7 +196,9 @@ impl Transport {
         command
     }
 
-    pub fn read(&self, alias: &str, remote: &str, limit: Duration) -> io::Result<Output> {
+    // None means the native deadline elapsed. Never invent an SSH exit code.
+    #[cfg(not(target_os = "macos"))]
+    pub fn read(&self, alias: &str, remote: &str, limit: Duration) -> io::Result<Option<Output>> {
         let ssh = self.command(alias);
         Command::new("timeout")
             .args(["--foreground", "--kill-after=1s"])
@@ -206,5 +208,164 @@ impl Transport {
             .arg(remote)
             .stdin(Stdio::null())
             .output()
+            .map(Some)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn read(&self, alias: &str, remote: &str, limit: Duration) -> io::Result<Option<Output>> {
+        let started = std::time::Instant::now();
+        let mut child = self
+            .command(alias)
+            .arg(remote)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let result = darwin::capture(&mut child, started, limit);
+        match result {
+            Ok(Some(output)) => Ok(Some(output)),
+            Ok(None) => {
+                darwin::expire(&mut child)?;
+                Ok(None)
+            }
+            Err(error) => {
+                let _kill = child.kill();
+                let _reap = child.wait();
+                Err(error)
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod darwin {
+    use std::io::{self, Read};
+    use std::os::fd::AsFd;
+    use std::process::{Child, Output};
+    use std::time::{Duration, Instant};
+
+    use nix::errno::Errno;
+    use nix::fcntl::{FcntlArg, OFlag, fcntl};
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+
+    const POLL: Duration = Duration::from_millis(5);
+
+    fn nonblocking<P: AsFd>(pipe: Option<P>) -> io::Result<P> {
+        let pipe = pipe.ok_or_else(|| io::Error::other("SSH output pipe missing"))?;
+        let flags = OFlag::from_bits_retain(fcntl(&pipe, FcntlArg::F_GETFL)?);
+        fcntl(&pipe, FcntlArg::F_SETFL(flags | OFlag::O_NONBLOCK))?;
+        Ok(pipe)
+    }
+
+    // One chunk per pipe per turn keeps both streams and the clock serviced
+    // even if a peer never stops writing.
+    fn drain(pipe: &mut impl Read, bytes: &mut Vec<u8>) -> io::Result<Option<usize>> {
+        let mut buffer = [0; 8192];
+        match pipe.read(&mut buffer) {
+            Ok(count) => {
+                bytes.extend_from_slice(&buffer[..count]);
+                Ok(Some(count))
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(super) fn capture(
+        child: &mut Child,
+        started: Instant,
+        limit: Duration,
+    ) -> io::Result<Option<Output>> {
+        let mut out = nonblocking(child.stdout.take())?;
+        let mut err = nonblocking(child.stderr.take())?;
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        while started.elapsed() < limit {
+            let out_count = drain(&mut out, &mut stdout)?;
+            let err_count = drain(&mut err, &mut stderr)?;
+            if out_count == Some(0)
+                && err_count == Some(0)
+                && let Some(status) = child.try_wait()?
+            {
+                return Ok(Some(Output {
+                    status,
+                    stdout,
+                    stderr,
+                }));
+            }
+            if out_count.unwrap_or_default() == 0 && err_count.unwrap_or_default() == 0 {
+                std::thread::sleep(POLL.min(limit.saturating_sub(started.elapsed())));
+            }
+        }
+        Ok(None)
+    }
+
+    // Match timeout --foreground --kill-after=1s. Signal only our direct
+    // child, whose unreaped PID remains reserved. Never wait for proxy EOF.
+    pub(super) fn expire(child: &mut Child) -> io::Result<()> {
+        if child.try_wait()?.is_some() {
+            return Ok(());
+        }
+        let pid = Pid::from_raw(i32::try_from(child.id()).map_err(io::Error::other)?);
+        match kill(pid, Signal::SIGTERM) {
+            Ok(()) | Err(Errno::ESRCH) => {}
+            Err(error) => {
+                let _kill = child.kill();
+                let _reap = child.wait();
+                return Err(error.into());
+            }
+        }
+        let started = Instant::now();
+        let grace = Duration::from_secs(1);
+        while started.elapsed() < grace {
+            if child.try_wait()?.is_some() {
+                return Ok(());
+            }
+            std::thread::sleep(POLL.min(grace.saturating_sub(started.elapsed())));
+        }
+        child.kill()?;
+        child.wait()?;
+        Ok(())
+    }
+
+    /// ´test:unit:darwin-transport-kills-and-reaps-term-resistant-child-after-grace´
+    #[test]
+    fn darwin_transport_kills_and_reaps_term_resistant_child_after_grace() {
+        use std::os::unix::process::ExitStatusExt as _;
+        use std::process::{Command, Stdio};
+
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "trap '' TERM; printf x; exec /bin/sleep 15"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("local fixture starts");
+        let mut ready = [0];
+        child
+            .stdout
+            .as_mut()
+            .expect("ready pipe")
+            .read_exact(&mut ready)
+            .expect("TERM ignored");
+        assert_eq!(ready, *b"x");
+        let before = Instant::now();
+        let budget = Duration::from_millis(17);
+        assert!(capture(&mut child, before, budget).expect("read").is_none());
+        assert!(before.elapsed() >= budget);
+        let stopping = Instant::now();
+        expire(&mut child).expect("bounded termination");
+        assert!(stopping.elapsed() >= Duration::from_secs(1));
+        assert_eq!(
+            child.wait().expect("reaped child").signal(),
+            Some(libc::SIGKILL)
+        );
     }
 }

@@ -31,7 +31,7 @@ impl Reader for FixtureReader {
             .map_err(|error| io::Error::new(error.kind(), error.to_string()))
     }
 
-    fn project_inherits(&self, _handle: &Self::Handle) -> io::Result<bool> {
+    fn project_inherits(&self, _handle: &Self::Handle, _volume: &VolumeConfig) -> io::Result<bool> {
         self.project_inherits
             .as_ref()
             .copied()
@@ -117,6 +117,7 @@ fn config() -> Config {
 /// # Panics
 /// Panics if a stacked mount selects its lower entry, a descriptor on another device is accepted, or a query link is followed.
 /// ´test:unit:storage-kernel-reader-verifies-opened-directory´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn storage_kernel_reader_verifies_opened_directory() {
     let root = tempfile::tempdir().expect("fixture directory");
@@ -168,6 +169,69 @@ fn storage_kernel_reader_verifies_opened_directory() {
     std::os::unix::fs::symlink(root.path(), &link).expect("fixture link");
     assert!(KernelReader.open(&link).is_err());
     fs::remove_file(link).expect("remove fixture link");
+}
+
+/// # Panics
+/// Panics if a Darwin root query loses counters, accepts another mount or reports project capacity.
+/// ´test:unit:storage-darwin-verifies-the-volume-and-refuses-project-queries´
+#[cfg(target_os = "macos")]
+#[test]
+fn storage_darwin_verifies_the_volume_and_refuses_project_queries() {
+    let root = Path::new("/");
+    let handle = KernelReader.open(root).expect("root descriptor");
+    let identity = KernelReader
+        .identity(&handle, root, root)
+        .expect("root identity");
+    let stats = filesystem_stats(&handle).expect("64-bit statistics");
+    let mut volume = VolumeConfig {
+        id: "system".to_owned(),
+        mount_path: root.to_owned(),
+        query_path: root.to_owned(),
+        identity,
+        capacity_scope: CapacityScope::Filesystem,
+    };
+    let boot = boot_session_uuid().expect("boot session");
+    assert!(valid_uuid(&boot));
+    assert_eq!(boot_session_uuid().expect("same session"), boot);
+    let row = read_volume(&volume, &KernelReader, &boot).expect("system volume");
+    assert_eq!(row.status, "complete");
+    assert_eq!(
+        row.total_bytes,
+        Some(stats.f_blocks * u64::from(stats.f_bsize))
+    );
+    assert_eq!(row.available_inodes, row.free_inodes);
+    assert!(row.available_bytes.is_some());
+    volume.capacity_scope = CapacityScope::ProjectScoped;
+    let row = read_volume(&volume, &KernelReader, &boot).expect("unsupported project");
+    assert_eq!(row.status, "failed");
+    assert_eq!(row.error.as_deref(), Some("project_attribute_unavailable"));
+    assert_eq!(row.total_bytes, None);
+    volume.capacity_scope = CapacityScope::Filesystem;
+    volume.identity.source.push_str("-different");
+    let row = read_volume(&volume, &KernelReader, &boot).expect("changed identity");
+    assert_eq!(row.error.as_deref(), Some("identity_mismatch"));
+    assert_eq!(row.total_bytes, None);
+    volume.mount_path = PathBuf::from("/missing-mount");
+    let row = read_volume(&volume, &KernelReader, &boot).expect("missing mount");
+    assert_eq!(row.error.as_deref(), Some("mount_absent"));
+    assert_eq!(row.total_bytes, None);
+    let temp = tempfile::tempdir().expect("fixture root");
+    let link = temp.path().join("query-link");
+    std::os::unix::fs::symlink(root, &link).expect("fixture link");
+    assert!(KernelReader.open(&link).is_err());
+}
+
+/// # Panics
+/// Panics if a collision replaces the existing record or leaves a temporary file.
+/// ´test:unit:storage-publication-preserves-an-existing-record´
+#[test]
+fn storage_publication_preserves_an_existing_record() {
+    let root = tempfile::tempdir().expect("fixture root");
+    let path = root.path().join("record.json");
+    publish(&path, b"first", 0o640, None).expect("first publication");
+    assert!(publish(&path, b"second", 0o640, None).is_err());
+    assert_eq!(fs::read(path).expect("original record"), b"first");
+    assert_eq!(fs::read_dir(root.path()).expect("archive").count(), 1);
 }
 
 /// # Panics

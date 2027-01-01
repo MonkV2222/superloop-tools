@@ -48,22 +48,57 @@ fn transport_signal_is_reported_without_an_exit_code() {
     let keys = root.path().join("keys");
     fs::write(&config, "Host alpha-loop\n").unwrap();
     fs::write(&keys, "fixture\n").unwrap();
-    let wrapper = root.path().join("timeout");
-    fs::write(&wrapper, "#!/bin/sh\nkill -TERM $$\n").unwrap();
-    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    for program in ["ssh", "timeout"] {
+        let wrapper = root.path().join(program);
+        fs::write(&wrapper, "#!/bin/sh\nkill -TERM $$\n").unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    }
     let output = Command::new(env!("CARGO_BIN_EXE_superloop-node-status"))
         .args(["loop", "--ssh-config"])
         .arg(&config)
         .arg("--known-hosts")
         .arg(&keys)
         .env("NODES", "alpha")
-        .env("PATH", format!("{}:/usr/bin:/bin", root.path().display()))
+        .env("PATH", root.path())
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(error.contains("transport alias=alpha-loop ssh_signal=15"));
     assert!(!error.contains("ssh_exit="));
+}
+
+fn write_ssh_fixture(root: &std::path::Path) {
+    let script = root.join("ssh");
+    fs::write(
+        &script,
+        r#"#!/bin/sh
+set -eu
+[ "$1" = -F ] && [ "$2" = "$HOME/config" ] || exit 91
+shift 2
+for option in ConnectTimeout=5 ServerAliveInterval=5 ServerAliveCountMax=1 \
+    BatchMode=yes StrictHostKeyChecking=yes UpdateHostKeys=no \
+    GlobalKnownHostsFile=/dev/null VerifyHostKeyDNS=no KnownHostsCommand=none \
+    PermitLocalCommand=no ControlMaster=no ControlPath=none ControlPersist=no \
+    "UserKnownHostsFile=$HOME/keys"; do
+    [ "$1" = -o ] && [ "$2" = "$option" ] || exit 92
+    shift 2
+done
+[ "$#" = 2 ] || exit 93
+case "$MODE:$1" in
+    deadline:*) exec /bin/sleep 5 ;;
+    wrapper*:*) exit "${MODE#wrapper}" ;;
+    failed:*|partial:alpha-*)
+        printf 'earlier detail\nfixture transport failed\n' >&2
+        exit 255 ;;
+    invalid:*) printf '0 nan 1 2\n' ;;
+    tie:*|*:alpha-*) printf '8 4 3 2\n' ;;
+    *) printf '16 2 3 4\n' ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(script, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 /// ´test:integration:load-comparison-first-contact-and-duration´
@@ -74,25 +109,15 @@ fn load_comparison_first_contact_and_duration() {
     let keys = root.path().join("keys");
     fs::write(&config, "Host alpha-* beta-*\n HostName fixture.invalid\n").unwrap();
     fs::write(&keys, "fixture key\n").unwrap();
-    let script = root.path().join("ssh");
-    fs::write(&script, r"#!/usr/bin/env python3
-import os, sys, time
-a=sys.argv
-for option in ['StrictHostKeyChecking=yes','UpdateHostKeys=no','GlobalKnownHostsFile=/dev/null','KnownHostsCommand=none','ControlPath=none']:
-    assert option in a
-assert any(v.startswith('UserKnownHostsFile=') for v in a)
-mode=os.environ.get('MODE','normal')
-if mode=='deadline': time.sleep(5)
-if mode.startswith('wrapper'): sys.exit(int(mode[7:]))
-if mode=='failed' or (mode=='partial' and a[-2].startswith('alpha-')):
-    print('earlier detail\nfixture transport failed', file=sys.stderr)
-    sys.exit(255)
-if mode=='invalid': print('0 nan 1 2')
-elif mode=='tie': print('8 4 3 2')
-elif a[-2].startswith('alpha-'): print('8 4 3 2')
-else: print('16 2 3 4')
-").unwrap();
-    fs::set_permissions(script, fs::Permissions::from_mode(0o755)).unwrap();
+    write_ssh_fixture(root.path());
+    #[cfg(target_os = "macos")]
+    let path = root.path().as_os_str().to_owned();
+    #[cfg(not(target_os = "macos"))]
+    let path = std::env::join_paths(
+        std::iter::once(root.path().to_owned())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
     for loop_name in ["first", "second", "third"] {
         for (mode, expected) in [
             ("normal", Some("beta")),
@@ -127,18 +152,15 @@ else: print('16 2 3 4')
                     if mode == "deadline" { "100" } else { "8000" },
                 )
                 .env("HOME", root.path())
-                .env(
-                    "PATH",
-                    format!(
-                        "{}:{}",
-                        root.path().display(),
-                        std::env::var("PATH").unwrap()
-                    ),
-                )
+                .env("PATH", &path)
                 .output()
                 .unwrap();
-            assert_eq!(output.status.success(), expected.is_some());
             let error = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(
+                output.status.success(),
+                expected.is_some(),
+                "{mode}: {error}"
+            );
             assert_failure(mode, loop_name, &error);
             let text = String::from_utf8(output.stdout).unwrap();
             assert!(text.contains("NODE-STATUS-DURATION-MS "));
@@ -164,8 +186,8 @@ fn assert_failure(mode: &str, loop_name: &str, error: &str) {
         assert!(!error.contains("earlier detail"));
     }
     if mode == "deadline" || mode == "wrapper137" {
-        assert!(error.contains("deadline_ms="));
-        assert!(error.contains(" expired"));
+        let millis = if mode == "deadline" { 100 } else { 8000 };
+        assert!(error.contains(&format!("deadline_ms={millis} expired")));
         assert!(!error.contains("ssh_exit="));
     } else if let Some(code) = mode.strip_prefix("wrapper") {
         assert!(error.contains(&format!("wrapper_exit={code}")));
