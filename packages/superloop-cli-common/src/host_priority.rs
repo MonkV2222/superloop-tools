@@ -160,18 +160,20 @@ fn apply_with(
     Some(value)
 }
 
-#[allow(unsafe_code)]
 fn current_priority() -> io::Result<i32> {
-    // SAFETY: Linux keeps errno in the calling thread. Clearing it distinguishes
-    // a valid niceness of -1 from a failed getpriority call.
-    unsafe {
-        *libc::__errno_location() = 0;
-        let current = libc::getpriority(libc::PRIO_PROCESS, 0);
-        if current == -1 && *libc::__errno_location() != 0 {
-            Err(io::Error::last_os_error())
-        } else {
-            Ok(current)
-        }
+    priority_of(0)
+}
+
+#[allow(unsafe_code)]
+fn priority_of(pid: libc::id_t) -> io::Result<i32> {
+    // A niceness of -1 is valid. Only a fresh errno identifies a failed read.
+    nix::errno::Errno::clear();
+    // SAFETY: getpriority takes scalar arguments and reads scheduling state.
+    let current = unsafe { libc::getpriority(libc::PRIO_PROCESS, pid) };
+    if current == -1 && nix::errno::Errno::last_raw() != 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(current)
     }
 }
 
@@ -463,17 +465,33 @@ mod tests {
                 "priority already at 19; no real increase can be exercised"
             ));
         }
-        let child = Command::new("/bin/sh")
-            .arg("-c")
-            .arg("read stat < /proc/self/stat; set -- $stat; printf '%s\\n' \"${19}\"")
-            .output()
-            .expect("start child");
-        assert!(child.status.success(), "child status: {}", child.status);
-        let observed = String::from_utf8(child.stdout)
-            .expect("child priority")
-            .trim()
-            .parse::<i32>()
-            .expect("numeric priority");
+        let mut command = Command::new("/bin/sh");
+        command.arg("-c");
+        #[cfg(not(target_os = "macos"))]
+        let observed = {
+            let child = command
+                .arg("read stat < /proc/self/stat; set -- $stat; printf '%s\\n' \"${19}\"")
+                .output()
+                .expect("start child");
+            assert!(child.status.success(), "child status: {}", child.status);
+            String::from_utf8(child.stdout)
+                .expect("child priority")
+                .trim()
+                .parse::<i32>()
+                .expect("numeric priority")
+        };
+        #[cfg(target_os = "macos")]
+        let observed = {
+            // Hold the child at read until wait closes its input.
+            let mut child = command
+                .arg("read -r line || :")
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .expect("start child");
+            let priority = super::priority_of(child.id());
+            assert!(child.wait().expect("wait for child").success());
+            priority.expect("child priority")
+        };
         assert_eq!(observed, (before + 1).min(19));
     }
 }

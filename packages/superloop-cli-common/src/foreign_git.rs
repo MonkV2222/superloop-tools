@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read as _};
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -84,7 +84,7 @@ fn lock(file: &File, operation: libc::c_int) -> io::Result<()> {
 }
 
 fn sweep(parent: &OwnedFd) -> io::Result<()> {
-    for entry in fs::read_dir(pinned(parent))? {
+    for entry in fs::read_dir(pinned(parent)?)? {
         let item = entry?;
         if item.file_name().as_encoded_bytes().starts_with(b"view-") {
             let held = match beneath(parent, &item.file_name().to_string_lossy()) {
@@ -105,37 +105,76 @@ fn sweep(parent: &OwnedFd) -> io::Result<()> {
     Ok(())
 }
 
-fn pinned(fd: &impl AsRawFd) -> PathBuf {
-    PathBuf::from(format!("/proc/self/fd/{}", fd.as_raw_fd()))
+#[cfg(not(target_os = "macos"))]
+fn pinned(fd: &impl AsRawFd) -> io::Result<PathBuf> {
+    Ok(PathBuf::from(format!("/proc/self/fd/{}", fd.as_raw_fd())))
+}
+
+#[cfg(target_os = "macos")]
+fn pinned(_fd: &impl AsRawFd) -> io::Result<PathBuf> {
+    // A name returned by F_GETPATH would cease to refer to the open inode on
+    // rename. Neither Git custody nor recursive cleanup can use that shortcut.
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Git custody requires descriptor paths",
+    ))
 }
 
 fn names(fd: &OwnedFd) -> io::Result<Vec<String>> {
+    use nix::fcntl::OFlag;
+    let flags = OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+    let mut directory = nix::dir::Dir::openat(fd, ".", flags, nix::sys::stat::Mode::empty())?;
     let mut names = Vec::new();
-    for entry in fs::read_dir(pinned(fd))? {
+    for entry in directory.iter() {
+        let entry = entry?;
+        let name = entry.file_name();
+        if matches!(name.to_bytes(), b"." | b"..") {
+            continue;
+        }
         if names.len() >= 4096 {
             return Err(io::Error::other("object directory exceeds entry limit"));
         }
         names.push(
-            entry?
-                .file_name()
-                .into_string()
-                .map_err(|_| io::Error::other("invalid object name"))?,
+            name.to_str()
+                .map_err(|_| io::Error::other("invalid object name"))?
+                .to_owned(),
         );
     }
     Ok(names)
 }
 
 fn beneath(parent: &OwnedFd, name: &str) -> io::Result<OwnedFd> {
-    File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(pinned(parent).join(name))
-        .map(Into::into)
+    use nix::fcntl::OFlag;
+    if name.is_empty() || name.contains('/') || matches!(name, "." | "..") {
+        return Err(io::Error::other("invalid child name"));
+    }
+    let flags = OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK;
+    nix::fcntl::openat(parent, name, flags, nix::sys::stat::Mode::empty()).map_err(Into::into)
+}
+
+#[cfg(target_os = "macos")]
+fn link_object(parent: &OwnedFd, name: &str, file: &File, target: &Path) -> io::Result<()> {
+    // This directory is private and unexposed until staging completes.
+    // Never follow a substituted symlink. Verify the linked inode itself.
+    let expected = file.metadata()?;
+    nix::unistd::linkat(
+        parent,
+        name,
+        nix::fcntl::AT_FDCWD,
+        target,
+        nix::fcntl::AtFlags::empty(),
+    )?;
+    let linked = target.symlink_metadata()?;
+    if !linked.is_file() || linked.dev() != expected.dev() || linked.ino() != expected.ino() {
+        fs::remove_file(target)?;
+        return Err(io::Error::other("object changed while linking"));
+    }
+    Ok(())
 }
 
 #[allow(unsafe_code)]
 fn link_open(file: &File, target: &Path) -> io::Result<()> {
-    let source = std::ffi::CString::new(pinned(file).as_os_str().as_encoded_bytes())?;
+    let source = std::ffi::CString::new(pinned(file)?.as_os_str().as_encoded_bytes())?;
     let destination = std::ffi::CString::new(target.as_os_str().as_encoded_bytes())?;
     // SAFETY: both paths are terminated, and file remains open through linkat.
     let rc = unsafe {
@@ -201,6 +240,9 @@ fn stage(
                 return Err(io::Error::other("invalid object ownership, mode or type"));
             }
             let target = folder.join(&name);
+            #[cfg(target_os = "macos")]
+            link_object(&held, &name, &file, &target)?;
+            #[cfg(not(target_os = "macos"))]
             link_open(&file, &target)?;
             if packed {
                 packs.push(format!("objects/pack/{name}"));
@@ -329,7 +371,7 @@ impl ForeignGit {
         if !home.is_dir() || home.mode() & 0o077 != 0 {
             return Err(io::Error::other("expected a private view parent"));
         }
-        let guard = File::open(pinned(parent))?;
+        let guard = File::open(pinned(parent)?)?;
         lock(&guard, libc::LOCK_EX)?;
         sweep(parent)
     }
@@ -362,12 +404,12 @@ impl ForeignGit {
                 "inspection requires a private same-device parent",
             ));
         }
-        let guard = File::open(pinned(&parent))?;
+        let guard = File::open(pinned(&parent)?)?;
         lock(&guard, libc::LOCK_EX)?;
         sweep(&parent)?;
         let directory = tempfile::Builder::new()
             .prefix("view-")
-            .tempdir_in(pinned(&parent))?;
+            .tempdir_in(pinned(&parent)?)?;
         let root_file = File::open(directory.path())?;
         fs::set_permissions(
             directory.path(),
@@ -470,7 +512,7 @@ impl ForeignGit {
         if binding.len() != 64 || !lower_hex(binding) || !index_name(name) {
             return Err(io::Error::other("invalid index identity"));
         }
-        let root = pinned(parent);
+        let root = pinned(parent)?;
         let staging = self.directory.path().join(name);
         link_open(table, &staging)?;
         fs::rename(staging, root.join(format!("{binding}-{name}")))?;
@@ -636,6 +678,26 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::MetadataExt as _;
     use std::path::Path;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_object_link_refuses_substitution() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = fs::File::open(dir.path()).unwrap().into();
+        let source = dir.path().join("source");
+        fs::write(&source, b"first").unwrap();
+        let file = fs::File::open(&source).unwrap();
+        let target = dir.path().join("target");
+        fs::rename(&source, dir.path().join("held")).unwrap();
+        fs::write(&source, b"replacement").unwrap();
+        assert!(super::link_object(&held, "source", &file, &target).is_err());
+        assert!(target.symlink_metadata().is_err());
+        fs::remove_file(&source).unwrap();
+        std::os::unix::fs::symlink("held", &source).unwrap();
+        assert!(super::link_object(&held, "source", &file, &target).is_err());
+        assert!(target.symlink_metadata().is_err());
+        assert!(super::beneath(&held, "../source").is_err());
+    }
 
     /// ´test:unit:inspection-ignores-derived-object-files´
     #[test]

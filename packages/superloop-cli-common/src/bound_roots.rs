@@ -1,14 +1,19 @@
 //! Read driver locks and recorded roots beneath held run-directory descriptors.
 
 use std::collections::BTreeSet;
-use std::fs::{self, File};
+#[cfg(any(not(target_os = "macos"), test))]
+use std::fs;
+use std::fs::File;
 use std::io::{self, Read as _};
+#[cfg(not(target_os = "macos"))]
 use std::os::fd::AsRawFd as _;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use nix::errno::Errno;
-use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
+use nix::fcntl::OFlag;
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, ResolveFlag, openat2};
 use nix::sys::signal::kill;
 use nix::unistd::Pid;
 use serde_json::{Value, json};
@@ -41,7 +46,8 @@ pub struct Scan {
     pub counts: Counts,
 }
 
-/// A PID and its procfs start time in clock ticks since boot, when recorded.
+/// A PID and its host-specific start stamp, when recorded.
+/// Linux uses ticks since boot. Darwin uses the process start time in microseconds.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LockPid {
     pub pid: u32,
@@ -103,7 +109,7 @@ pub fn parse_lock(bytes: &[u8]) -> Option<(u32, Option<u32>)> {
     Some((driver.pid, child.map(|holder| holder.pid)))
 }
 
-/// What one procfs process-state read establishes.
+/// What one process-state read establishes.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ProcessObservation {
     Alive { start_ticks: u64 },
@@ -115,8 +121,74 @@ pub enum ProcessObservation {
 ///
 /// # Errors
 /// Returns the kernel's read error, including when the process disappears.
+#[cfg(not(target_os = "macos"))]
 pub fn read_proc_stat(pid: u32) -> io::Result<Vec<u8>> {
     fs::read(format!("/proc/{pid}/stat"))
+}
+
+/// Read the state and start stamp together. Only those two fields of the
+/// proc-stat reader interface are available on Darwin.
+///
+/// # Errors
+/// Returns the kernel error or rejects an incomplete or inconsistent snapshot.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub fn read_proc_stat(pid: u32) -> io::Result<Vec<u8>> {
+    let target = i32::try_from(pid)
+        .ok()
+        .filter(|value| *value > 0)
+        .ok_or(Errno::ESRCH)?;
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let size = i32::try_from(size_of::<libc::proc_bsdinfo>()).map_err(io::Error::other)?;
+    Errno::clear();
+    // SAFETY: PROC_PIDTBSDINFO writes one proc_bsdinfo into the supplied buffer.
+    // Its size is passed in bytes, and no field is read until all bytes arrive.
+    let received = unsafe {
+        libc::proc_pidinfo(
+            target,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if received <= 0 && Errno::last_raw() != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if received != size {
+        return Err(io::Error::other("incomplete process snapshot"));
+    }
+    // SAFETY: the kernel returned the exact size of the requested structure.
+    let info = unsafe { info.assume_init() };
+    if info.pbi_pid != pid {
+        return Err(io::Error::other("process snapshot PID mismatch"));
+    }
+    darwin_stat(
+        pid,
+        info.pbi_status,
+        info.pbi_start_tvsec,
+        info.pbi_start_tvusec,
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn darwin_stat(pid: u32, status: u32, seconds: u64, micros: u64) -> io::Result<Vec<u8>> {
+    let state = match status {
+        libc::SIDL => 'I',
+        libc::SRUN => 'R',
+        libc::SSLEEP => 'S',
+        libc::SSTOP => 'T',
+        libc::SZOMB => 'Z',
+        _ => return Err(io::Error::other("unknown process state")),
+    };
+    let start = seconds
+        .checked_mul(1_000_000)
+        .and_then(|base| base.checked_add(micros))
+        .filter(|stamp| micros < 1_000_000 && *stamp != 0)
+        .ok_or_else(|| io::Error::other("invalid process start time"))?;
+    // The existing reader callbacks consume state at field 3 and start at 22.
+    // Mark the intervening fields unavailable rather than inventing counters.
+    Ok(format!("{pid} () {state} {}{start}", "- ".repeat(18)).into_bytes())
 }
 
 fn probe_pid(pid: u32) -> Result<(), Errno> {
@@ -127,7 +199,7 @@ fn probe_pid(pid: u32) -> Result<(), Errno> {
     kill(Pid::from_raw(pid), None)
 }
 
-/// Read process state and start time from procfs without turning unreadable evidence into death.
+/// Read process state and start time without turning unreadable evidence into death.
 #[must_use]
 pub fn pid_live_from_proc(pid: u32) -> ProcessObservation {
     pid_live_with(pid, &read_proc_stat)
@@ -213,10 +285,29 @@ fn open_child(parent: &File, name: &Path, directory: bool) -> Result<Option<File
         } else {
             OFlag::O_NONBLOCK
         };
-    let how = OpenHow::new()
-        .flags(flags)
-        .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS);
-    match openat2(parent, name, how) {
+    #[cfg(not(target_os = "macos"))]
+    let opened = openat2(
+        parent,
+        name,
+        OpenHow::new()
+            .flags(flags)
+            .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS),
+    );
+    #[cfg(target_os = "macos")]
+    let opened = {
+        // O_NOFOLLOW covers the entire lookup only for one literal component.
+        let bytes = name.as_os_str().as_encoded_bytes();
+        if matches!(bytes, b"" | b"." | b"..") || bytes.contains(&b'/') {
+            return Err(Errno::EINVAL);
+        }
+        nix::fcntl::openat(
+            parent,
+            name,
+            flags | OFlag::O_NOFOLLOW,
+            nix::sys::stat::Mode::empty(),
+        )
+    };
+    match opened {
         Ok(fd) => Ok(Some(File::from(fd))),
         Err(Errno::ENOENT) => Ok(None),
         Err(error) => Err(error),
@@ -332,16 +423,8 @@ pub fn scan(root: &File, paths: &[PathBuf], loop_uid: Option<u32>) -> Result<Sca
     scan_with_reader(root, paths, loop_uid, &read_proc_stat)
 }
 
-/// Scan with a supplied process reader, retaining the production scan's verdict and report form.
-///
-/// # Errors
-/// Returns a named bound-roots refusal when directory enumeration or evidence reading fails.
-pub fn scan_with_reader(
-    root: &File,
-    paths: &[PathBuf],
-    loop_uid: Option<u32>,
-    reader: &impl Fn(u32) -> io::Result<Vec<u8>>,
-) -> Result<Scan, &'static str> {
+#[cfg(not(target_os = "macos"))]
+fn run_directories(root: &File) -> Result<Vec<String>, &'static str> {
     let entries = fs::read_dir(format!("/proc/self/fd/{}", root.as_raw_fd()))
         .map_err(|_| "bound-roots-read")?;
     let mut directories = Vec::new();
@@ -355,6 +438,51 @@ pub fn scan_with_reader(
             directories.push(name);
         }
     }
+    Ok(directories)
+}
+
+#[cfg(target_os = "macos")]
+fn run_directories(root: &File) -> Result<Vec<String>, &'static str> {
+    use nix::dir::{Dir, Type};
+    use nix::fcntl::AtFlags;
+    use nix::sys::stat::{Mode, SFlag, fstatat};
+
+    // A duplicated descriptor would share the caller's directory offset.
+    let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW;
+    let mut entries =
+        Dir::openat(root, ".", flags, Mode::empty()).map_err(|_| "bound-roots-read")?;
+    let mut directories = Vec::new();
+    for entry in entries.iter() {
+        let entry = entry.map_err(|_| "bound-roots-read")?;
+        let name = entry.file_name();
+        if matches!(name.to_bytes(), b"." | b"..") {
+            continue;
+        }
+        let directory = if let Some(kind) = entry.file_type() {
+            kind == Type::Directory
+        } else {
+            let stat = fstatat(root, name, AtFlags::AT_SYMLINK_NOFOLLOW)
+                .map_err(|_| "bound-roots-read")?;
+            SFlag::from_bits_truncate(stat.st_mode) == SFlag::S_IFDIR
+        };
+        if directory {
+            directories.push(name.to_str().map_err(|_| "bound-roots-name")?.to_owned());
+        }
+    }
+    Ok(directories)
+}
+
+/// Scan with a supplied process reader, retaining the production scan's verdict and report form.
+///
+/// # Errors
+/// Returns a named bound-roots refusal when directory enumeration or evidence reading fails.
+pub fn scan_with_reader(
+    root: &File,
+    paths: &[PathBuf],
+    loop_uid: Option<u32>,
+    reader: &impl Fn(u32) -> io::Result<Vec<u8>>,
+) -> Result<Scan, &'static str> {
+    let mut directories = run_directories(root)?;
     directories.sort();
     let mut matches = vec![Vec::new(); paths.len()];
     let mut unrecorded = Vec::new();
@@ -445,6 +573,119 @@ pub fn scan_with_reader(
 #[cfg(test)]
 mod process_tests {
     use super::*;
+
+    /// Scans keep the original directory across a rename and start at its first entry.
+    ///
+    /// # Panics
+    /// Panics if the fixture cannot be prepared or the scan changes its root.
+    /// ´test:unit:bound-roots-rescans-the-held-directory´
+    #[test]
+    fn bound_roots_rescans_the_held_directory() {
+        let fixture = tempfile::tempdir().expect("fixture");
+        let path = fixture.path().join("runs");
+        let held = fixture.path().join("held");
+        fs::create_dir_all(path.join("one")).expect("run directory");
+        fs::write(
+            path.join("one/bound-roots.json"),
+            br#"{"schema":1,"roots":["/original"]}"#,
+        )
+        .expect("record");
+        let root = File::open(&path).expect("held root");
+        fs::rename(&path, &held).expect("rename root");
+        fs::create_dir_all(path.join("replacement")).expect("replacement");
+        std::os::unix::fs::symlink(&path, held.join("alias")).expect("directory link");
+        for _ in 0..2 {
+            let result = scan(&root, &[PathBuf::from("/original")], None).expect("scan");
+            assert_eq!(result.status, 0);
+            assert_eq!(result.counts.runs_scanned, 1);
+            assert_eq!(result.report["paths"][0]["runs"][0]["run"], "one");
+        }
+        // A reader following the link would find a valid lock.
+        fs::write(held.join("target"), format!("{}\n", std::process::id())).expect("lock target");
+        std::os::unix::fs::symlink(held.join("target"), held.join("one/.codex-lane.lock"))
+            .expect("lock link");
+        let refused = scan(&root, &[], None).expect("refusal");
+        assert_eq!(refused.status, 1);
+        assert_eq!(refused.report["kind"], "bound-roots-lock");
+    }
+
+    /// # Panics
+    /// Panics if a component can escape the held directory or follow a link.
+    /// ´test:unit:darwin-child-reads-need-a-literal-component´
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn darwin_child_reads_need_a_literal_component() {
+        let fixture = tempfile::tempdir().expect("fixture");
+        let root = File::open(fixture.path()).expect("held root");
+        for invalid in ["", ".", "..", "/", "a/b", "a/", "./a", "../a", "a\0b"] {
+            assert_eq!(
+                open_child(&root, Path::new(invalid), true).unwrap_err(),
+                Errno::EINVAL
+            );
+        }
+        std::os::unix::fs::symlink(".", fixture.path().join("alias")).expect("link");
+        assert!(open_child(&root, Path::new("alias"), true).is_err());
+        assert!(
+            open_child(&root, Path::new("missing"), true)
+                .expect("missing child")
+                .is_none()
+        );
+    }
+
+    /// # Panics
+    /// Panics if a live process loses its start stamp or accepts a different stamp.
+    /// ´test:unit:darwin-process-stamps-distinguish-reused-pids´
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn darwin_process_stamps_distinguish_reused_pids() {
+        let pid = std::process::id();
+        let live = pid_live_from_proc(pid);
+        let ProcessObservation::Alive { start_ticks } = live else {
+            panic!("expected live test process, got {live:?}");
+        };
+        assert_ne!(start_ticks, 0);
+        assert_eq!(pid_live_from_proc(pid), live);
+        let stale = LockPid {
+            pid,
+            start: Some(start_ticks - 1),
+        };
+        assert_eq!(stale.observe(live), ProcessObservation::Dead);
+        let denied = pid_live_with_probe(
+            pid,
+            &|_| Err(io::ErrorKind::PermissionDenied.into()),
+            &|_| panic!("permission denial cannot prove absence"),
+        );
+        assert!(matches!(
+            stale.observe(denied),
+            ProcessObservation::Unknown(_)
+        ));
+    }
+
+    /// ´test:unit:darwin-process-state-rejects-incomplete-evidence´
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn darwin_process_state_rejects_incomplete_evidence() {
+        let observe = |state, seconds, micros| {
+            pid_live_with(42, &|pid| darwin_stat(pid, state, seconds, micros))
+        };
+        for state in [libc::SIDL, libc::SRUN, libc::SSLEEP, libc::SSTOP] {
+            assert_eq!(
+                observe(state, 12, 34),
+                ProcessObservation::Alive {
+                    start_ticks: 12_000_034
+                }
+            );
+        }
+        assert_eq!(observe(libc::SZOMB, 12, 34), ProcessObservation::Dead);
+        for state in [
+            observe(0, 12, 34),
+            observe(libc::SRUN, 0, 0),
+            observe(libc::SRUN, 12, 1_000_000),
+            observe(libc::SRUN, u64::MAX, 1),
+        ] {
+            assert!(matches!(state, ProcessObservation::Unknown(_)));
+        }
+    }
 
     /// # Panics
     /// Panics if the synthetic lock cannot be prepared or Agy evidence is skipped.
