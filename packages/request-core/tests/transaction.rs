@@ -144,3 +144,20 @@ fn transaction_rejects_extended_access_on_snapshots_and_locks() {
         b"private"
     );
 }
+
+/// Alternate spellings must not permit replacing the held transaction lock.
+#[test]
+fn transaction_respects_volume_case_rules_for_lock_names() {
+    let directory = tempfile::tempdir().expect("directory");
+    let descriptor = File::open(directory.path()).expect("descriptor");
+    let result = Transaction::open(&descriptor, "LOCK", "lock");
+    let alias = directory.path().join("LOCK").try_exists().expect("lookup");
+    if alias {
+        let Err(refusal) = result else {
+            panic!("accepted a lock as transaction data");
+        };
+        assert_eq!(refusal.detail, "data and lock names coincide");
+    } else {
+        assert!(result.is_ok());
+    }
+}

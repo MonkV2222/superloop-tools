@@ -192,6 +192,17 @@ impl<'a> Transaction<'a> {
         let lock =
             Flock::lock(file, FlockArg::LockExclusive).map_err(|(_, error)| failure(error))?;
         let before = snapshot(directory, name)?;
+        // A case-folding or normalizing volume can resolve different basenames
+        // to the same entry. Never let publication replace our held lock.
+        if let Some(data) = &before {
+            let held = lock.metadata().map_err(failure)?;
+            if held.dev() == data.device && held.ino() == data.inode {
+                return Err(Error::new(
+                    "requests-storage",
+                    "data and lock names coincide",
+                ));
+            }
+        }
         Ok(Self {
             directory,
             name: name.to_owned(),
