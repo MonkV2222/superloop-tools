@@ -218,7 +218,7 @@ def assert_shared_fidelity(source, published):
         'source_manifest_path': args.shared_manifest,
         'source_manifest_blob': run(
             ['git', 'rev-parse', 'HEAD:' + args.shared_manifest], source).strip(),
-        'projection_definition': 'superloop-pack/shared-projection/1',
+        'projection_definition': 'superloop-pack/shared-projection/2',
     }, provenance
 
 

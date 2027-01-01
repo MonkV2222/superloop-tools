@@ -20,7 +20,7 @@ use nix::unistd::Pid;
 use crate::{resolve_tag, run_git, validate_checkout, validate_repository, write_terminal_report};
 use superloop_publication_profile::{Manifest, safe_path};
 
-const SHARED_PROJECTION_DEFINITION: &str = "superloop-pack/shared-projection/1";
+const SHARED_PROJECTION_DEFINITION: &str = "superloop-pack/shared-projection/2";
 
 #[derive(Serialize)]
 struct SharedProvenance<'a> {
