@@ -111,3 +111,36 @@ fn transaction_lock_serializes_contending_terminal_writers() {
         b"8"
     );
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn transaction_rejects_extended_access_on_snapshots_and_locks() {
+    let directory = tempfile::tempdir().expect("directory");
+    let descriptor = File::open(directory.path()).expect("descriptor");
+    let mut transaction = Transaction::open(&descriptor, "collection", "lock").expect("lock");
+    transaction.replace(b"private").expect("publish");
+    for name in ["lock", "collection"] {
+        let path = directory.path().join(name);
+        let status = std::process::Command::new("/bin/chmod")
+            .args(["+a", "everyone allow read"])
+            .arg(&path)
+            .status()
+            .expect("install ACL");
+        assert!(status.success());
+        assert_eq!(
+            path.metadata().expect("mode").permissions().mode() & 0o777,
+            0o600
+        );
+        if name == "lock" {
+            assert!(transaction.replace(b"changed").is_err());
+        } else {
+            assert!(read(&descriptor, "collection").is_err());
+        }
+    }
+    drop(transaction);
+    assert!(Transaction::open(&descriptor, "collection", "lock").is_err());
+    assert_eq!(
+        fs::read(directory.path().join("collection")).expect("read fixture"),
+        b"private"
+    );
+}

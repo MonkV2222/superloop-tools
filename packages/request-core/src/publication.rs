@@ -162,6 +162,8 @@ fn prepare_with_sync<'a>(
         predecessor,
         file: File::from(descriptor),
     };
+    #[cfg(target_os = "macos")]
+    transaction::private_acl(&staged.file).map_err(storage)?;
     staged
         .file
         .set_permissions(std::fs::Permissions::from_mode(0o600))

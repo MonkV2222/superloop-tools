@@ -34,7 +34,41 @@ fn filename(name: &str) -> Result<(), Error> {
     }
 }
 
+// Keep request-core independent of the command layer. The same pinned
+// descriptor must be checked before accessing old data or staging new bytes.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub(crate) fn private_acl(file: &File) -> std::io::Result<()> {
+    use nix::libc;
+    use std::{io, os::fd::AsRawFd as _};
+    const ACL_TYPE_EXTENDED: libc::c_uint = 0x100;
+    unsafe extern "C" {
+        fn acl_get_fd_np(fd: libc::c_int, kind: libc::c_uint) -> *mut libc::c_void;
+        fn acl_free(acl: *mut libc::c_void) -> libc::c_int;
+    }
+    // SAFETY: the live fd is borrowed during the call. A non-null result is
+    // owned and released exactly once, without enumerating any ACL entries.
+    let acl = unsafe { acl_get_fd_np(file.as_raw_fd(), ACL_TYPE_EXTENDED) };
+    if acl.is_null() {
+        let error = io::Error::last_os_error();
+        return match error.raw_os_error() {
+            Some(libc::ENOENT) => Ok(()),
+            _ => Err(error),
+        };
+    }
+    // SAFETY: this is the ACL returned by the immediately preceding lookup.
+    if unsafe { acl_free(acl) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "transaction file has an extended ACL",
+    ))
+}
+
 pub(crate) fn validate_file(file: &File, directory: &File) -> Result<(), Error> {
+    #[cfg(target_os = "macos")]
+    private_acl(file).map_err(failure)?;
     let metadata = file.metadata().map_err(failure)?;
     if !metadata.is_file()
         || metadata.nlink() != 1
@@ -190,6 +224,8 @@ impl<'a> Transaction<'a> {
         if bytes.len() as u64 > MAX_BYTES {
             return Err(Error::new("requests-storage", "snapshot exceeds cap"));
         }
+        #[cfg(target_os = "macos")]
+        private_acl(&self.lock).map_err(failure)?;
         let held = fstat(&*self.lock).map_err(failure)?;
         let named = fstatat(
             self.directory,
@@ -222,8 +258,12 @@ impl<'a> Transaction<'a> {
         )
         .map_err(failure)?;
         let mut staged = File::from(descriptor);
-        let result = staged
-            .write_all(bytes)
+        #[cfg(target_os = "macos")]
+        let checked = private_acl(&staged);
+        #[cfg(not(target_os = "macos"))]
+        let checked: std::io::Result<()> = Ok(());
+        let result = checked
+            .and_then(|()| staged.write_all(bytes))
             .and_then(|()| staged.sync_all())
             .map_err(failure)
             .and_then(|()| {
