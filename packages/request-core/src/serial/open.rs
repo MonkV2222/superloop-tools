@@ -46,6 +46,10 @@ fn held_directory(parent: &File, name: &str) -> Result<File, Error> {
     {
         return Err(unavailable("store directory custody differs"));
     }
+    // Darwin directory ACLs may allow entry replacement even when no grant
+    // is inherited by the store files.
+    #[cfg(target_os = "macos")]
+    transaction::private_acl(&child).map_err(unavailable)?;
     Ok(child)
 }
 
@@ -57,6 +61,8 @@ fn checked_root(root: &File) -> Result<(), Error> {
     {
         return Err(unavailable("registered root custody"));
     }
+    #[cfg(target_os = "macos")]
+    transaction::private_acl(root).map_err(unavailable)?;
     Ok(())
 }
 
@@ -1025,6 +1031,43 @@ pub(super) mod tests {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    /// ´test:unit:darwin-rejects-noninherited-directory-acls-before-store-use´
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn darwin_rejects_noninherited_directory_acls_before_store_use() {
+        let grant = |path: &Path| {
+            let mode = path.metadata().expect("initial mode").mode();
+            assert!(
+                Command::new("/bin/chmod")
+                    .args(["+a", "everyone allow add_file"])
+                    .arg(path)
+                    .status()
+                    .expect("install directory ACL")
+                    .success()
+            );
+            assert_eq!(path.metadata().expect("mode with ACL").mode(), mode);
+        };
+        let empty = tempfile::tempdir().expect("empty root");
+        let root = File::open(empty.path()).expect("held root");
+        assert_eq!(store_present(&root), Ok(false));
+        grant(empty.path());
+        assert!(store_present(&root).is_err());
+        assert!(initialize_empty(&root, &["permission-case"], &FixtureDomains).is_err());
+        assert!(!empty.path().join("store").exists());
+
+        let temp = tempfile::tempdir().expect("fixture root");
+        fixture(temp.path());
+        let root = File::open(temp.path()).expect("root descriptor");
+        let store = checked_store(&root).expect("held store");
+        grant(&temp.path().join("store/leases"));
+        assert!(held_directory(&store, "leases").is_err());
+        assert_eq!(store_present(&root), Ok(true));
+        grant(&temp.path().join("store"));
+        assert!(store_present(&root).is_err());
+        assert!(open_read_only(&root).is_err());
+        assert!(open(&root).is_err());
     }
 
     /// ´test:unit:ordinary-open-checks-custody-and-metadata´
