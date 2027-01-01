@@ -80,7 +80,7 @@ pub(super) fn ensure_subdir_0700(parent: &OwnedFd, name: &str) -> Result<OwnedFd
     Ok(fd)
 }
 
-fn remove_entry(parent: &OwnedFd, name: &Path, depth: usize) -> Result<(), String> {
+fn remove_entry(parent: &OwnedFd, name: &Path, depth: usize) -> Result<bool, String> {
     if depth > MAX_CLEANUP_DEPTH {
         return Err(format!(
             "cleanup depth exceeds {MAX_CLEANUP_DEPTH} at {}",
@@ -89,11 +89,12 @@ fn remove_entry(parent: &OwnedFd, name: &Path, depth: usize) -> Result<(), Strin
     }
     let stat = match fstatat(parent, name, AtFlags::AT_SYMLINK_NOFOLLOW) {
         Ok(stat) => stat,
-        Err(nix::errno::Errno::ENOENT) => return Ok(()),
+        Err(nix::errno::Errno::ENOENT) => return Ok(false),
         Err(error) => return Err(format!("{}: {error}", name.display())),
     };
     if SFlag::from_bits_truncate(stat.st_mode) != SFlag::S_IFDIR {
         return unlinkat(parent, name, UnlinkatFlags::NoRemoveDir)
+            .map(|()| true)
             .map_err(|error| format!("{}: {error}", name.display()));
     }
     let fd = openat2(
@@ -111,10 +112,15 @@ fn remove_entry(parent: &OwnedFd, name: &Path, depth: usize) -> Result<(), Strin
         remove_entry(&fd, Path::new(&entry.file_name()), depth + 1)?;
     }
     unlinkat(parent, name, UnlinkatFlags::RemoveDir)
+        .map(|()| true)
         .map_err(|error| format!("{}: {error}", name.display()))
 }
 
-fn remove_unlisted(parent: &OwnedFd, allowed: &[&str]) -> Result<(), String> {
+fn remove_unlisted(
+    parent: &OwnedFd,
+    allowed: &[&str],
+    stderr: &mut dyn std::io::Write,
+) -> Result<(), String> {
     let entries = fs::read_dir(format!("/proc/self/fd/{}", parent.as_raw_fd()))
         .map_err(|error| error.to_string())?;
     let mut first_error = None;
@@ -132,8 +138,21 @@ fn remove_unlisted(parent: &OwnedFd, allowed: &[&str]) -> Result<(), String> {
                     },
                     _ => false,
                 };
-                if !retained && let Err(error) = remove_entry(parent, Path::new(&name), 0) {
-                    first_error.get_or_insert(error);
+                if retained {
+                    continue;
+                }
+                match remove_entry(parent, Path::new(&name), 0) {
+                    Ok(true) => {
+                        let _ignored = writeln!(
+                            stderr,
+                            "agy-lane: pure cleanup removed {}",
+                            name.as_encoded_bytes().escape_ascii()
+                        );
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        first_error.get_or_insert(error);
+                    }
                 }
             }
             Err(error) => {
@@ -160,17 +179,20 @@ fn clean_pure_credentials_and_runtime(run_dir: &Path) -> Result<(), String> {
         }
     };
     if let Some(pure) = pure {
-        if let Err(error) = remove_unlisted(&pure, &[".gemini"]) {
+        let mut stderr = std::io::stderr();
+        if let Err(error) = remove_unlisted(&pure, &[".gemini"], &mut stderr) {
             first_error.get_or_insert(error);
         }
         match open_subdir(&pure, ".gemini") {
             Ok(gemini) => {
-                if let Err(error) = remove_unlisted(&gemini, &["antigravity-cli"]) {
+                if let Err(error) = remove_unlisted(&gemini, &["antigravity-cli"], &mut stderr) {
                     first_error.get_or_insert(error);
                 }
                 match open_subdir(&gemini, "antigravity-cli") {
                     Ok(cli) => {
-                        if let Err(error) = remove_unlisted(&cli, &["conversations", "brain"]) {
+                        if let Err(error) =
+                            remove_unlisted(&cli, &["conversations", "brain"], &mut stderr)
+                        {
                             first_error.get_or_insert(error);
                         }
                     }
@@ -968,6 +990,31 @@ mod tests {
                 .exists()
         );
         assert!(pure.join(".gemini/antigravity-cli/brain/memory").exists());
+    }
+
+    /// # Panics
+    /// Panics if cleanup traces contents, misses a removal or alters a retained directory.
+    /// ´test:unit:agy-pure-cleanup-traces-removed-names´
+    #[test]
+    fn agy_pure_cleanup_traces_removed_names() {
+        use std::fs;
+        let root = tempfile::tempdir().expect("home");
+        let parent = super::open_run_dir(root.path()).expect("open home");
+        let brain = root.path().join("brain");
+        fs::create_dir(&brain).expect("retained directory");
+        fs::write(brain.join("memory"), b"synthetic").expect("memory");
+        for name in ["AGENTS.md", "GEMINI.md", "CLAUDE.md", "extra\nentry"] {
+            let path = root.path().join(name);
+            fs::write(&path, b"synthetic").expect("unlisted file");
+            let mut stderr = Vec::new();
+            super::remove_unlisted(&parent, &["brain"], &mut stderr).expect("cleanup");
+            let escaped = name.replace('\n', "\\n");
+            let expected = format!("agy-lane: pure cleanup removed {escaped}\n");
+            assert_eq!(stderr, expected.as_bytes());
+            assert!(!path.exists());
+            let memory = fs::read(brain.join("memory")).expect("memory");
+            assert_eq!(memory, b"synthetic");
+        }
     }
 
     /// # Panics
