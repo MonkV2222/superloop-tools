@@ -622,12 +622,22 @@ fn self_stat(runner: &ModelRunner) -> io::Result<Vec<u8>> {
     runner
         .fixture_self_stat
         .clone()
-        .map_or_else(|| fs::read("/proc/self/stat"), Ok)
+        .map_or_else(process_stat, Ok)
 }
 
 #[cfg(not(test))]
 fn self_stat(_runner: &ModelRunner) -> io::Result<Vec<u8>> {
+    process_stat()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn process_stat() -> io::Result<Vec<u8>> {
     fs::read("/proc/self/stat")
+}
+
+#[cfg(target_os = "macos")]
+fn process_stat() -> io::Result<Vec<u8>> {
+    superloop_cli_common::bound_roots::read_proc_stat(process::id())
 }
 
 #[cfg(test)]
@@ -698,6 +708,12 @@ pub(crate) fn run_model_at_root(
     prompt: &Prompt,
     state_root: Option<File>,
 ) -> Result<ModelResult, ModelError> {
+    if cfg!(target_os = "macos") {
+        return Err(ModelError::Launch(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "nested classification requires the Linux ancestor and executable proof",
+        )));
+    }
     let mut runner = ModelRunner::from_environment()?;
     if let Some(directory) = state_root {
         runner.state_root = Some(

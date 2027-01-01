@@ -332,6 +332,8 @@ impl Journal {
         let directory = self
             .root_descriptor()
             .ok_or_else(|| failure("registered descriptor absent"))?;
+        #[cfg(target_os = "macos")]
+        self.check_directory(&directory, true).map_err(failure)?;
         if std::os::unix::fs::MetadataExt::uid(&directory.metadata().map_err(failure)?)
             != nix::unistd::geteuid().as_raw()
         {

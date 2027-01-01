@@ -2,39 +2,39 @@
 
 pub mod command_checks;
 pub mod evidence;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod hook;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod hook_entry;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod journal;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod model;
 mod proc;
 pub mod request;
 pub mod requests;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod review;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod role;
 #[cfg(unix)]
 pub mod rubric;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod topology;
 
 #[cfg(not(unix))]
 compile_error!("owner rubric loading requires a no-follow open with a known symlink error");
 
 // Role checks also depend on anchored descriptor paths and atomic registry replacement.
-#[cfg(all(unix, not(target_os = "linux")))]
-compile_error!("permission-triage requires verified /proc/self/fd, O_PATH and renameat2 support");
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+compile_error!("permission-triage requires Linux or macOS descriptor and atomic rename support");
 
 pub use command_checks::{
     FastLane, HAS_MODEL_RUN_PATH, HYGIENE_RULES, HygieneRule, READ_ONLY_TABLE, ReadOnlyEntry,
     classify, matching_read_only_entry,
 };
 pub use request::{BashInput, DecodeResult, PermissionRequest, decode_request};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use {
     hook::{
         EscalationRecord, EscalationSink, HookInputError, HookOutcome, HookResponse,

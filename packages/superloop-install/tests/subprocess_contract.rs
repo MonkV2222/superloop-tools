@@ -290,6 +290,7 @@ fn registry_resolution_failure_preserves_release_identity() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 fn add_masked_acl(root: &std::path::Path) {
     use std::os::unix::ffi::OsStrExt as _;
@@ -325,6 +326,7 @@ fn add_masked_acl(root: &std::path::Path) {
 }
 
 /// ´test:integration:registry-owner-root-admits-masked-acl´
+#[cfg(target_os = "linux")]
 #[test]
 fn registry_owner_root_admits_masked_acl() {
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};

@@ -273,6 +273,45 @@ fn requests_helper_explicit_audit_verdict_inspection() {
     assert!(!fixture.0.join("state/verdicts.jsonl").exists());
 }
 
+/// ´test:integration:requests-helper-refuses-linked-journal-root´
+#[test]
+fn requests_helper_refuses_linked_journal_root() {
+    let fixture = OwnerFixture::new();
+    let root = fixture.0.join("state");
+    let moved = fixture.0.join("linked-state");
+    std::fs::rename(&root, &moved).expect("move registered root");
+    std::os::unix::fs::symlink(&moved, &root).expect("link at registered root");
+    let output = fixture.invoke("--owner-audit-verdicts", "", &Value::Null);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(
+        std::fs::read_dir(moved)
+            .expect("held destination")
+            .next()
+            .is_none()
+    );
+}
+
+/// ´test:integration:requests-helper-refuses-darwin-registry-acl´
+#[cfg(target_os = "macos")]
+#[test]
+fn requests_helper_refuses_darwin_registry_acl() {
+    let fixture = OwnerFixture::new();
+    let row = fixture.0.join("registry/fixture.env");
+    assert!(
+        Command::new("/bin/chmod")
+            .args(["+a", "everyone allow write"])
+            .arg(&row)
+            .status()
+            .expect("set extended ACL")
+            .success()
+    );
+    let output = fixture.invoke("--owner-audit-verdicts", "", &Value::Null);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(!fixture.0.join("state/escalations.jsonl").exists());
+}
+
 impl OwnerFixture {
     fn new() -> Self {
         Self::at(&temporary_root::temporary_root())

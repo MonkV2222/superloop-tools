@@ -8,9 +8,11 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use nix::errno::Errno;
-use nix::fcntl::{AtFlags, Flock, FlockArg, OFlag, RenameFlags, openat, renameat2};
-use nix::sys::stat::{Mode, fstatat, mkdirat};
-use nix::unistd::{Uid, UnlinkatFlags, close, dup, unlinkat};
+use nix::fcntl::{AtFlags, Flock, FlockArg, OFlag, openat};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{RenameFlags, renameat2};
+use nix::sys::stat::{FileStat, Mode, fstatat, mkdirat};
+use nix::unistd::{Uid, UnlinkatFlags, close, unlinkat};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
@@ -20,6 +22,42 @@ use super::{
 };
 
 const INSTALLATION_LOCK_NAME: &str = ".installation-maintenance.lock";
+
+fn stat_identity(stat: &FileStat) -> (u64, u64) {
+    // Match MetadataExt::dev's widening of Darwin's signed dev_t.
+    #[cfg(target_os = "macos")]
+    let device = i64::from(stat.st_dev).cast_unsigned();
+    #[cfg(not(target_os = "macos"))]
+    let device = stat.st_dev;
+    (device, stat.st_ino)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn rename_exclusive(from: &File, source: &Path, to: &File, target: &Path) -> nix::Result<()> {
+    renameat2(from, source, to, target, RenameFlags::RENAME_NOREPLACE)
+}
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn rename_exclusive(from: &File, source: &Path, to: &File, target: &Path) -> nix::Result<()> {
+    use nix::{NixPath as _, libc};
+    source.with_nix_path(|source| {
+        target.with_nix_path(|target| {
+            // SAFETY: both names remain NUL terminated during this call.
+            // The held parents pin the lookup and RENAME_EXCL forbids replacement.
+            let result = unsafe {
+                libc::renameatx_np(
+                    from.as_raw_fd(),
+                    source.as_ptr(),
+                    to.as_raw_fd(),
+                    target.as_ptr(),
+                    libc::RENAME_EXCL,
+                )
+            };
+            Errno::result(result).map(drop)
+        })
+    })??
+}
 
 /// A held installation lock tied to its retained root and stable lock name.
 pub(super) struct RetainedMaintenanceGuard {
@@ -84,7 +122,7 @@ impl RetainedMaintenanceGuard {
         )
         .map_err(|cause| error("inspect installation maintenance lock name", cause))?;
         if (held_lock.dev(), held_lock.ino()) != self.lock_identity
-            || (named_lock.st_dev, named_lock.st_ino) != self.lock_identity
+            || stat_identity(&named_lock) != self.lock_identity
             || held_lock.mode() & 0o777 != 0o644
         {
             return Err(format!(
@@ -481,6 +519,8 @@ pub(super) fn publish_retained_copy(
     descriptor_bytes: &[u8],
     report_bytes: &[u8],
 ) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    owned_directory(root)?;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|cause| error("retained timestamp", cause))?
@@ -488,13 +528,15 @@ pub(super) fn publish_retained_copy(
     let temporary = format!(".retained-{}-{stamp}", std::process::id());
     mkdirat(root, temporary.as_str(), Mode::S_IRWXU)
         .map_err(|cause| error("create retained staging directory", cause))?;
+    let staged = directory_child(root, Path::new(&temporary));
     let mut published = false;
     let result = (|| {
-        let staged = directory_child(root, Path::new(&temporary))
+        let staged = staged
+            .as_ref()
             .map_err(|cause| error("open retained staging directory", cause))?;
-        mkdirat(&staged, "payload", Mode::S_IRWXU)
+        mkdirat(staged, "payload", Mode::S_IRWXU)
             .map_err(|cause| error("create retained payload directory", cause))?;
-        let payload = directory_child(&staged, Path::new("payload"))
+        let payload = directory_child(staged, Path::new("payload"))
             .map_err(|cause| error("open retained payload directory", cause))?;
         payload
             .set_permissions(fs::Permissions::from_mode(0o755))
@@ -505,9 +547,9 @@ pub(super) fn publish_retained_copy(
         if retained_inventory(&payload)? != entries {
             return Err("copied retained inventory differs from reviewed source".into());
         }
-        write_metadata(&staged, "inventory.json", inventory_bytes)?;
-        write_metadata(&staged, "set.json", descriptor_bytes)?;
-        write_metadata(&staged, "staging-report.json", report_bytes)?;
+        write_metadata(staged, "inventory.json", inventory_bytes)?;
+        write_metadata(staged, "set.json", descriptor_bytes)?;
+        write_metadata(staged, "staging-report.json", report_bytes)?;
         payload
             .sync_all()
             .map_err(|cause| error("sync retained payload", cause))?;
@@ -515,7 +557,7 @@ pub(super) fn publish_retained_copy(
             .set_permissions(fs::Permissions::from_mode(0o755))
             .map_err(|cause| error("set retained wrapper mode", cause))?;
         verify_retained_wrapper(
-            &staged,
+            staged,
             entries,
             inventory_bytes,
             descriptor_bytes,
@@ -524,14 +566,10 @@ pub(super) fn publish_retained_copy(
         staged
             .sync_all()
             .map_err(|cause| error("sync retained staging", cause))?;
-        renameat2(
-            root,
-            temporary.as_str(),
-            root,
-            identity,
-            RenameFlags::RENAME_NOREPLACE,
-        )
-        .map_err(|cause| error("publish retained directory", cause))?;
+        #[cfg(target_os = "macos")]
+        named_directory_still_matches(root, Path::new(&temporary), staged)?;
+        rename_exclusive(root, Path::new(&temporary), root, Path::new(identity))
+            .map_err(|cause| error("publish retained directory", cause))?;
         published = true;
         root.sync_all()
             .map_err(|cause| error("sync retained root", cause))?;
@@ -541,8 +579,15 @@ pub(super) fn publish_retained_copy(
         if published {
             return Err(cause);
         }
-        let held_path = format!("/proc/self/fd/{}/{}", root.as_raw_fd(), temporary);
-        fs::remove_dir_all(&held_path).map_err(|cleanup| {
+        #[cfg(not(target_os = "macos"))]
+        let cleanup =
+            fs::remove_dir_all(format!("/proc/self/fd/{}/{}", root.as_raw_fd(), temporary));
+        #[cfg(target_os = "macos")]
+        let cleanup = staged
+            .as_ref()
+            .map_err(|error| format!("cannot identify staging directory: {error}"))
+            .and_then(|held| remove_staging(root, Path::new(&temporary), held));
+        cleanup.map_err(|cleanup| {
             format!("{cause}; remove incomplete retained sibling {temporary}: {cleanup}")
         })?;
         root.sync_all()
@@ -550,6 +595,27 @@ pub(super) fn publish_retained_copy(
         return Err(cause);
     }
     Ok(())
+}
+
+// macOS has no procfs descriptor paths. Walk only below the pinned staging
+// directory, with no-follow opens and an identity check before each rmdir.
+#[cfg(target_os = "macos")]
+fn remove_staging(parent: &File, name: &Path, held: &File) -> Result<()> {
+    named_directory_still_matches(parent, name, held)?;
+    for entry in directory_entries(held)? {
+        let child = Path::new(&entry);
+        match directory_child(held, child) {
+            Ok(directory) => remove_staging(held, child, &directory)?,
+            Err(Errno::ENOTDIR | Errno::ELOOP) => {
+                unlinkat(held, child, UnlinkatFlags::NoRemoveDir)
+                    .map_err(|cause| error("remove staged file", cause))?;
+            }
+            Err(cause) => return Err(error("inspect staged child", cause)),
+        }
+    }
+    named_directory_still_matches(parent, name, held)?;
+    unlinkat(parent, name, UnlinkatFlags::RemoveDir)
+        .map_err(|cause| error("remove staging directory", cause))
 }
 
 fn write_metadata(parent: &File, name: &str, bytes: &[u8]) -> Result<()> {
@@ -570,6 +636,18 @@ fn write_metadata(parent: &File, name: &str, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+// A Darwin ACL can grant write or delete rights independently of st_mode.
+// Check the held object, including on each subsequent custody check.
+#[cfg(target_os = "macos")]
+fn require_mode_only(file: &File) -> Result<()> {
+    if loop_home::custody::has_extended_acl(file)
+        .map_err(|cause| error("inspect retirement ACL", cause))?
+    {
+        return Err("retirement requires an object without an extended ACL".into());
+    }
+    Ok(())
+}
+
 fn owned_directory(file: &File) -> Result<Metadata> {
     let info = file
         .metadata()
@@ -577,6 +655,8 @@ fn owned_directory(file: &File) -> Result<Metadata> {
     if !info.is_dir() || info.uid() != Uid::effective().as_raw() || info.mode() & 0o022 != 0 {
         return Err("directory must be caller-owned and not writable by another account".into());
     }
+    #[cfg(target_os = "macos")]
+    require_mode_only(file)?;
     Ok(info)
 }
 
@@ -636,6 +716,8 @@ fn owned_file(file: &File) -> Result<Metadata> {
     {
         return Err("file must be regular, caller-owned, exclusively linked and not writable by another account".into());
     }
+    #[cfg(target_os = "macos")]
+    require_mode_only(file)?;
     Ok(info)
 }
 
@@ -727,9 +809,13 @@ pub(super) fn read_file_bytes(path: &Path) -> Result<Vec<u8>> {
 }
 
 pub(super) fn directory_entries(root: &File) -> Result<Vec<OsString>> {
-    let descriptor = dup(root).map_err(|cause| error("duplicate directory", cause))?;
-    let mut directory =
-        nix::dir::Dir::from_fd(descriptor).map_err(|cause| error("enumerate directory", cause))?;
+    let mut directory = nix::dir::Dir::openat(
+        root,
+        ".",
+        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW,
+        Mode::empty(),
+    )
+    .map_err(|cause| error("enumerate directory", cause))?;
     let mut entries = directory
         .iter()
         .map(|entry| {
@@ -925,10 +1011,8 @@ pub(super) fn pin_retained_file_with(
     let named = fstatat(&current, leaf, AtFlags::AT_SYMLINK_NOFOLLOW)
         .map_err(|cause| error("reinspect retained file name", cause))?;
     if opened.mode() & 0o777 != entry.mode
-        || before.st_dev != opened.dev()
-        || before.st_ino != opened.ino()
-        || named.st_dev != opened.dev()
-        || named.st_ino != opened.ino()
+        || stat_identity(&before) != (opened.dev(), opened.ino())
+        || stat_identity(&named) != (opened.dev(), opened.ino())
         || named.st_mode != before.st_mode
     {
         return Err(format!(
@@ -943,7 +1027,7 @@ pub(super) fn named_directory_still_matches(root: &File, name: &Path, held: &Fil
     let opened = owned_directory(held)?;
     let named = fstatat(root, name, AtFlags::AT_SYMLINK_NOFOLLOW)
         .map_err(|cause| error("inspect retained wrapper name", cause))?;
-    if named.st_dev != opened.dev() || named.st_ino != opened.ino() {
+    if stat_identity(&named) != (opened.dev(), opened.ino()) {
         return Err("retained wrapper name changed during inspection".into());
     }
     Ok(())
@@ -1003,20 +1087,14 @@ pub(super) fn move_verified(
     let opened = owned_file(source)?;
     let named = fstatat(parent, leaf, AtFlags::AT_SYMLINK_NOFOLLOW)
         .map_err(|cause| error("inspect retirement source name", cause))?;
-    if named.st_dev != opened.dev() || named.st_ino != opened.ino() {
+    if stat_identity(&named) != (opened.dev(), opened.ino()) {
         return Err(format!(
             "source identity changed before retirement: {}",
             entry.destination.display()
         ));
     }
-    renameat2(
-        parent,
-        leaf,
-        recovery,
-        destination,
-        RenameFlags::RENAME_NOREPLACE,
-    )
-    .map_err(|cause| error("exclusive retirement move", cause))?;
+    rename_exclusive(parent, leaf, recovery, destination)
+        .map_err(|cause| error("exclusive retirement move", cause))?;
     let moved =
         optional_file(recovery, destination)?.ok_or("retired file disappeared from recovery")?;
     let observed = owned_file(&moved)?;
@@ -1069,14 +1147,17 @@ fn publish_at(parent: &File, leaf: &Path, value: &impl Serialize) -> Result<()> 
         staged
             .sync_all()
             .map_err(|cause| error("sync report", cause))?;
-        renameat2(
+        #[cfg(not(target_os = "macos"))]
+        let published = renameat2(
             parent,
             temporary.as_str(),
             parent,
             leaf,
             RenameFlags::empty(),
-        )
-        .map_err(|cause| error("publish report", cause))
+        );
+        #[cfg(target_os = "macos")]
+        let published = nix::fcntl::renameat(parent, temporary.as_str(), parent, leaf);
+        published.map_err(|cause| error("publish report", cause))
     })();
     if result.is_err() {
         let _cleanup = unlinkat(parent, temporary.as_str(), UnlinkatFlags::NoRemoveDir);
@@ -1091,6 +1172,77 @@ fn publish_at(parent: &File, leaf: &Path, value: &impl Serialize) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ´test:unit:darwin-retirement-refuses-extended-acls-on-held-roots-and-files´
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn darwin_retirement_refuses_extended_acls_on_held_roots_and_files() {
+        let fixture = tempfile::tempdir().expect("fixture");
+        let root = File::open(fixture.path()).expect("held root");
+        let payload = fixture.path().join("payload");
+        fs::write(&payload, b"reviewed").expect("payload");
+        fs::set_permissions(&payload, fs::Permissions::from_mode(0o644)).expect("mode");
+        let file = File::open(&payload).expect("held payload");
+        let root_mode = owned_directory(&root).expect("ordinary root").mode();
+        let file_mode = owned_file(&file).expect("ordinary payload").mode();
+        for (path, rule) in [
+            (fixture.path(), "everyone allow add_file"),
+            (payload.as_path(), "everyone allow write"),
+        ] {
+            assert!(
+                std::process::Command::new("/bin/chmod")
+                    .args(["+a", rule])
+                    .arg(path)
+                    .status()
+                    .expect("install Darwin ACL")
+                    .success()
+            );
+        }
+        assert_eq!(root.metadata().unwrap().mode(), root_mode);
+        assert_eq!(file.metadata().unwrap().mode(), file_mode);
+        assert!(owned_file(&file).unwrap_err().contains("extended ACL"));
+        let Err(refused) = maintenance_guard(&root, fixture.path(), Duration::ZERO) else {
+            panic!("the ACL must be rejected before creating a lock");
+        };
+        assert!(refused.contains("extended ACL"), "{refused}");
+        assert!(!fixture.path().join(INSTALLATION_LOCK_NAME).exists());
+    }
+
+    /// ´test:unit:darwin-retained-collision-preserves-destination-and-removes-stage´
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn darwin_retained_collision_preserves_destination_and_removes_stage() {
+        let fixture = tempfile::tempdir().expect("fixture");
+        let root = File::open(fixture.path()).expect("root");
+        fs::create_dir(fixture.path().join("existing")).expect("destination");
+        let existing = fixture.path().join("existing/sentinel");
+        fs::write(&existing, b"prior").expect("prior content");
+        let failure = publish_retained_copy(&root, &root, &[], "existing", b"[]", b"{}", b"{}")
+            .expect_err("publication cannot overwrite");
+        assert!(failure.contains("publish retained directory"), "{failure}");
+        assert_eq!(fs::read(existing).unwrap(), b"prior");
+        assert_eq!(
+            directory_entries(&root).unwrap(),
+            [OsString::from("existing")]
+        );
+    }
+
+    /// ´test:unit:darwin-retained-cleanup-refuses-substitution´
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn darwin_retained_cleanup_refuses_substitution() {
+        let fixture = tempfile::tempdir().expect("fixture");
+        let root = File::open(fixture.path()).expect("root");
+        let path = fixture.path().join("staging");
+        fs::create_dir(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        let held = File::open(&path).unwrap();
+        fs::rename(&path, fixture.path().join("moved")).unwrap();
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("sentinel"), b"replacement").unwrap();
+        assert!(remove_staging(&root, Path::new("staging"), &held).is_err());
+        assert_eq!(fs::read(path.join("sentinel")).unwrap(), b"replacement");
+    }
 
     /// # Panics
     /// Panics only if the failed-lock cleanup runs a destructor or leaves its descriptor open.
@@ -1179,6 +1331,7 @@ mod tests {
         std::fs::create_dir(&original).expect("replacement");
         std::fs::write(original.join("replacement"), b"other bytes").expect("replacement file");
         let rows = inventory(&held, Path::new("")).expect("inventory");
+        assert_eq!(inventory(&held, Path::new("")).expect("rescan"), rows);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].destination, Path::new("owned"));
         assert_eq!(rows[0].sha256, digest(b"held bytes"));

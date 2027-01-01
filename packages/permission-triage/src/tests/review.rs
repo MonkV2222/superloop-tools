@@ -202,6 +202,42 @@ fn outbox_review_reports_record_loop_mismatch_and_uses_path() {
     );
 }
 
+/// ´test:crate:darwin-outbox-review-refuses-extended-acls-on-events-and-directories´
+#[cfg(target_os = "macos")]
+#[test]
+fn darwin_outbox_review_refuses_extended_acls_on_events_and_directories() {
+    let fixture = OutboxFixture::new("darwin-acl");
+    let outbox = fixture
+        .create_outbox("alpha")
+        .canonicalize()
+        .expect("real outbox");
+    let id = "e".repeat(64);
+    let value = schema_2(
+        escalation(&id, "2026-09-03T10:00:00.000000000Z", "printf acl"),
+        "audit",
+    );
+    write_outbox_value(&outbox, &value);
+    let load = || load_outbox_review(&[("alpha".to_owned(), outbox.clone())]);
+    assert_eq!(load().expect("ordinary event").events().len(), 1);
+    let event = outbox.join(id);
+    let grant = |path: &Path, rule: &str| {
+        assert!(
+            std::process::Command::new("/bin/chmod")
+                .args(["+a", rule])
+                .arg(path)
+                .status()
+                .expect("install Darwin ACL")
+                .success()
+        );
+    };
+    grant(&event, "everyone allow write");
+    let review = load().expect("report invalid file");
+    assert!(review.events().is_empty());
+    assert_eq!(review.malformed_files(), &[event]);
+    grant(&outbox, "everyone allow add_file");
+    assert!(matches!(load(), Err(ReviewError::OutboxUnavailable { .. })));
+}
+
 /// ´test:crate:outbox-review-skips-malformed-and-symlink-files´
 #[test]
 fn outbox_review_skips_malformed_and_symlink_files() {

@@ -905,6 +905,15 @@ pub enum NestingGuard {
 /// Verify the optional nesting proof from process identity available through `/proc`.
 #[must_use]
 pub fn verify_nesting_guard(value: Option<&OsStr>) -> NestingGuard {
+    // Darwin cannot establish the executable/ancestor proof from procfs.
+    // Never let an ordinary filesystem at /proc supply that authority.
+    if cfg!(target_os = "macos") {
+        return if value.is_some() {
+            NestingGuard::Failed
+        } else {
+            NestingGuard::Absent
+        };
+    }
     verify_nesting_guard_with(
         value,
         || fs::read("/proc/self/stat"),

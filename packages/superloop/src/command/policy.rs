@@ -2,9 +2,14 @@
 
 use super::*;
 use execute_command::snapshot::PolicySnapshot;
+#[cfg(not(target_os = "macos"))]
 use nix::fcntl::{OpenHow, ResolveFlag, openat2};
 use nix::sys::stat::fstat;
 use std::os::fd::OwnedFd;
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::OFlagExt as _;
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
 
 #[allow(dead_code)] // The schema-two object adapter is staged before production selection.
 pub(super) mod objects;
@@ -13,11 +18,22 @@ fn custody(detail: impl std::fmt::Display) -> Error {
     Error::named("execute-command-snapshot-custody", &detail.to_string())
 }
 
+#[cfg(target_os = "macos")]
+fn reject_acl(fd: &OwnedFd) -> Result<(), Error> {
+    if loop_home::custody::has_extended_acl(fd).map_err(custody)? {
+        return Err(custody("unexpected extended ACL on policy or loop tier"));
+    }
+    Ok(())
+}
+
 fn beneath(parent: &OwnedFd, name: &Path, flags: OFlag) -> Result<OwnedFd, Error> {
-    openat2(parent, name, OpenHow::new().flags(flags | OFlag::O_CLOEXEC).resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS))
+    let fd = openat2(parent, name, OpenHow::new().flags(flags | OFlag::O_CLOEXEC).resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS))
         .map_err(|error| if error == nix::errno::Errno::ENOENT {
             Error::named("execute-command-snapshot-absent", "run superloop-lane requests publish-snapshot LOOP under the owner after loop-home ensure")
-        } else { custody(error) })
+        } else { custody(error) })?;
+    #[cfg(target_os = "macos")]
+    reject_acl(&fd)?;
+    Ok(fd)
 }
 
 fn validate_file(file: &File, owner: u32, uid: u32) -> Result<(), Error> {
@@ -74,6 +90,23 @@ fn pin_root(root: &Path, loop_name: &str) -> Result<(OwnedFd, u32), Error> {
             "class root must be independent owner custody at mode 0711",
         ));
     }
+    // Darwin ACL grants are separate from mode bits. Inspect each held
+    // component before descending, including the class root itself.
+    #[cfg(target_os = "macos")]
+    let root_fd = {
+        reject_acl(&anchor_fd)?;
+        let mut current = anchor_fd;
+        for component in ["loops", loop_name] {
+            let next = beneath(&current, Path::new(component), flags)?;
+            let stat = fstat(&next).map_err(custody)?;
+            if stat.st_uid != owner || stat.st_mode & 0o022 != 0 {
+                return Err(custody("replaceable policy ancestor"));
+            }
+            current = next;
+        }
+        current
+    };
+    #[cfg(not(target_os = "macos"))]
     let (root_fd, _) = loop_home::custody::walk_directories(
         anchor_fd,
         observed,
@@ -201,6 +234,9 @@ pub(super) fn read(loop_name: &str) -> Result<(Authority, PolicySnapshot, File),
         schema: 1,
         loop_name: loop_name.into(),
         root: root.join("direct"),
+        #[cfg(target_os = "macos")]
+        device: i64::from(metadata.st_dev).cast_unsigned(),
+        #[cfg(not(target_os = "macos"))]
         device: metadata.st_dev,
         inode: metadata.st_ino,
         principal: format!("loop:{loop_name}:uid:{uid}"),

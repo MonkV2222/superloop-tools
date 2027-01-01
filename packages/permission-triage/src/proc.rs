@@ -34,6 +34,7 @@ fn fields_after_comm(stat: &[u8]) -> Option<core::str::SplitAsciiWhitespace<'_>>
 }
 
 /// Field 3: the first byte of the process state, without requiring any later field.
+#[cfg(any(test, not(target_os = "macos")))]
 pub fn state(stat: &[u8]) -> Option<u8> {
     after_comm(stat)?.first().copied()
 }

@@ -406,6 +406,38 @@ fn journal_creates_and_verifies_private_modes() {
     assert_eq!(entries, [std::ffi::OsString::from("escalations.jsonl")]);
 }
 
+/// ´test:crate:registered-journal-follows-held-root-across-replacement´
+#[test]
+fn registered_journal_follows_held_root_across_replacement() {
+    let fixture = FixtureDirectory::new("held-root");
+    let root = fixture.state_root();
+    fs::create_dir(&root).expect("registered root");
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).expect("root mode");
+    let journal = Journal::from_registered_descriptor(
+        File::open(&root).expect("directory"),
+        &root,
+        Scope::Loop,
+        RootShape::Private,
+    )
+    .expect("registered journal");
+    let moved = fixture.0.join("moved");
+    fs::rename(&root, &moved).expect("move held directory");
+    fs::create_dir(&root).expect("replacement");
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).expect("replacement mode");
+    let decoy = root.join("escalations.jsonl");
+    fs::write(&decoy, b"decoy").expect("replacement contents");
+    assert!(journal.read().expect("initially empty").is_empty());
+    journal
+        .append_test_escalation("printf held", "on held directory")
+        .expect("append");
+    let bytes = fs::read(moved.join("escalations.jsonl")).expect("original contents");
+    assert!(!bytes.is_empty());
+    assert_eq!(journal.read().expect("reread"), bytes);
+    assert_eq!(fs::read(decoy).expect("replacement untouched"), b"decoy");
+    assert!(!moved.join("escalations.lock").exists());
+    assert!(!root.join("escalations.lock").exists());
+}
+
 /// ´test:crate:public-journal-appends-and-rereads-at-0755´
 #[test]
 fn public_journal_appends_and_rereads_at_0755() {
@@ -597,6 +629,34 @@ fn worker_configuration_skips_deployment_root_access() {
     assert!(deployment_sink.configuration_error().is_some());
     fs::set_permissions(&journals, fs::Permissions::from_mode(0o700))
         .expect("restore fixture traversal");
+}
+
+/// ´test:crate:darwin-refuses-journal-root-acl-before-probing-or-reading´
+#[cfg(target_os = "macos")]
+#[test]
+fn darwin_refuses_journal_root_acl_before_probing_or_reading() {
+    let fixture = FixtureDirectory::new("root-acl");
+    let root = fixture.state_root();
+    fs::create_dir(&root).expect("root");
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).expect("mode");
+    assert!(read_journal_bytes(&root).expect("empty journal").is_empty());
+    assert!(
+        std::process::Command::new("/bin/chmod")
+            .args(["+a", "everyone allow add_file"])
+            .arg(&root)
+            .status()
+            .expect("install Darwin ACL")
+            .success()
+    );
+    assert!(matches!(
+        read_journal_bytes(&root),
+        Err(JournalError::RootMetadata(_))
+    ));
+    assert!(matches!(
+        crate::journal::establish_root(&root, None),
+        Err(JournalError::RootMetadata(_))
+    ));
+    assert!(fs::read_dir(&root).unwrap().next().is_none());
 }
 
 /// ´test:crate:worker-estate-verdict-creates-one-outbox-file´

@@ -10,6 +10,7 @@ use std::ffi::OsString;
 use std::fmt::{self, Write as _};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
+#[cfg(not(target_os = "macos"))]
 use std::os::fd::AsRawFd as _;
 use std::os::unix::fs::{
     DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
@@ -23,6 +24,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{Map, Value};
 
 use crate::hook::{ApprovalRequest, EscalationRecord, EscalationSink, Mode};
+#[cfg(not(target_os = "macos"))]
 use crate::proc;
 use crate::request::Scope;
 use crate::role::{
@@ -39,7 +41,7 @@ const JOURNAL_NAME: &str = "escalations.jsonl";
 const LOCK_NAME: &str = "escalations.lock";
 const VERDICTS_NAME: &str = "verdicts.jsonl";
 const VERDICTS_LOCK_NAME: &str = "verdicts.lock";
-const LOOP_ERROR: i32 = 40;
+const LOOP_ERROR: i32 = nix::libc::ELOOP;
 const ROOT_MODE: u32 = 0o700;
 const FILE_MODE: u32 = 0o600;
 const PUBLIC_FILE_MODE: u32 = 0o644;
@@ -166,11 +168,9 @@ impl ReviewJournal {
     /// Refuses unsafe custody; malformed complete records are skipped as in review.
     pub fn read_audit_verdicts(&self) -> Result<Vec<AuditVerdict>, JournalError> {
         let old = self.read()?;
-        let new = read_scoped_named_bytes(
-            self.journal.state_root()?,
-            self.journal.shape,
-            verdict_filename(self.journal.scope),
-        )?;
+        let new = self
+            .journal
+            .read_stream(verdict_filename(self.journal.scope))?;
         let mut verdicts = Vec::new();
         for (source, bytes) in [
             (journal_filename(self.journal.scope), old.as_slice()),
@@ -310,10 +310,19 @@ impl Journal {
         scope: Scope,
         shape: RootShape,
     ) -> Self {
-        let anchored = PathBuf::from("/proc/self/fd")
-            .join(directory.as_raw_fd().to_string())
-            .join(".");
-        let mut journal = Self::from_state_root(&anchored);
+        #[cfg(not(target_os = "macos"))]
+        let mut journal = Self::from_state_root(
+            &PathBuf::from("/proc/self/fd")
+                .join(directory.as_raw_fd().to_string())
+                .join("."),
+        );
+        #[cfg(target_os = "macos")]
+        let mut journal = {
+            let mut journal = Self::from_state_root(path);
+            // Registered I/O must never fall back to resolving the caller's path again.
+            journal.state_root = None;
+            journal
+        };
         journal.root_handle = Some(Arc::new(directory));
         journal.registered_root = Some(path.to_path_buf());
         journal.scope = scope;
@@ -343,6 +352,25 @@ impl Journal {
     ///
     /// Returns the same private-file and read errors as the journal reader.
     pub fn read(&self) -> Result<Vec<u8>, JournalError> {
+        self.read_stream(journal_filename(self.scope))
+    }
+
+    fn read_stream(&self, name: &'static str) -> Result<Vec<u8>, JournalError> {
+        #[cfg(target_os = "macos")]
+        if let Some(directory) = self.root_handle.as_deref() {
+            self.check_directory(directory, true)?;
+            let flags = nix::fcntl::OFlag::O_RDONLY | nix::fcntl::OFlag::O_NONBLOCK;
+            let mut file = match role::open_child(directory, name.as_ref(), flags) {
+                Ok(file) => file,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+                Err(error) => return Err(open_error(error)),
+            };
+            verify_journal_file(&file, self.shape)?;
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).map_err(JournalError::Read)?;
+            return Ok(bytes);
+        }
+        #[cfg(not(target_os = "macos"))]
         if let Some(directory) = &self.root_handle {
             let actual = directory
                 .metadata()
@@ -358,7 +386,88 @@ impl Journal {
                 return Err(JournalError::RootOwner { actual, effective });
             }
         }
-        read_scoped_journal_bytes(self.state_root()?, self.scope, self.shape)
+        read_scoped_named_bytes(self.state_root()?, self.shape, name)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn check_directory(&self, directory: &File, reading: bool) -> Result<(), JournalError> {
+        role::require_mode_only(directory).map_err(JournalError::RootMetadata)?;
+        let metadata = directory.metadata().map_err(JournalError::RootMetadata)?;
+        if !metadata.is_dir() {
+            return Err(JournalError::RootNotDirectory);
+        }
+        let actual = metadata.uid();
+        let effective =
+            effective_uid_override(self).unwrap_or_else(|| nix::unistd::geteuid().as_raw());
+        if actual != effective {
+            return Err(JournalError::RootOwner { actual, effective });
+        }
+        let mode = metadata.permissions().mode() & 0o7777;
+        match self.shape {
+            RootShape::Private if reading => verify_read_only_root_shape(&metadata),
+            RootShape::Private => verify_root_shape(&metadata),
+            RootShape::Public if mode & 0o022 != 0 => Err(JournalError::PublicRootWritable(mode)),
+            RootShape::Public => Ok(()),
+        }
+    }
+
+    fn with_locked_file<T>(
+        &self,
+        filename: &'static str,
+        lockname: &'static str,
+        write: impl FnOnce(&mut File) -> Result<T, JournalError>,
+    ) -> Result<T, JournalError> {
+        #[cfg(target_os = "macos")]
+        if let Some(directory) = self.root_handle.as_deref() {
+            use nix::fcntl::{OFlag, openat};
+            use nix::sys::stat::Mode;
+            self.check_directory(directory, false)?;
+            let _guard =
+                request_lock::acquire_named(directory, self, lockname).map_err(|error| {
+                    lock_error(Path::new(lockname), io::Error::other(error.to_string()))
+                })?;
+            let permissions = match self.shape {
+                RootShape::Private => FILE_MODE,
+                RootShape::Public => PUBLIC_FILE_MODE,
+            };
+            let flags = OFlag::O_RDWR
+                | OFlag::O_APPEND
+                | OFlag::O_NONBLOCK
+                | OFlag::O_NOFOLLOW
+                | OFlag::O_CLOEXEC;
+            let mut file = match openat(
+                directory,
+                filename,
+                flags | OFlag::O_CREAT | OFlag::O_EXCL,
+                Mode::from_bits_truncate(
+                    u16::try_from(permissions)
+                        .map_err(|error| JournalError::FilePermissions(io::Error::other(error)))?,
+                ),
+            ) {
+                Ok(fd) => {
+                    let file = File::from(fd);
+                    file.set_permissions(fs::Permissions::from_mode(permissions))
+                        .map_err(JournalError::FilePermissions)?;
+                    directory.sync_all().map_err(JournalError::DirectorySync)?;
+                    record_directory_sync(self);
+                    file
+                }
+                Err(nix::errno::Errno::EEXIST) => {
+                    role::open_child(directory, filename.as_ref(), flags).map_err(open_error)?
+                }
+                Err(error) => return Err(open_error(error.into())),
+            };
+            verify_journal_file(&file, self.shape)?;
+            return write(&mut file);
+        }
+        let root = self.state_root()?;
+        establish_journal_root(root, self)?;
+        let _lock = if lockname == lock_filename(self.scope) {
+            acquire_lock(root, self)?
+        } else {
+            acquire_lock_at(root, self, lockname)?
+        };
+        write(&mut open_journal_file(&root.join(filename), self)?)
     }
 
     pub(crate) fn root_descriptor(&self) -> Option<File> {
@@ -395,30 +504,32 @@ impl Journal {
                 "adjudicator root does not match its registration",
             ));
         }
-        let root = self.state_root()?;
-        establish_journal_root(root, self)?;
-        let _lock = acquire_lock(root, self)?;
-        let mut journal = open_journal_file(&root.join(journal_filename(self.scope)), self)?;
-        journal
-            .seek(SeekFrom::Start(0))
-            .map_err(JournalError::Read)?;
-        let mut bytes = Vec::new();
-        journal
-            .read_to_end(&mut bytes)
-            .map_err(JournalError::Read)?;
-        let source = disposition_source(&bytes, event_id)?;
-        if !caller.is_orchestrator()
-            || source.get("scope").and_then(Value::as_str) != Some("loop")
-            || source.get("loop_name").and_then(Value::as_str) != caller.loop_name()
-            || (outcome == DispositionOutcome::AdjudicatedApproved
-                && source.get("role").and_then(Value::as_str) != Some("orchestrator"))
-        {
-            return Err(JournalError::RecordShape(
-                "adjudicator has no authority for this caller and scope",
-            ));
-        }
-        let value = disposition_value(&source, outcome, detail, caller)?;
-        append_value(&mut journal, value)
+        self.with_locked_file(
+            journal_filename(self.scope),
+            lock_filename(self.scope),
+            |journal| {
+                journal
+                    .seek(SeekFrom::Start(0))
+                    .map_err(JournalError::Read)?;
+                let mut bytes = Vec::new();
+                journal
+                    .read_to_end(&mut bytes)
+                    .map_err(JournalError::Read)?;
+                let source = disposition_source(&bytes, event_id)?;
+                if !caller.is_orchestrator()
+                    || source.get("scope").and_then(Value::as_str) != Some("loop")
+                    || source.get("loop_name").and_then(Value::as_str) != caller.loop_name()
+                    || (outcome == DispositionOutcome::AdjudicatedApproved
+                        && source.get("role").and_then(Value::as_str) != Some("orchestrator"))
+                {
+                    return Err(JournalError::RecordShape(
+                        "adjudicator has no authority for this caller and scope",
+                    ));
+                }
+                let value = disposition_value(&source, outcome, detail, caller)?;
+                append_value(journal, value)
+            },
+        )
     }
 
     fn state_root(&self) -> Result<&Path, JournalError> {
@@ -434,11 +545,11 @@ impl Journal {
     }
 
     fn append_escalation(&self, record: &EscalationRecord) -> Result<(), JournalError> {
-        let root = self.state_root()?;
-        establish_journal_root(root, self)?;
-        let _lock = acquire_lock(root, self)?;
-        let mut journal = open_journal_file(&root.join(journal_filename(self.scope)), self)?;
-        append_value(&mut journal, escalation_value(record)?)
+        self.with_locked_file(
+            journal_filename(self.scope),
+            lock_filename(self.scope),
+            |journal| append_value(journal, escalation_value(record)?),
+        )
     }
 
     /// Append one ordinary verdict to the future addressed route's private audit stream.
@@ -455,11 +566,11 @@ impl Journal {
                 "verdict scope differs from journal",
             ));
         }
-        let root = self.state_root()?;
-        establish_journal_root(root, self)?;
-        let _lock = acquire_lock_at(root, self, verdict_lock_filename(self.scope))?;
-        let mut journal = open_journal_file(&root.join(verdict_filename(self.scope)), self)?;
-        append_value(&mut journal, escalation_value(record)?)
+        self.with_locked_file(
+            verdict_filename(self.scope),
+            verdict_lock_filename(self.scope),
+            |journal| append_value(journal, escalation_value(record)?),
+        )
     }
 
     fn consume_matching_approval(
@@ -469,45 +580,62 @@ impl Journal {
         if request.scope() != Scope::Loop || !request.role().is_orchestrator() {
             return Ok(None);
         }
+        #[cfg(target_os = "macos")]
+        let held = self.root_handle.as_deref();
+        #[cfg(not(target_os = "macos"))]
+        let held: Option<&File> = None;
         if request.mode() == Mode::Audit {
-            let Some(root) = self.optional_existing_root()? else {
-                return Ok(None);
+            let bytes = if held.is_some() {
+                self.read()?
+            } else {
+                let Some(root) = self.optional_existing_root()? else {
+                    return Ok(None);
+                };
+                read_journal_bytes(root)?
             };
-            let bytes = read_journal_bytes(root)?;
             return unconsumed_approval_source(&bytes, request)?
                 .map(|source| string_field(&source, "event_id").map(str::to_owned))
                 .transpose();
         }
-        let Some(root) = self.optional_existing_root()? else {
-            return Ok(None);
+        let status = if let Some(directory) = held {
+            nix::sys::stat::fstatat(
+                directory,
+                JOURNAL_NAME,
+                nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW,
+            )
+            .map(drop)
+            .map_err(io::Error::from)
+        } else {
+            let Some(root) = self.optional_existing_root()? else {
+                return Ok(None);
+            };
+            root.join(JOURNAL_NAME).symlink_metadata().map(drop)
         };
-        let journal_path = root.join(JOURNAL_NAME);
-        match journal_path.symlink_metadata() {
+        match status {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(JournalError::FileMetadata(error)),
-            Ok(_) => {}
+            Ok(()) => {}
         }
-        establish_journal_root(root, self)?;
-        let _lock = acquire_lock(root, self)?;
-        let mut journal = open_journal_file(&journal_path, self)?;
-        journal
-            .seek(SeekFrom::Start(0))
-            .map_err(JournalError::Read)?;
-        let mut bytes = Vec::new();
-        journal
-            .read_to_end(&mut bytes)
-            .map_err(JournalError::Read)?;
-        let Some(source) = unconsumed_approval_source(&bytes, request)? else {
-            return Ok(None);
-        };
-        let event_id = string_field(&source, "event_id")?.to_owned();
-        let value = approval_consumed_value(&source, request)?;
-        let mut lines = encoded_value(value)?;
-        lines.extend(encoded_value(escalation_value(request.verdict())?)?);
-        separate_torn_tail(&mut journal)?;
-        journal.write_all(&lines).map_err(JournalError::Append)?;
-        journal.sync_data().map_err(JournalError::Sync)?;
-        Ok(Some(event_id))
+        self.with_locked_file(JOURNAL_NAME, lock_filename(self.scope), |journal| {
+            journal
+                .seek(SeekFrom::Start(0))
+                .map_err(JournalError::Read)?;
+            let mut bytes = Vec::new();
+            journal
+                .read_to_end(&mut bytes)
+                .map_err(JournalError::Read)?;
+            let Some(source) = unconsumed_approval_source(&bytes, request)? else {
+                return Ok(None);
+            };
+            let event_id = string_field(&source, "event_id")?.to_owned();
+            let value = approval_consumed_value(&source, request)?;
+            let mut lines = encoded_value(value)?;
+            lines.extend(encoded_value(escalation_value(request.verdict())?)?);
+            separate_torn_tail(journal)?;
+            journal.write_all(&lines).map_err(JournalError::Append)?;
+            journal.sync_data().map_err(JournalError::Sync)?;
+            Ok(Some(event_id))
+        })
     }
 
     fn optional_existing_root(&self) -> Result<Option<&Path>, JournalError> {
@@ -525,38 +653,40 @@ impl Journal {
         command: &str,
         reason: &str,
     ) -> Result<(), JournalError> {
-        let root = self.state_root()?;
-        establish_journal_root(root, self)?;
-        let _lock = acquire_lock(root, self)?;
-        let mut journal = open_journal_file(&root.join(journal_filename(self.scope)), self)?;
-        let recorded_at = recorded_at()?;
-        let digest = request_digest("Bash", "/workspace/project", command);
-        let mut value = schema_2_test_value(base_value(BaseFields {
-            event: "escalated",
-            event_id: event_id(&recorded_at, &digest),
-            recorded_at,
-            tool_use_id: "use-test".to_owned(),
-            request_digest: digest,
-            tool: "Bash".to_owned(),
-            cwd: "/workspace/project".to_owned(),
-            command: command.to_owned(),
-            classification: "suspicious".to_owned(),
-            reason: reason.to_owned(),
-            general_rubric_digest: "general-digest".to_owned(),
-            owner_rubric_digest: None,
-            role: "unknown".to_owned(),
-            loop_name: None,
-            stale_session: false,
-            domain_rubric_digest: None,
-            model_status: "success".to_owned(),
-        }));
-        let object = value
-            .as_object_mut()
-            .ok_or(JournalError::RecordShape("fixture is not an object"))?;
-        object.insert("scope".to_owned(), Value::from("loop"));
-        object.insert("role".to_owned(), Value::from("orchestrator"));
-        object.insert("loop_name".to_owned(), Value::from("orchestration"));
-        append_value(&mut journal, value)
+        self.with_locked_file(
+            journal_filename(self.scope),
+            lock_filename(self.scope),
+            |journal| {
+                let recorded_at = recorded_at()?;
+                let digest = request_digest("Bash", "/workspace/project", command);
+                let mut value = schema_2_test_value(base_value(BaseFields {
+                    event: "escalated",
+                    event_id: event_id(&recorded_at, &digest),
+                    recorded_at,
+                    tool_use_id: "use-test".to_owned(),
+                    request_digest: digest,
+                    tool: "Bash".to_owned(),
+                    cwd: "/workspace/project".to_owned(),
+                    command: command.to_owned(),
+                    classification: "suspicious".to_owned(),
+                    reason: reason.to_owned(),
+                    general_rubric_digest: "general-digest".to_owned(),
+                    owner_rubric_digest: None,
+                    role: "unknown".to_owned(),
+                    loop_name: None,
+                    stale_session: false,
+                    domain_rubric_digest: None,
+                    model_status: "success".to_owned(),
+                }));
+                let object = value
+                    .as_object_mut()
+                    .ok_or(JournalError::RecordShape("fixture is not an object"))?;
+                object.insert("scope".to_owned(), Value::from("loop"));
+                object.insert("role".to_owned(), Value::from("orchestrator"));
+                object.insert("loop_name".to_owned(), Value::from("orchestration"));
+                append_value(journal, value)
+            },
+        )
     }
 
     #[cfg(test)]
@@ -787,29 +917,37 @@ pub(crate) fn write_outbox_file(
     line: &[u8],
     write_line: impl FnOnce(&mut File, &[u8]) -> io::Result<()>,
 ) -> Result<(), JournalError> {
-    let path = PathBuf::from("/proc/self/fd")
-        .join(directory.as_raw_fd().to_string())
-        .join(id);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(PUBLIC_FILE_MODE)
-        .custom_flags(OPEN_NO_FOLLOW)
-        .open(&path)
-        .map_err(|error| {
-            if error.kind() == io::ErrorKind::AlreadyExists {
-                JournalError::OutboxCollision {
-                    event_id: id.to_owned(),
-                }
-            } else {
-                JournalError::OutboxUnavailable {
-                    detail: format!("{}: {error}", outbox_path.display()),
-                }
+    use nix::fcntl::{OFlag, openat};
+    use nix::sys::stat::Mode;
+    if id.is_empty() || matches!(id, "." | "..") || id.contains('/') {
+        return Err(JournalError::OutboxUnavailable {
+            detail: "invalid outbox name".to_owned(),
+        });
+    }
+    let mut file = openat(
+        directory,
+        id,
+        OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+        Mode::from_bits_truncate(0o644),
+    )
+    .map(File::from)
+    .map_err(io::Error::from)
+    .map_err(|error| {
+        if error.kind() == io::ErrorKind::AlreadyExists {
+            JournalError::OutboxCollision {
+                event_id: id.to_owned(),
             }
-        })?;
+        } else {
+            JournalError::OutboxUnavailable {
+                detail: format!("{}: {error}", outbox_path.display()),
+            }
+        }
+    })?;
     let result = (|| {
         file.set_permissions(fs::Permissions::from_mode(PUBLIC_FILE_MODE))
             .map_err(JournalError::OutboxWrite)?;
+        #[cfg(target_os = "macos")]
+        role::require_mode_only(&file).map_err(JournalError::OutboxWrite)?;
         let owner = file.metadata().map_err(JournalError::OutboxWrite)?.uid();
         let writer = role::effective_uid().map_err(|error| JournalError::OutboxUnavailable {
             detail: error.to_string(),
@@ -826,7 +964,8 @@ pub(crate) fn write_outbox_file(
     })();
     if result.is_err() {
         drop(file);
-        let _cleanup = fs::remove_file(&path);
+        let _cleanup =
+            nix::unistd::unlinkat(directory, id, nix::unistd::UnlinkatFlags::NoRemoveDir);
     }
     result
 }
@@ -1328,7 +1467,7 @@ pub(crate) fn establish_root(root: &Path, effective_uid: Option<u32>) -> Result<
     if !root.is_absolute() {
         return Err(JournalError::StateRootNotAbsolute);
     }
-    match root.symlink_metadata() {
+    match root_metadata(root) {
         Ok(metadata) => verify_root_metadata(root, &metadata, effective_uid),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             let mut builder = fs::DirBuilder::new();
@@ -1364,6 +1503,9 @@ fn verify_existing_public_root(root: &Path) -> Result<(), JournalError> {
     if mode & 0o022 != 0 {
         return Err(JournalError::PublicRootWritable(mode));
     }
+    #[cfg(target_os = "macos")]
+    let effective = nix::unistd::geteuid().as_raw();
+    #[cfg(not(target_os = "macos"))]
     let effective = fs::metadata("/proc/self")
         .map_err(JournalError::RootMetadata)?
         .uid();
@@ -1386,11 +1528,31 @@ fn verify_existing_root_for_review(root: &Path) -> Result<(), JournalError> {
     verify_read_only_root_shape(&metadata)
 }
 
+// Unregistered journals also need to reject directory ACLs before a read,
+// lock acquisition or ownership probe. Preserve errors for non-directories.
+fn root_metadata(root: &Path) -> io::Result<fs::Metadata> {
+    let metadata = root.symlink_metadata()?;
+    #[cfg(target_os = "macos")]
+    if metadata.is_dir() {
+        let directory = OpenOptions::new()
+            .read(true)
+            .custom_flags(OPEN_NO_FOLLOW | nix::libc::O_DIRECTORY)
+            .open(root)?;
+        let held = directory.metadata()?;
+        if (held.dev(), held.ino()) != (metadata.dev(), metadata.ino()) {
+            return Err(io::Error::other("journal root changed during inspection"));
+        }
+        role::require_mode_only(&directory)?;
+        return Ok(held);
+    }
+    Ok(metadata)
+}
+
 fn existing_root_metadata(root: &Path) -> Result<fs::Metadata, JournalError> {
     if !root.is_absolute() {
         return Err(JournalError::StateRootNotAbsolute);
     }
-    root.symlink_metadata().map_err(JournalError::RootMetadata)
+    root_metadata(root).map_err(JournalError::RootMetadata)
 }
 
 fn verify_read_only_root_shape(metadata: &fs::Metadata) -> Result<(), JournalError> {
@@ -2066,6 +2228,13 @@ fn lock_snapshot(path: &Path) -> Result<LockSnapshot, JournalError> {
     })
 }
 
+#[cfg(target_os = "macos")]
+fn pid_is_live(pid: u32) -> bool {
+    use superloop_cli_common::bound_roots::{ProcessObservation, pid_live_from_proc};
+    !matches!(pid_live_from_proc(pid), ProcessObservation::Dead)
+}
+
+#[cfg(not(target_os = "macos"))]
 fn pid_is_live(pid: u32) -> bool {
     match fs::read(Path::new("/proc").join(pid.to_string()).join("stat")) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => false,
@@ -2115,6 +2284,8 @@ fn verify_journal_file(file: &File, shape: RootShape) -> Result<(), JournalError
     if shape == RootShape::Private {
         return verify_private_file(file);
     }
+    #[cfg(target_os = "macos")]
+    role::require_mode_only(file).map_err(JournalError::FileMetadata)?;
     let metadata = file.metadata().map_err(JournalError::FileMetadata)?;
     if !metadata.is_file() {
         return Err(JournalError::NotRegularFile);
@@ -2123,6 +2294,9 @@ fn verify_journal_file(file: &File, shape: RootShape) -> Result<(), JournalError
     if mode & 0o022 != 0 {
         return Err(JournalError::PublicFileWritable(mode));
     }
+    #[cfg(target_os = "macos")]
+    let effective = nix::unistd::geteuid().as_raw();
+    #[cfg(not(target_os = "macos"))]
     let effective = fs::metadata("/proc/self")
         .map_err(JournalError::FileMetadata)?
         .uid();
@@ -2144,6 +2318,8 @@ fn open_error(error: io::Error) -> JournalError {
 }
 
 fn verify_private_file(file: &File) -> Result<(), JournalError> {
+    #[cfg(target_os = "macos")]
+    role::require_mode_only(file).map_err(JournalError::FileMetadata)?;
     let metadata = file.metadata().map_err(JournalError::FileMetadata)?;
     if !metadata.is_file() {
         return Err(JournalError::NotRegularFile);

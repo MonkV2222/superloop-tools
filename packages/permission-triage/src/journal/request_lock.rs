@@ -5,10 +5,14 @@ use std::os::unix::fs::MetadataExt as _;
 use std::time::{Duration, Instant, SystemTime};
 
 use nix::errno::Errno;
-use nix::fcntl::{OFlag, RenameFlags, openat, renameat, renameat2};
+use nix::fcntl::{OFlag, openat, renameat};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{RenameFlags, renameat2};
 use nix::sys::stat::Mode;
 use nix::unistd::{UnlinkatFlags, unlinkat};
 use request_core::Error;
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{RenameFlags, renameat2};
 
 use crate::requests::failure;
 
@@ -125,7 +129,14 @@ pub(super) fn acquire<'a>(
     directory: &'a File,
     journal: &super::Journal,
 ) -> Result<Lock<'a>, Error> {
-    let name = super::lock_filename(journal.scope);
+    acquire_named(directory, journal, super::lock_filename(journal.scope))
+}
+
+pub(super) fn acquire_named<'a>(
+    directory: &'a File,
+    journal: &super::Journal,
+    name: &'static str,
+) -> Result<Lock<'a>, Error> {
     let started = Instant::now();
     loop {
         match open(

@@ -7,9 +7,12 @@ use execute_command::snapshot::{
     read_selected_group,
 };
 use nix::errno::Errno;
+#[cfg(not(target_os = "macos"))]
 use nix::fcntl::{OpenHow, ResolveFlag, openat2};
 use nix::sys::stat::FileStat;
 use std::io::Read as _;
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
 
 /// Object acquisition faults distinguish custody from unavailable content.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -84,7 +87,18 @@ fn relative_open(parent: &OwnedFd, name: &Path, flags: OFlag) -> Result<OwnedFd,
     )
 }
 
+#[cfg(target_os = "macos")]
+fn check_object_acl(fd: impl std::os::fd::AsFd) -> Result<(), ObjectReadFault> {
+    match loop_home::custody::has_extended_acl(fd) {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(ObjectReadFault::UnsafeCustody(CustodyFault::Observed)),
+        Err(_) => Err(ObjectReadFault::UnsafeCustody(CustodyFault::Unestablished)),
+    }
+}
+
 fn checked_objects(policy: &OwnedFd, owner: u32, gid: u32) -> Result<OwnedFd, ObjectReadFault> {
+    #[cfg(target_os = "macos")]
+    check_object_acl(policy)?;
     let objects = relative_open(
         policy,
         Path::new("objects"),
@@ -94,6 +108,8 @@ fn checked_objects(policy: &OwnedFd, owner: u32, gid: u32) -> Result<OwnedFd, Ob
         Errno::ENOENT => ObjectReadFault::MissingObjectsDirectory,
         _ => custody_open_fault(error),
     })?;
+    #[cfg(target_os = "macos")]
+    check_object_acl(&objects)?;
     let stat =
         fstat(&objects).map_err(|_| ObjectReadFault::UnsafeCustody(CustodyFault::Unestablished))?;
     if stat.st_uid != owner
@@ -156,6 +172,8 @@ fn checked_object_bytes_with(
     })?;
     let expected = inspect_first(&checked)
         .map_err(|_| ObjectReadFault::UnsafeCustody(CustodyFault::Unestablished))?;
+    #[cfg(target_os = "macos")]
+    check_object_acl(&checked)?;
     if expected.st_mode & nix::libc::S_IFMT != nix::libc::S_IFREG
         || expected.st_uid != owner
         || expected.st_gid != gid
@@ -176,6 +194,8 @@ fn checked_object_bytes_with(
                     Errno::ENOENT => ObjectReadFault::MissingObject,
                     _ => custody_open_fault(error),
                 })?;
+            #[cfg(target_os = "macos")]
+            check_object_acl(&current)?;
             let current = fstat(&current)
                 .map_err(|_| ObjectReadFault::UnsafeCustody(CustodyFault::Unestablished))?;
             if !same_checked_object(&expected, &current, owner, gid) {
@@ -187,6 +207,8 @@ fn checked_object_bytes_with(
             return Err(fault);
         }
     };
+    #[cfg(target_os = "macos")]
+    check_object_acl(&file)?;
     let actual =
         fstat(&file).map_err(|_| ObjectReadFault::UnsafeCustody(CustodyFault::Unestablished))?;
     if !same_checked_object(&expected, &actual, owner, gid) {

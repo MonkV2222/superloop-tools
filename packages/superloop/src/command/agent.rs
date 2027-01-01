@@ -3,12 +3,18 @@
 use super::*;
 use execute_command::request::Verdict;
 use execute_command::triage::{Profile, RunnerOutcome};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl as platform;
 use nix::fcntl::{FcntlArg, fcntl};
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 use std::os::unix::process::CommandExt as _;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin as platform;
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::OFlagExt as _;
 
 fn failure(request: &Request, status: VerdictStatus, reason: &str) -> Result<Verdict, Error> {
     Ok(execute_command::triage::judge(
@@ -59,14 +65,14 @@ fn rubric_text(policy: &PolicyObservations<'_>) -> Result<String, Error> {
         )
         .map_err(Error::storage)?;
         let relative = Path::new(path).strip_prefix("/").map_err(Error::storage)?;
-        let fd = nix::fcntl::openat2(
+        let fd = platform::openat2(
             &root,
             relative,
-            nix::fcntl::OpenHow::new()
+            platform::OpenHow::new()
                 .flags(OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK)
                 .resolve(
-                    nix::fcntl::ResolveFlag::RESOLVE_BENEATH
-                        | nix::fcntl::ResolveFlag::RESOLVE_NO_SYMLINKS,
+                    platform::ResolveFlag::RESOLVE_BENEATH
+                        | platform::ResolveFlag::RESOLVE_NO_SYMLINKS,
                 ),
         )
         .map_err(Error::storage)?;

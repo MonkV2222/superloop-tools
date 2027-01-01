@@ -3,16 +3,19 @@
 //! Pure loop-registry parsing and caller-role resolution with one secure filesystem loader.
 
 pub(crate) use nix::libc::O_NOFOLLOW as OPEN_NO_FOLLOW;
-use nix::libc::{ELOOP, O_DIRECTORY, O_PATH};
+use nix::libc::{ELOOP, O_DIRECTORY};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read as _};
+#[cfg(not(target_os = "macos"))]
 use std::os::fd::AsRawFd as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Component, Path, PathBuf};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::OFlagExt as _;
 
 /// The registry selected by the deployment instance.
 pub const LOOP_REGISTRY_VARIABLE: &str = "PERMISSION_TRIAGE_LOOP_REGISTRY";
@@ -882,7 +885,7 @@ pub enum RegistryError {
     DirectoryOwner {
         /// Owner reported by the opened directory.
         actual: u32,
-        /// Effective uid derived from `/proc/self`.
+        /// Effective uid of the reader.
         effective: u32,
     },
     /// A public worker root grants group or other write permission.
@@ -1254,15 +1257,19 @@ pub fn load_registry_with_estate_uid(
     load_registry_from_path_with_uids(&path, effective_uid()?, declared_uid).map(Some)
 }
 
-/// Read the kernel-supplied uid of the reading process from `/proc/self`.
+/// Read the kernel-supplied effective uid of the reading process.
 ///
 /// # Errors
 ///
 /// Returns a metadata error if the process identity cannot be read.
 pub fn effective_uid() -> Result<u32, RegistryError> {
-    fs::metadata("/proc/self")
+    #[cfg(target_os = "macos")]
+    let uid = Ok(nix::unistd::geteuid().as_raw());
+    #[cfg(not(target_os = "macos"))]
+    let uid = fs::metadata("/proc/self")
         .map_err(RegistryError::DirectoryMetadata)
-        .map(|metadata| metadata.uid())
+        .map(|metadata| metadata.uid());
+    uid
 }
 
 pub(crate) fn load_registry_from_path_with_uids(
@@ -1330,13 +1337,8 @@ fn load_registry_once(
         }
         _ => return Err(RegistryError::DirectoryShape),
     };
-    let anchored = PathBuf::from("/proc/self/fd").join(directory.as_raw_fd().to_string());
     on_phase(ReadPhase::BeforeListing);
-    let mut names = fs::read_dir(&anchored)
-        .map_err(RegistryError::DirectoryRead)?
-        .map(|entry| entry.map(|entry| entry.file_name()))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(RegistryError::DirectoryRead)?;
+    let mut names = directory_names(&directory).map_err(RegistryError::DirectoryRead)?;
     if names.len() > MAX_REGISTRY_ENTRIES {
         return Err(RegistryError::TooLarge);
     }
@@ -1353,8 +1355,12 @@ fn load_registry_once(
         let Some(name_text) = name.to_str().filter(|name| registry_filename(name)) else {
             continue;
         };
-        let bytes = read_registry_entry(
-            &anchored.join(&name),
+        let bytes = check_registry_entry(
+            open_child(
+                &directory,
+                &name,
+                nix::fcntl::OFlag::O_RDONLY | nix::fcntl::OFlag::O_NONBLOCK,
+            ),
             path.join(&name),
             entry_mode,
             entry_owner,
@@ -1405,15 +1411,13 @@ fn open_estate_registry_directory(path: &Path, declared: u32) -> Result<File, Re
     verify_estate_component(&directory, &component_path, declared, &mut deployment)?;
     for component in path.components() {
         if let Component::Normal(name) = component {
-            let anchored = PathBuf::from("/proc/self/fd").join(directory.as_raw_fd().to_string());
             component_path.push(name);
-            directory = OpenOptions::new()
-                .read(true)
-                .custom_flags(OPEN_NO_FOLLOW | O_DIRECTORY)
-                .open(anchored.join(name))
-                .map_err(|source| RegistryError::EstateComponentRead {
-                    path: component_path.clone(),
-                    source,
+            directory =
+                open_child(&directory, name, nix::fcntl::OFlag::O_DIRECTORY).map_err(|source| {
+                    RegistryError::EstateComponentRead {
+                        path: component_path.clone(),
+                        source,
+                    }
                 })?;
             verify_estate_component(&directory, &component_path, declared, &mut deployment)?;
         }
@@ -1434,12 +1438,25 @@ fn open_estate_registry_directory(path: &Path, declared: u32) -> Result<File, Re
     Ok(directory)
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn require_mode_only(file: &File) -> io::Result<()> {
+    if loop_home::custody::has_extended_acl(file)? {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "unexpected extended ACL",
+        ));
+    }
+    Ok(())
+}
+
 fn verify_estate_component(
     directory: &File,
     path: &Path,
     declared: u32,
     deployment: &mut Option<u32>,
 ) -> Result<(), RegistryError> {
+    #[cfg(target_os = "macos")]
+    require_mode_only(directory).map_err(RegistryError::DirectoryMetadata)?;
     let metadata = directory
         .metadata()
         .map_err(RegistryError::DirectoryMetadata)?;
@@ -1670,6 +1687,8 @@ fn open_state_root_with_modes(path: &Path, allowed_modes: &[u32]) -> Result<File
 /// group or other write permission.
 pub(crate) fn open_public_root(path: &Path, effective_uid: u32) -> Result<File, RegistryError> {
     let directory = open_root_directory(path, true)?;
+    #[cfg(target_os = "macos")]
+    require_mode_only(&directory).map_err(RegistryError::DirectoryMetadata)?;
     let metadata = directory
         .metadata()
         .map_err(RegistryError::DirectoryMetadata)?;
@@ -1688,7 +1707,10 @@ pub(crate) fn open_public_root(path: &Path, effective_uid: u32) -> Result<File, 
 
 /// Open a directory with the same symlink-free component walk used for registered roots.
 pub(crate) fn open_directory_no_follow(path: &Path) -> Result<File, RegistryError> {
-    open_root_directory(path, false)
+    let directory = open_root_directory(path, false)?;
+    #[cfg(target_os = "macos")]
+    require_mode_only(&directory).map_err(RegistryError::DirectoryMetadata)?;
+    Ok(directory)
 }
 
 fn open_root_directory(path: &Path, traversal_only: bool) -> Result<File, RegistryError> {
@@ -1700,31 +1722,81 @@ fn open_root_directory(path: &Path, traversal_only: bool) -> Result<File, Regist
     let mut directory = open_registry_directory(Path::new("/"))?;
     for component in path.components() {
         if let Component::Normal(name) = component {
-            let anchored = PathBuf::from("/proc/self/fd").join(directory.as_raw_fd().to_string());
-            directory = open_state_root_component(&anchored.join(name), traversal_only)?;
+            directory = open_state_root_component(&directory, name, traversal_only)?;
         }
     }
     Ok(directory)
 }
 
-fn open_state_root_component(path: &Path, traversal_only: bool) -> Result<File, RegistryError> {
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(OPEN_NO_FOLLOW | O_DIRECTORY | if traversal_only { O_PATH } else { 0 })
-        .open(path)
-        .map_err(|error| {
-            // A symlinked component fails `O_NOFOLLOW | O_DIRECTORY` with ENOTDIR, the same errno a
-            // plain file yields, so the open alone cannot separate the two refusals; only an lstat
-            // of the component that was just refused can. The refusal itself is unchanged either
-            // way, but a reader of the reason learns which root shape was rejected.
-            if error.raw_os_error() == Some(ELOOP)
-                || fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink())
-            {
-                RegistryError::StateRoot("root contains a symlink")
-            } else {
-                RegistryError::DirectoryMetadata(error)
+/// Enumerate a fresh view of the held directory without sharing its read offset.
+pub(crate) fn directory_names(directory: &File) -> io::Result<Vec<OsString>> {
+    #[cfg(not(target_os = "macos"))]
+    {
+        let anchored = PathBuf::from("/proc/self/fd").join(directory.as_raw_fd().to_string());
+        fs::read_dir(&anchored)?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use nix::fcntl::OFlag;
+        use std::os::unix::ffi::OsStringExt as _;
+        let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW;
+        let mut entries =
+            nix::dir::Dir::openat(directory, ".", flags, nix::sys::stat::Mode::empty())?;
+        let mut names = Vec::new();
+        for entry in entries.iter() {
+            let entry = entry?;
+            let name = entry.file_name().to_bytes();
+            if !matches!(name, b"." | b"..") {
+                names.push(OsString::from_vec(name.to_vec()));
             }
-        })
+        }
+        Ok(names)
+    }
+}
+
+pub(crate) fn open_child(
+    directory: &File,
+    name: &std::ffi::OsStr,
+    flags: nix::fcntl::OFlag,
+) -> io::Result<File> {
+    use nix::fcntl::{OFlag, openat};
+    let bytes = name.as_bytes();
+    if matches!(bytes, b"" | b"." | b"..") || bytes.contains(&b'/') {
+        return Err(io::Error::other("expected one directory entry"));
+    }
+    let flags = flags | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+    openat(directory, name, flags, nix::sys::stat::Mode::empty())
+        .map(File::from)
+        .map_err(Into::into)
+}
+
+fn open_state_root_component(
+    directory: &File,
+    name: &std::ffi::OsStr,
+    traversal_only: bool,
+) -> Result<File, RegistryError> {
+    use nix::fcntl::{AtFlags, OFlag};
+    let access = if traversal_only {
+        OFlag::O_PATH
+    } else {
+        OFlag::O_RDONLY
+    };
+    open_child(directory, name, access | OFlag::O_DIRECTORY).map_err(|error| {
+        // A symlinked component fails `O_NOFOLLOW | O_DIRECTORY` with ENOTDIR, the same errno a
+        // plain file yields, so the open alone cannot separate the two refusals; only an lstat
+        // of the component that was just refused can. The refusal itself is unchanged either
+        // way, but a reader of the reason learns which root shape was rejected.
+        if error.raw_os_error() == Some(ELOOP)
+            || nix::sys::stat::fstatat(directory, name, AtFlags::AT_SYMLINK_NOFOLLOW)
+                .is_ok_and(|metadata| metadata.st_mode & nix::libc::S_IFMT == nix::libc::S_IFLNK)
+        {
+            RegistryError::StateRoot("root contains a symlink")
+        } else {
+            RegistryError::DirectoryMetadata(error)
+        }
+    })
 }
 
 fn open_registry_directory(path: &Path) -> Result<File, RegistryError> {
@@ -1750,6 +1822,8 @@ fn verify_directory_mode(
     effective_uid: u32,
     allowed_modes: &[u32],
 ) -> Result<(), RegistryError> {
+    #[cfg(target_os = "macos")]
+    require_mode_only(directory).map_err(RegistryError::DirectoryMetadata)?;
     let metadata = directory
         .metadata()
         .map_err(RegistryError::DirectoryMetadata)?;
@@ -1765,6 +1839,7 @@ fn verify_directory_mode(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn read_registry_entry(
     path: &Path,
     display_path: PathBuf,
@@ -1775,18 +1850,30 @@ pub(crate) fn read_registry_entry(
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(OPEN_NO_FOLLOW)
-        .open(path)
-        .map_err(|error| {
-            if error.raw_os_error() == Some(ELOOP) {
-                if estate {
-                    RegistryError::EstateEntryShape(display_path.clone())
-                } else {
-                    RegistryError::DirectoryShape
-                }
+        .open(path);
+    check_registry_entry(file, display_path, expected_mode, expected_uid, estate)
+}
+
+fn check_registry_entry(
+    opened: io::Result<File>,
+    display_path: PathBuf,
+    expected_mode: u32,
+    expected_uid: u32,
+    estate: bool,
+) -> Result<Vec<u8>, RegistryError> {
+    let file = opened.map_err(|error| {
+        if error.raw_os_error() == Some(ELOOP) {
+            if estate {
+                RegistryError::EstateEntryShape(display_path.clone())
             } else {
-                RegistryError::EntryRead(error)
+                RegistryError::DirectoryShape
             }
-        })?;
+        } else {
+            RegistryError::EntryRead(error)
+        }
+    })?;
+    #[cfg(target_os = "macos")]
+    require_mode_only(&file).map_err(RegistryError::EntryRead)?;
     let metadata = file.metadata().map_err(RegistryError::EntryRead)?;
     if estate && metadata.uid() != expected_uid {
         return Err(RegistryError::EstateOwnerMismatch {
@@ -1824,9 +1911,12 @@ pub(crate) fn read_registry_entry(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(target_os = "macos"))]
     use nix::fcntl::{RenameFlags, renameat2};
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
+    #[cfg(target_os = "macos")]
+    use superloop_cli_common::darwin::{RenameFlags, renameat2};
 
     static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
 

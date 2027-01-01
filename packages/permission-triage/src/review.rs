@@ -5,16 +5,15 @@
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fmt::{self, Write as _};
-use std::fs::{self, File, OpenOptions};
+use std::fs::File;
 use std::io::Read as _;
-use std::os::fd::AsRawFd as _;
-use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
 use crate::journal::{JournalError, MAX_JOURNAL_RECORD_BYTES, read_journal_bytes, validate_record};
-use crate::role::{OPEN_NO_FOLLOW, RegistryError, open_directory_no_follow};
+use crate::role::{RegistryError, directory_names, open_child, open_directory_no_follow};
 
 /// Fixed warning shown before any retained command text.
 pub const COMMAND_CREDENTIAL_WARNING: &str = "WARNING: command text may contain credentials.";
@@ -660,22 +659,18 @@ pub fn load_outbox_review(outboxes: &[(String, PathBuf)]) -> Result<OutboxReview
                 });
             }
         };
-        let anchored = PathBuf::from("/proc/self/fd").join(directory.as_raw_fd().to_string());
-        let entries = fs::read_dir(&anchored).map_err(|error| ReviewError::OutboxUnavailable {
-            path: path.clone(),
-            detail: error.to_string(),
-        })?;
-        for entry in entries {
-            let entry = entry.map_err(|error| ReviewError::OutboxUnavailable {
+        let entries =
+            directory_names(&directory).map_err(|error| ReviewError::OutboxUnavailable {
                 path: path.clone(),
                 detail: error.to_string(),
             })?;
-            let file_name = entry.file_name();
+        for file_name in entries {
             let event_path = path.join(&file_name);
-            let file = OpenOptions::new()
-                .read(true)
-                .custom_flags(OPEN_NO_FOLLOW)
-                .open(anchored.join(&file_name));
+            let file = open_child(
+                &directory,
+                &file_name,
+                nix::fcntl::OFlag::O_RDONLY | nix::fcntl::OFlag::O_NONBLOCK,
+            );
             let parsed = file
                 .map_err(|_error| ())
                 .and_then(|file| parse_outbox_file(file, &file_name, review.events.len()));
@@ -733,6 +728,8 @@ fn parse_outbox_file(
     if !metadata.is_file() || metadata.permissions().mode() & 0o7777 != 0o644 {
         return Err(());
     }
+    #[cfg(target_os = "macos")]
+    crate::role::require_mode_only(&file).map_err(|_| ())?;
     let mut bytes = Vec::new();
     let mut limited = file.take(MAX_JOURNAL_RECORD_BYTES as u64 + 1);
     limited.read_to_end(&mut bytes).map_err(|_error| ())?;
