@@ -8,7 +8,7 @@ This records changes to the projected shared distribution. The tools repository'
 
 ### Changed
 
-- If you use per-layer filtering in `superloop-machine-output`, the manifest now admits `tracing-subscriber` from 0.3.10, the first version that supports this use of `EnvFilter`. Existing locks at 0.3.23 or later still work.
+- `superloop-machine-output` now accepts `tracing-subscriber` from 0.3.10 instead of 0.3.23. Existing locks keep working.
 - The Linux check now selects dependencies separately for Rust 1.90.0. Nightly and stable share one lock. Each resolution checks advisories and skips registry releases younger than seven days. The oldest compiler also checks that a package asking for Rust 1.91 gets a clear refusal.
 
 ### Fixed

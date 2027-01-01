@@ -64,6 +64,8 @@ If you release or install for others, verify the release signature and use Cargo
 set -eu
 python3 packages/build-sync/workspace.py resolve .
 sha256sum Cargo.lock > "$RECORD/lock.sha256"
+# Set this to the executable from the verified superloop-lint v0.44.0 release.
+export SUPERLOOP_LINTER_BINARY="${SUPERLOOP_LINTER_BINARY:?set the checker path before setup}"
 meson setup "$BUILDDIR" .
 sha256sum -c "$RECORD/lock.sha256"
 ninja -C "$BUILDDIR"
