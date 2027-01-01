@@ -218,7 +218,7 @@ def assert_shared_fidelity(source, published):
         'source_manifest_path': args.shared_manifest,
         'source_manifest_blob': run(
             ['git', 'rev-parse', 'HEAD:' + args.shared_manifest], source).strip(),
-        'projection_definition': 'superloop-pack/shared-projection/1',
+        'projection_definition': 'superloop-pack/shared-projection/2',
     }, provenance
 
 
@@ -306,14 +306,26 @@ def record_toolchain(name, cwd, environment, channel=None):
                       'rustc': rustc, 'cargo': cargo}), flush=True)
 
 
-def fresh_lock(project, fixture=None, *, minimum=False):
+def fresh_lock(project, fixture=None, *, minimum=False, floors=False):
     environment = dict(os.environ, RUSTUP_TOOLCHAIN="nightly",
                        CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS="fallback" if minimum else "allow",
                        CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="7 days",
                        CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE="deny")
     version = run([args.cargo, '--version'], project, environment)
     assert tuple(map(int, version.split()[1].split('.')[:2])) >= (1, 100), version
-    run([args.cargo, 'generate-lockfile'], project, environment)
+    flags = ['-Z', 'direct-minimal-versions'] if floors else []
+    run([args.cargo, 'generate-lockfile', *flags], project, environment)
+    if floors:
+        direct = tomllib.loads((project / 'Cargo.toml').read_text())['workspace']['dependencies']
+        packages = tomllib.loads((project / 'Cargo.lock').read_text())['package']
+        for name, spec in sorted(direct.items()):
+            requirement = spec if isinstance(spec, str) else spec['version']
+            parts = requirement.removeprefix('=').split('.')
+            floor = '.'.join(parts + ['0'] * (3 - len(parts)))
+            versions = [p['version'] for p in packages if p['name'] == name]
+            print(f'{name} floor={floor} locked={versions}', flush=True)
+            if versions != [floor]:
+                raise SystemExit(f'{name}: expected floor {floor}, resolved {versions}')
     checks = ['advisories', 'sources']
     if fixture:
         # cargo-deny cannot match file URLs in allow-git. Only the local cut
@@ -332,7 +344,7 @@ def fresh_lock(project, fixture=None, *, minimum=False):
 
 
 def toolchain_workspace(proof, published, toolchain, lock):
-    workspace = proof / ('workspace-' + toolchain)
+    workspace = proof / ('workspace-' + (toolchain if lock is not None else 'floors'))
     run(['git', 'clone', '--no-hardlinks', '-q', published, workspace], proof)
     assert not (workspace / 'Cargo.lock').exists()
     environment = os.environ.copy()
@@ -341,7 +353,9 @@ def toolchain_workspace(proof, published, toolchain, lock):
     record_toolchain(toolchain, workspace, environment)
     print(f'CARGO_SOURCE {toolchain} registry=local-cache mode=offline '
           'git=none', flush=True)
-    if toolchain == '1.90.0':
+    if lock is None:
+        lock = fresh_lock(workspace, floors=True)
+    elif toolchain == '1.90.0':
         lock = fresh_lock(workspace, minimum=True)
     (workspace / 'Cargo.lock').write_bytes(lock)
     print(json.dumps({'toolchain': toolchain,
@@ -498,6 +512,8 @@ fn main() {}
         for name, dependency_kind, rust_source in consumers:
             with battery('shared-' + name + '-' + toolchain):
                 git_consumer(proof, first, name, dependency_kind, rust_source, toolchain)
+    with battery('shared-nightly-floors'):
+        toolchain_workspace(proof, first, 'nightly', None)
 
 
 test_version_patterns()

@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.38.1] - 2027-01-01
+
+### Upgrading
+
+**Compatibility.** Apart from the shared cut of `superloop-pack`, installed programs behave as in 0.38.0. From 0.37.0, follow the 0.38.0 steps below with the 0.38.1 release. From 0.38.0, repeat its installation and door steps. Use `superloop-lint` v0.46.0 wherever those steps name v0.44.0.
+
+### Fixed
+
+- `superloop-pack cut` used to keep a comment with the dependency above it, so the shared ``Cargo.toml`` could lose the reason for a requirement. Each leading comment now stays above the requirement it explains. Projection `superloop-pack/shared-projection/2` can therefore produce a different manifest from an older source. To reproduce a previous cut, use the projection recorded in its provenance.
+- If you took `superloop-machine-output` from the 0.38.0 tools source, move to shared 0.38.1 and run `cargo check` without `--locked`. If Cargo reports a version conflict, run `cargo update` for the package it names, then repeat `cargo check`. The 0.38.0 note gave the wrong minimum. With `tracing-subscriber` 0.3.10 through 0.3.16 and a recent `regex` without Unicode support, `json_diagnostic_filter` can panic at startup. Shared 0.37.0 requires 0.3.23 and is unaffected.
+- `tracing-subscriber` 0.3.20 fixes terminal escape handling. Since 0.3.17 it also enables the Unicode support that the diagnostic filter needs.
+- `url` 2.5.9 bounds recursion on nested blob URLs. `serde_json` 1.0.157 fixes a stack overflow when parsing untrusted values and requires `serde` 1.0.220. The subscriber requires `tracing` 0.1.41. `clap` 4.4.6 allows `anstream` 0.6.8 or later, which fixes invalid UTF-8 when stripping escape sequences. If your lock still selects an older version, run `cargo update anstream`.
+
+### Changed
+
+- Nightly now audits and tests the shared crates at their direct dependency minimums. Meson builds need the signed `superloop-lint` v0.46.0 checker.
+
+### Backlog
+
+- Since 0.38.0, no items arrived or left. The backlog holds 320 items.
+
 ## [0.38.0] - 2027-01-01
 
 ### Upgrading from 0.37.0
@@ -1963,7 +1984,8 @@ If you are upgrading from 0.31.0, follow the 0.34.0 procedure below with tools 0
 - `superloop-claude-hook` and `permission-triage-hook` for handling harness events and command permissions.
 - GPL-3.0-or-later code and CC0-1.0 documents, with no backwards compatibility before 1.0.
 
-[Unreleased]: https://github.com/coraxloop/superloop-tools/compare/v0.38.0...HEAD
+[Unreleased]: https://github.com/coraxloop/superloop-tools/compare/v0.38.1...HEAD
+[0.38.1]: https://github.com/coraxloop/superloop-tools/compare/v0.38.0...v0.38.1
 [0.38.0]: https://github.com/coraxloop/superloop-tools/compare/v0.37.0...v0.38.0
 [0.37.0]: https://github.com/coraxloop/superloop-tools/compare/v0.36.0...v0.37.0
 [0.36.0]: https://github.com/coraxloop/superloop-tools/compare/v0.35.0...v0.36.0

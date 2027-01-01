@@ -12,7 +12,7 @@ members = [
 resolver = "3"
 
 [workspace.package]
-version = "0.38.0"
+version = "0.38.1"
 edition = "2024"
 # The shared crates promise Rust 1.90 and exercise it in the consumer suite.
 rust-version = "1.90"
@@ -28,10 +28,11 @@ superloop-cli-common = { path = "packages/superloop-cli-common" }
 superloop-byte-match = { path = "packages/superloop-byte-match" }
 superloop-source-identity = { path = "packages/superloop-source-identity" }
 superloop-machine-output = { path = "packages/superloop-machine-output" }
-superloop-publication-profile = { git = "https://github.com/coraxloop/superloop-lint", rev = "8cc1d1d926833d80733242c19e6417119d03ea21" } # superloop-lint v0.44.0
-superloop-lint = { git = "https://github.com/coraxloop/superloop-lint", rev = "8cc1d1d926833d80733242c19e6417119d03ea21" } # superloop-lint v0.44.0
+superloop-publication-profile = { git = "https://github.com/coraxloop/superloop-lint", rev = "430a02fa54544c89a37f0cc3b2f7ea849b6f53c1" } # superloop-lint v0.46.0
+superloop-lint = { git = "https://github.com/coraxloop/superloop-lint", rev = "430a02fa54544c89a37f0cc3b2f7ea849b6f53c1" } # superloop-lint v0.46.0
 superloop-test-support = { path = "packages/superloop-test-support" }
-clap = { version = "4", features = ["derive"] }
+# clap 4.4.6 allows anstream 0.6.8, the first fix for RUSTSEC-2024-0404.
+clap = { version = "4.4.6", features = ["derive"] }
 superloop-execwrap = { path = "packages/superloop-execwrap" }
 lane-lifecycle = { path = "packages/lane-lifecycle" }
 libc = "0.2"
@@ -51,8 +52,10 @@ pulldown-cmark = { version = "0.13", default-features = false }
 # Keep 5.0.0 until an upgrade can recover its records within the read bounds
 # (´prob:requeststore:engine-update-opens-existing-stores´).
 redb = { version = "=5.0.0", default-features = false, features = ["std"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
+# serde_json 1.0.157 requires serde 1.0.220 to match serde_core.
+serde = { version = "1.0.220", features = ["derive"] }
+# Reject deeply nested untrusted values without overflowing the stack (RUSTSEC-2026-0650).
+serde_json = { version = "1.0.157", features = ["float_roundtrip", "raw_value"] }
 sha2 = "0.11"
 # After rename, NamedTempFile::disable_cleanup (3.20) prevents drop from
 # deleting a new file at the old name.
@@ -61,11 +64,14 @@ textwrap = "0.16"
 thiserror = "2"
 toml = "1"
 toml_edit = "0.25"
-# Core instrumentation vocabulary: every workspace package depends on tracing.
-tracing = "0.1"
-# EnvFilter implements Filter for individual layers from 0.3.10.
-tracing-subscriber = { version = "0.3.10", features = ["env-filter", "json"] }
-url = "2"
+# Core instrumentation vocabulary.
+# tracing-subscriber 0.3.20 requires tracing 0.1.41 with env-filter.
+tracing = "0.1.41"
+# EnvFilter enables Unicode regex features from 0.3.17. The advisory check needs
+# 0.3.20 for ANSI escape handling (RUSTSEC-2025-0055).
+tracing-subscriber = { version = "0.3.20", features = ["env-filter", "json"] }
+# Bound recursion in the origin of nested blob URLs (RUSTSEC-2026-0592).
+url = "2.5.9"
 
 [workspace.lints.rust]
 deprecated_safe = { level = "deny", priority = -1 }
