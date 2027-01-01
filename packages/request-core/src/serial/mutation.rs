@@ -3,12 +3,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::ops::Bound;
-use std::os::unix::fs::MetadataExt as _;
 use std::time::{Duration, Instant};
 
 use nix::errno::Errno;
 use nix::fcntl::{AtFlags, Flock, FlockArg};
-use nix::sys::stat::fstatat;
+use nix::sys::stat::{fstat, fstatat};
 use redb::{
     Durability, ReadableDatabase as _, ReadableTable as _, TableDefinition, TableError,
     WriteTransaction,
@@ -310,8 +309,8 @@ impl Opened {
         };
         let named = fstatat(&self.store, "commit.lock", AtFlags::AT_SYMLINK_NOFOLLOW)
             .map_err(unavailable)?;
-        let held = lock.metadata().map_err(unavailable)?;
-        if held.dev() != named.st_dev || held.ino() != named.st_ino {
+        let held = fstat(&*lock).map_err(unavailable)?;
+        if held.st_dev != named.st_dev || held.st_ino != named.st_ino {
             return Err(conflict("commit lock identity changed"));
         }
         if expired(due) {

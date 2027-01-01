@@ -3,6 +3,25 @@ use std::os::unix::fs::{PermissionsExt as _, symlink};
 
 use request_core::transaction::{Transaction, read};
 
+/// ´test:integration:transaction-refuses-link-to-held-lock-before-publication´
+#[test]
+fn transaction_refuses_link_to_held_lock_before_publication() {
+    let directory = tempfile::tempdir().expect("directory");
+    let descriptor = File::open(directory.path()).expect("descriptor");
+    let mut transaction = Transaction::open(&descriptor, "collection", "lock").expect("lock");
+    transaction.replace(b"first").expect("publish");
+    let lock = directory.path().join("lock");
+    fs::rename(&lock, directory.path().join("saved.lock")).expect("move held lock");
+    symlink("saved.lock", &lock).expect("link to held lock");
+    let refusal = transaction.replace(b"second").expect_err("replaced lock");
+    assert_eq!(refusal.class, "requests-conflict");
+    assert_eq!(refusal.detail, "transaction lock identity changed");
+    assert_eq!(
+        read(&descriptor, "collection").expect("retained"),
+        Some(b"first".to_vec())
+    );
+}
+
 /// ´test:integration:transaction-refuses-identical-bytes-on-a-replaced-inode´
 #[test]
 fn transaction_refuses_identical_bytes_on_a_replaced_inode() {

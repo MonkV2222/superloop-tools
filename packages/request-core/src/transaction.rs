@@ -6,7 +6,7 @@ use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use nix::fcntl::{AtFlags, Flock, FlockArg, OFlag, openat, renameat};
-use nix::sys::stat::Mode;
+use nix::sys::stat::{Mode, fstat, fstatat};
 use nix::unistd::{UnlinkatFlags, unlinkat};
 
 use crate::{COLLECTION_STORAGE_CAP, Error};
@@ -138,17 +138,21 @@ impl<'a> Transaction<'a> {
                 "data and lock names coincide",
             ));
         }
+        let flags = OFlag::O_RDWR | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK;
         let descriptor = openat(
             directory,
             lock_name,
-            OFlag::O_RDWR
-                | OFlag::O_CREAT
-                | OFlag::O_NOFOLLOW
-                | OFlag::O_CLOEXEC
-                | OFlag::O_NONBLOCK,
+            flags | OFlag::O_CREAT,
             Mode::from_bits_truncate(0o600),
-        )
-        .map_err(failure)?;
+        );
+        // APFS can return ENOENT when another opener wins first creation.
+        // Reopen only an existing lock, retaining no-follow and custody checks.
+        #[cfg(target_os = "macos")]
+        let descriptor = match descriptor {
+            Err(nix::errno::Errno::ENOENT) => openat(directory, lock_name, flags, Mode::empty()),
+            other => other,
+        };
+        let descriptor = descriptor.map_err(failure)?;
         let file = File::from(descriptor);
         validate_file(&file, directory)?;
         let lock =
@@ -186,14 +190,14 @@ impl<'a> Transaction<'a> {
         if bytes.len() as u64 > MAX_BYTES {
             return Err(Error::new("requests-storage", "snapshot exceeds cap"));
         }
-        let held = self.lock.metadata().map_err(failure)?;
-        let named = nix::sys::stat::fstatat(
+        let held = fstat(&*self.lock).map_err(failure)?;
+        let named = fstatat(
             self.directory,
             self.lock_name.as_str(),
             AtFlags::AT_SYMLINK_NOFOLLOW,
         )
         .map_err(failure)?;
-        if held.dev() != named.st_dev || held.ino() != named.st_ino {
+        if held.st_dev != named.st_dev || held.st_ino != named.st_ino {
             return Err(Error::new(
                 "requests-conflict",
                 "transaction lock identity changed",

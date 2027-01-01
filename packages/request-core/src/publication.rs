@@ -8,7 +8,7 @@ use std::io::{self, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use nix::fcntl::{OFlag, RenameFlags, openat, renameat2};
+use nix::fcntl::{OFlag, openat};
 use nix::sys::stat::Mode;
 use nix::unistd::{UnlinkatFlags, unlinkat};
 
@@ -38,6 +38,38 @@ fn stem_name(stem: &str) -> Result<(), Error> {
 
 fn slot(stem: &str, number: u64) -> String {
     format!("{stem}.{number}")
+}
+
+#[cfg(not(target_os = "macos"))]
+fn rename_exclusive(directory: &File, source: &str, destination: &str) -> nix::Result<()> {
+    use nix::fcntl::{RenameFlags, renameat2};
+
+    renameat2(
+        directory,
+        source,
+        directory,
+        destination,
+        RenameFlags::RENAME_NOREPLACE,
+    )
+}
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn rename_exclusive(directory: &File, source: &str, destination: &str) -> nix::Result<()> {
+    use std::os::fd::AsRawFd as _;
+
+    use nix::{NixPath as _, errno::Errno, libc};
+
+    let fd = directory.as_raw_fd();
+    let result = source.with_nix_path(|from| {
+        destination.with_nix_path(|to| {
+            // SAFETY: Both NUL-terminated names and the borrowed directory
+            // descriptor remain valid for the duration of this call.
+            unsafe { libc::renameatx_np(fd, from.as_ptr(), fd, to.as_ptr(), libc::RENAME_EXCL) }
+        })
+    })??;
+    Errno::result(result)?;
+    Ok(())
 }
 
 /// A complete file-synced candidate that has no authoritative revision name.
@@ -176,13 +208,7 @@ impl Prepared<'_> {
                 "revision candidate has no staging name",
             ));
         };
-        match renameat2(
-            self.directory,
-            temporary,
-            self.directory,
-            self.destination.as_str(),
-            RenameFlags::RENAME_NOREPLACE,
-        ) {
+        match rename_exclusive(self.directory, temporary, &self.destination) {
             Ok(()) => {}
             Err(nix::errno::Errno::EEXIST) => {
                 return Err(Error::new("requests-conflict", "revision slot is occupied"));
@@ -216,6 +242,7 @@ mod tests {
     use std::cell::Cell;
     use std::fs::{self, File};
     use std::io::{self, Write as _};
+    use std::os::unix::fs::symlink;
     use std::path::Path;
     use std::sync::{Arc, Barrier};
     use std::time::Instant;
@@ -277,6 +304,46 @@ mod tests {
             .expect("read")
             .expect("winner");
         assert!(winner == b"writer-0" || winner == b"writer-1");
+    }
+
+    /// ´test:unit:dangling-link-occupies-slot-and-losing-candidate-is-removed´
+    #[test]
+    fn dangling_link_occupies_slot_and_losing_candidate_is_removed() {
+        let root = tempfile::tempdir().expect("root");
+        let directory = File::open(root.path()).expect("directory");
+        let candidate = prepare(&directory, "request.rev", None, b"candidate").expect("stage");
+        let slot = root.path().join("request.rev.0");
+        symlink("missing", &slot).expect("occupy slot");
+        assert_eq!(
+            candidate.publish().expect_err("occupied").class,
+            "requests-conflict"
+        );
+        assert_eq!(fs::read_link(slot).expect("link"), Path::new("missing"));
+        assert_eq!(fs::read_dir(root.path()).expect("entries").count(), 1);
+    }
+
+    /// ´test:unit:failed-predecessor-barrier-leaves-only-predecessor´
+    #[test]
+    fn failed_predecessor_barrier_leaves_only_predecessor() {
+        let root = tempfile::tempdir().expect("root");
+        let directory = File::open(root.path()).expect("directory");
+        prepare(&directory, "request.rev", None, b"first")
+            .expect("stage")
+            .publish()
+            .expect("publish");
+        let successor = prepare(&directory, "request.rev", Some(0), b"second").expect("stage");
+        let error = successor
+            .publish_with_syncs(
+                || Err(io::Error::other("injected predecessor sync failure")),
+                || panic!("successor barrier reached"),
+            )
+            .expect_err("predecessor barrier failed");
+        assert_eq!(error.class, "requests-storage");
+        assert_eq!(
+            read_durable(&directory, "request.rev", 0).expect("read"),
+            Some(b"first".to_vec())
+        );
+        assert_eq!(fs::read_dir(root.path()).expect("entries").count(), 1);
     }
 
     /// ´test:unit:post-rename-sync-failure-is-uncertain-and-reader-finishes-barrier´
