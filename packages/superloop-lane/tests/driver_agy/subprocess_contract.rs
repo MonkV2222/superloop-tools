@@ -815,11 +815,12 @@ fn agy_child_environment_excludes_desktop_credentials() {
             })
             .collect::<BTreeSet<_>>();
         assert_eq!(names, expected, "{file}");
-        let actual_nice = current_niceness();
+        let target = (current_niceness() + 10).min(19);
+        let expected = format!("SUPERLOOP_NICE_TARGET={target}");
         assert!(
             bytes
-                .windows(format!("SUPERLOOP_NICE_TARGET={actual_nice}").len())
-                .any(|window| window == format!("SUPERLOOP_NICE_TARGET={actual_nice}").as_bytes()),
+                .split(|byte| *byte == 0)
+                .any(|entry| entry == expected.as_bytes()),
             "{file}"
         );
     }

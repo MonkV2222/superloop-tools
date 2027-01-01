@@ -329,7 +329,7 @@ fn antigravity_pre_invocation_refuses_cli_and_subagent_artifact_path() {
         let output = invoke(&payload);
         assert_eq!(output.status.code(), Some(0));
         assert_eq!(output.stdout, b"{}\n");
-        assert_no_scope_state(&state);
+        assert_eq!(std::fs::read_dir(&state).expect("state").count(), 1);
     }
     payload["artifactDirectoryPath"] = serde_json::json!(cwd.join("artifacts"));
     let accepted = invoke(&payload);
@@ -1746,14 +1746,17 @@ fn antigravity_inbox_presence_notice() {
     };
     assert_mail_only();
     std::fs::write(state.join("orchestrator-disabled-GLOBAL"), []).expect("disable orchestration");
-    std::fs::remove_file(&transcript).expect("remove transcript");
-    std::fs::create_dir(&transcript).expect("unreadable transcript path");
+    std::fs::write(&transcript, []).expect("empty transcript");
     assert_mail_only();
     std::fs::remove_file(state.join("orchestrator-disabled-GLOBAL")).expect("enable global scope");
     let (_, project_flag) =
         session_core::orchestrator_toggle::flags(&state, cwd.to_str().expect("cwd"));
     std::fs::write(&project_flag, []).expect("disable project scope");
     assert_mail_only();
+    std::fs::remove_file(&project_flag).expect("enable project scope");
+    let enabled = invoke();
+    assert!(String::from_utf8_lossy(&enabled.stdout).contains("Fictional orchestration rules."));
+    std::fs::write(&project_flag, []).expect("disable project scope");
     std::fs::remove_dir_all(&inbox).expect("remove inbox");
     let failed = invoke();
     assert_eq!(failed.stdout, b"{}\n");

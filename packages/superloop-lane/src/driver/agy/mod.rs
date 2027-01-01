@@ -4,7 +4,7 @@ mod home;
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::{Read as _, Write as _};
+use std::io::Read as _;
 use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -478,13 +478,22 @@ fn auth_status(selected: &Path, cwd: &Path, run_dir: &Path) -> Result<(), String
     }
 }
 
+fn clean_before_launch(run_dir: &Path) -> Result<(), String> {
+    clean_pure_credentials_and_runtime(run_dir)
+        .map_err(|error| format!("agy-pure-custody-incomplete: {}", error.escape_debug()))
+}
+
+fn report_cleanup_error(stderr: &mut dyn std::io::Write, error: &str) {
+    let _ignored = writeln!(stderr, "agy-lane: pure cleanup: {}", error.escape_debug());
+}
+
 impl Backend for AgyBackend {
     fn step_released(&self, run_dir: &Path) {
         if let Ok(mut paths) = self.pure_cwds.lock() {
             paths.retain(|path| path.parent() != Some(run_dir));
         }
         if let Err(error) = clean_pure_credentials_and_runtime(run_dir) {
-            let _ignored = writeln!(std::io::stderr().lock(), "agy-lane: pure cleanup: {error}");
+            report_cleanup_error(&mut std::io::stderr().lock(), &error);
         }
         if let Ok(mut cleanup) = self.cleanup.lock() {
             cleanup.retain(|path| path != run_dir);
@@ -550,8 +559,7 @@ impl Backend for AgyBackend {
             return Err("agy-pure-view-unavailable: copied authority cannot be mounted".into());
         }
         home::prepare(home)?;
-        clean_pure_credentials_and_runtime(run_dir)
-            .map_err(|error| format!("agy-pure-custody-incomplete: {error}"))?;
+        clean_before_launch(run_dir)?;
         let session_settings = run_dir.join("agy-session-settings.json");
         lane_lifecycle::atomic_write(&session_settings, b"{}\n")
             .map_err(|error| format!("agy session settings: {error}"))?;
@@ -912,6 +920,9 @@ mod tests {
     #[test]
     fn agy_input_envelope_boundary() {
         super::check_input_len(super::MAX_AGY_INPUT_BYTES).expect("boundary accepted");
+        let refusal = super::clean_before_launch(run.path()).expect_err("launch refusal");
+        assert!(refusal.contains("nested\\nentry"), "{refusal}");
+        assert_eq!(refusal.lines().count(), 1);
         let error =
             super::check_input_len(super::MAX_AGY_INPUT_BYTES + 1).expect_err("oversized refusal");
         assert!(
@@ -1092,7 +1103,7 @@ mod tests {
         let mut path = cli.join("jetski_state.pbtxt");
         for _ in 0..=super::MAX_CLEANUP_DEPTH + 1 {
             fs::create_dir(&path).expect("nested directory");
-            path.push("nested");
+            path.push("nested\nentry");
         }
         for name in std::iter::once("installation_id").chain(super::SIGNIN_FILES) {
             fs::write(cli.join(name), b"synthetic").expect("authority");
@@ -1101,7 +1112,13 @@ mod tests {
         fs::create_dir(run.path().join("agy-tmp")).expect("tmp");
         let error =
             super::clean_pure_credentials_and_runtime(run.path()).expect_err("depth refusal");
-        assert!(error.contains("cleanup depth exceeds"), "{error}");
+        let mut stderr = Vec::new();
+        super::report_cleanup_error(&mut stderr, &error);
+        let expected = format!(
+            "agy-lane: pure cleanup: cleanup depth exceeds {} at nested\\nentry\n",
+            super::MAX_CLEANUP_DEPTH
+        );
+        assert_eq!(stderr, expected.as_bytes());
         for name in std::iter::once("installation_id").chain(super::SIGNIN_FILES) {
             assert!(!cli.join(name).exists());
         }
