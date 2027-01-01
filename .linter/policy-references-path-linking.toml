@@ -8,6 +8,9 @@ exclude = [{ name = "execute-command-meson-build", pattern = '%s"packages/execut
 
 [owners.TOOLS.path-references]
 exclude = [
+  # Published instructions name a home configuration that now shares a basename
+  # with the workspace Cargo settings. Keep the published release text intact.
+  { name = "published-release-instructions", pattern = '%s"CHANGELOG.md"' },
   # Verbatim licence texts have no region reader and must retain their packaged bytes.
   { name = "code-licence-text", pattern = '%s"LICENSE-CODE"' },
   { name = "documents-licence-text", pattern = '%s"LICENSE-DOCS"' },
