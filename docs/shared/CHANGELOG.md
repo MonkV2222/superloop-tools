@@ -4,12 +4,15 @@ This records changes to the projected shared distribution. The tools repository'
 
 ## [Unreleased]
 
-## [0.38.0] - 2027-01-01
+## [0.38.1] - 2027-01-01
 
 ### Changed
 
-- `superloop-machine-output` now accepts `tracing-subscriber` from 0.3.10 instead of 0.3.23. Existing locks keep working.
-- The Linux check now selects dependencies separately for Rust 1.90.0. Nightly and stable share one lock. Each resolution checks advisories and skips registry releases younger than seven days. The oldest compiler also checks that a package asking for Rust 1.91 gets a clear refusal.
+- If you use `superloop-machine-output`, pin the full commit of the shared 0.38.1 release. It accepts `tracing-subscriber` from 0.3.20 instead of 0.3.23. Refresh your lock if Cargo reports a conflict. The release check now tests the minimum versions listed below together.
+- `tracing-subscriber` 0.3.20 fixes terminal escape handling. Since 0.3.17 it also enables the Unicode support that the diagnostic filter needs.
+- `url` 2.5.9 bounds recursion on nested blob URLs. `serde_json` 1.0.157 fixes a stack overflow when parsing untrusted values and requires `serde` 1.0.220. The subscriber requires `tracing` 0.1.41. `clap` 4.4.6 avoids an `anstream` bug that could produce invalid UTF-8 when stripping escape sequences.
+- A clone contains no lock or seven-day delay setting. Plain `cargo test` selects the newest compatible versions without the release audit.
+- The Linux check now selects dependencies separately for Rust 1.90.0. Nightly and stable share one lock. Nightly also builds and tests the lowest direct versions with the newest compatible indirect dependencies. Each resolution checks advisories and skips registry releases younger than seven days. The oldest compiler also checks that a package asking for Rust 1.91 gets a clear refusal.
 
 ### Fixed
 
@@ -83,8 +86,8 @@ This records changes to the projected shared distribution. The tools repository'
 
 - Prepare the first generated Git source distribution of `superloop-execwrap` and `superloop-test-support`: source-faithful crate trees, a projected Cargo workspace, public contracts, both licences and source provenance. On Linux, the shared release battery verifies the projected workspace on the selected nightly and current stable toolchains and two independent Git consumers on stable; Rust 1.90 and other Unix platforms remain unverified. Compatibility: no earlier shared release or compatibility promise exists; consumption begins with a pinned Git revision after publication, not a package registry.
 
-[Unreleased]: https://github.com/coraxloop/superloop-tools-shared/compare/v0.38.0...HEAD
-[0.38.0]: https://github.com/coraxloop/superloop-tools-shared/compare/v0.37.0...v0.38.0
+[Unreleased]: https://github.com/coraxloop/superloop-tools-shared/compare/v0.38.1...HEAD
+[0.38.1]: https://github.com/coraxloop/superloop-tools-shared/compare/v0.37.0...v0.38.1
 [0.37.0]: https://github.com/coraxloop/superloop-tools-shared/compare/v0.35.0...v0.37.0
 [0.35.0]: https://github.com/coraxloop/superloop-tools-shared/compare/v0.34.1...v0.35.0
 [0.34.1]: https://github.com/coraxloop/superloop-tools-shared/compare/v0.24.0...v0.34.1

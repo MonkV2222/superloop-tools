@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.38.1] - 2027-01-01
+
+### Fixed
+
+- If you use `superloop-machine-output` with an old lock that selects `tracing-subscriber` below 0.3.20, update to the shared 0.38.1 commit and refresh the lock. The 0.38.0 note gave the wrong minimum. With `tracing-subscriber` 0.3.10 and a recent `regex` without Unicode support, `json_diagnostic_filter` can panic at startup. The tools build already selects 0.3.24.
+- `tracing-subscriber` 0.3.20 fixes terminal escape handling. Since 0.3.17 it also enables the Unicode support that the diagnostic filter needs.
+- `url` 2.5.9 bounds recursion on nested blob URLs. `serde_json` 1.0.157 fixes a stack overflow when parsing untrusted values and requires `serde` 1.0.220. The subscriber requires `tracing` 0.1.41. `clap` 4.4.6 avoids an `anstream` bug that could produce invalid UTF-8 when stripping escape sequences.
+
+### Changed
+
+- Nightly now audits and tests the shared crates at their direct dependency minimums. Meson builds need the signed `superloop-lint` v0.46.0 checker.
+
+### Backlog
+
+- Since 0.38.0, no items arrived or left. The backlog holds 320 items.
+
 ## [0.38.0] - 2027-01-01
 
 ### Upgrading from 0.37.0
@@ -1963,7 +1979,8 @@ If you are upgrading from 0.31.0, follow the 0.34.0 procedure below with tools 0
 - `superloop-claude-hook` and `permission-triage-hook` for handling harness events and command permissions.
 - GPL-3.0-or-later code and CC0-1.0 documents, with no backwards compatibility before 1.0.
 
-[Unreleased]: https://github.com/coraxloop/superloop-tools/compare/v0.38.0...HEAD
+[Unreleased]: https://github.com/coraxloop/superloop-tools/compare/v0.38.1...HEAD
+[0.38.1]: https://github.com/coraxloop/superloop-tools/compare/v0.38.0...v0.38.1
 [0.38.0]: https://github.com/coraxloop/superloop-tools/compare/v0.37.0...v0.38.0
 [0.37.0]: https://github.com/coraxloop/superloop-tools/compare/v0.36.0...v0.37.0
 [0.36.0]: https://github.com/coraxloop/superloop-tools/compare/v0.35.0...v0.36.0

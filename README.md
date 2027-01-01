@@ -64,7 +64,7 @@ If you release or install for others, verify the release signature and use Cargo
 set -eu
 python3 packages/build-sync/workspace.py resolve .
 sha256sum Cargo.lock > "$RECORD/lock.sha256"
-# Set this to the executable from the verified superloop-lint v0.44.0 release.
+# Set this to the executable from the verified superloop-lint v0.46.0 release.
 export SUPERLOOP_LINTER_BINARY="${SUPERLOOP_LINTER_BINARY:?set the checker path before setup}"
 meson setup "$BUILDDIR" .
 sha256sum -c "$RECORD/lock.sha256"
@@ -98,7 +98,7 @@ The serial request-store record (`rec:requeststore:serial-design`) is the approv
 
 ## Versioning · `sec:publictools:versioning`
 
-This is version 0.38.0; before 1.0 backwards compatibility is explicitly excluded, every release may change any interface, file format or command, and compatibility code (a reader that accepts an older form, a shim, a deprecated alias) is a defect to be reported, not a courtesy.
+This is version 0.38.1; before 1.0 backwards compatibility is explicitly excluded, every release may change any interface, file format or command, and compatibility code (a reader that accepts an older form, a shim, a deprecated alias) is a defect to be reported, not a courtesy.
 
 Two exceptions remain: ``build-sync --ledger`` reads the program row of a generated file, and ``build-sync census --installations-only`` reads installation rows. Each goes in the first release after its last caller has moved.
 
