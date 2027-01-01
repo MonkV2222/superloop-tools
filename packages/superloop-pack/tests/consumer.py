@@ -306,9 +306,9 @@ def record_toolchain(name, cwd, environment, channel=None):
                       'rustc': rustc, 'cargo': cargo}), flush=True)
 
 
-def fresh_lock(project, fixture=None):
+def fresh_lock(project, fixture=None, *, minimum=False):
     environment = dict(os.environ, RUSTUP_TOOLCHAIN="nightly",
-                       CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS="allow",
+                       CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS="fallback" if minimum else "allow",
                        CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="7 days",
                        CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE="deny")
     version = run([args.cargo, '--version'], project, environment)
@@ -341,6 +341,8 @@ def toolchain_workspace(proof, published, toolchain, lock):
     record_toolchain(toolchain, workspace, environment)
     print(f'CARGO_SOURCE {toolchain} registry=local-cache mode=offline '
           'git=none', flush=True)
+    if toolchain == '1.90.0':
+        lock = fresh_lock(workspace, minimum=True)
     (workspace / 'Cargo.lock').write_bytes(lock)
     print(json.dumps({'toolchain': toolchain,
                       'resolution_sha256': hashlib.sha256(lock).hexdigest(),
@@ -349,7 +351,7 @@ def toolchain_workspace(proof, published, toolchain, lock):
     run([args.cargo, 'test', '--locked', '--no-fail-fast', '--offline'], workspace, environment)
 
 
-def git_consumer(proof, published, name, dependency_kind, rust_source, toolchain, locks):
+def git_consumer(proof, published, name, dependency_kind, rust_source, toolchain):
     project = proof / (name + '-' + toolchain)
     (project / 'src').mkdir(parents=True)
     commit = run(['git', 'rev-parse', 'HEAD'], published).strip()
@@ -372,12 +374,8 @@ def git_consumer(proof, published, name, dependency_kind, rust_source, toolchain
     record_toolchain(name + '-' + toolchain, project, environment)
     print(f'CARGO_SOURCE {name} registry=reachable-index mode=online '
           'git=file-url', flush=True)
-    if name not in locks:
-        # The fixture consumes the local commit under test in place of a hosted release.
-        fixture = f'git+{published.resolve().as_uri()}?rev={commit}#{commit}'
-        locks[name] = fresh_lock(project, fixture)
-    lock = locks[name]
-    (project / 'Cargo.lock').write_bytes(lock)
+    fixture = f'git+{published.resolve().as_uri()}?rev={commit}#{commit}'
+    lock = fresh_lock(project, fixture, minimum=toolchain == '1.90.0')
     print(json.dumps({'consumer': name, 'rev': commit,
                       'resolution_sha256': hashlib.sha256(lock).hexdigest(),
                       'resolved_packages': len(tomllib.loads(lock.decode())['package'])}), flush=True)
@@ -496,11 +494,10 @@ fn main() {}
          'assert_eq!(std::fs::read(&path).unwrap(), b"fixture"); '
          'std::fs::remove_file(path).unwrap(); } }\n'),
     )
-    locks = {}
     for toolchain in ('stable', '1.90.0'):
         for name, dependency_kind, rust_source in consumers:
             with battery('shared-' + name + '-' + toolchain):
-                git_consumer(proof, first, name, dependency_kind, rust_source, toolchain, locks)
+                git_consumer(proof, first, name, dependency_kind, rust_source, toolchain)
 
 
 test_version_patterns()
