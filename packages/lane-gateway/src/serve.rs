@@ -2,6 +2,7 @@ use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::FileTypeExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -10,7 +11,9 @@ use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use nix::fcntl::{OFlag, OpenHow, ResolveFlag, open, openat2, renameat};
+use nix::fcntl::{OFlag, open, renameat};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, ResolveFlag, openat2};
 use nix::sys::signal::{SigSet, Signal};
 use nix::sys::stat::{Mode, mkdirat};
 use nix::unistd::{UnlinkatFlags, unlinkat};
@@ -782,6 +785,53 @@ fn read_request_file(worktree: &Path) -> Result<RequestRead, GatewayError> {
     }
 }
 
+fn directory_flags() -> OFlag {
+    OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NONBLOCK | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC
+}
+
+#[cfg(not(target_os = "macos"))]
+fn open_worker_path(
+    parent: &OwnedFd,
+    relative: &str,
+    flags: OFlag,
+    mode: Mode,
+) -> nix::Result<OwnedFd> {
+    openat2(
+        parent,
+        relative,
+        OpenHow::new()
+            .flags(flags)
+            .mode(mode)
+            .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS),
+    )
+}
+
+/// Darwin's `O_NOFOLLOW` protects only the last component. Hold each opened
+/// directory across the next lookup and reject any step that could escape it.
+#[cfg(target_os = "macos")]
+fn open_worker_path(
+    parent: &OwnedFd,
+    relative: &str,
+    flags: OFlag,
+    mode: Mode,
+) -> nix::Result<OwnedFd> {
+    use nix::fcntl::openat;
+
+    let mut held = None;
+    let mut components = relative.split('/').peekable();
+    while let Some(name) = components.next() {
+        if matches!(name, "" | "." | "..") {
+            return Err(nix::errno::Errno::EINVAL);
+        }
+        let current = held.as_ref().unwrap_or(parent);
+        if components.peek().is_none() {
+            return openat(current, name, flags | OFlag::O_NOFOLLOW, mode);
+        }
+        held = Some(openat(current, name, directory_flags(), Mode::empty())?);
+    }
+    Err(nix::errno::Errno::EINVAL)
+}
+
 /// Read at most `limit` bytes from a worker file after a nonblocking, no-follow
 /// open and regular-file check. A missing worktree or file is absent.
 ///
@@ -794,25 +844,16 @@ pub fn read_worker_regular(
     limit: u64,
     path_class: WorkerPathClass,
 ) -> Result<Option<Vec<u8>>, GatewayError> {
-    let root = match open(
-        worktree,
-        OFlag::O_RDONLY
-            | OFlag::O_DIRECTORY
-            | OFlag::O_NONBLOCK
-            | OFlag::O_NOFOLLOW
-            | OFlag::O_CLOEXEC,
-        Mode::empty(),
-    ) {
+    let root = match open(worktree, directory_flags(), Mode::empty()) {
         Ok(root) => root,
         Err(nix::errno::Errno::ENOENT) => return Ok(None),
         Err(error) => return Err(worker_errno(WorkerPathClass::Worktree, error, false)),
     };
-    let file = match openat2(
+    let file = match open_worker_path(
         &root,
         relative,
-        OpenHow::new()
-            .flags(OFlag::O_RDONLY | OFlag::O_NONBLOCK | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC)
-            .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS),
+        OFlag::O_RDONLY | OFlag::O_NONBLOCK | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+        Mode::empty(),
     ) {
         Ok(file) => fs::File::from(file),
         Err(nix::errno::Errno::ENOENT) => return Ok(None),
@@ -1199,13 +1240,10 @@ pub fn write_state_json_atomic(
 /// exists also makes every thread this generation goes on to create inherit
 /// the block. The accepting thread records the signal for the loop, which
 /// stops at its next check and exits through the ordinary stopped-heartbeat
-/// path. `std::process::Command` restores an empty mask in each child before
-/// exec, so a runner subprocess is unaffected by the block.
+/// path. On Darwin the runner explicitly unblocks these signals before
+/// exec because the child inherits the serving thread's signal mask.
 fn install_signal_watch() -> Result<(), GatewayError> {
-    let mut watched = SigSet::empty();
-    for signal in WATCHED_SIGNALS {
-        watched.add(signal);
-    }
+    let watched = watched_signals();
     if watched.thread_block().is_err() {
         return Err(signal_watch_error());
     }
@@ -1262,7 +1300,14 @@ pub fn heartbeat_liveness(heartbeat: &ServeHeartbeat, now_unix_ms: u64) -> Serve
     if heartbeat.process_state == ServeProcessState::Stopped {
         return ServeLiveness::Stopped;
     }
-    if !Path::new("/proc").join(heartbeat.pid.to_string()).exists() {
+    #[cfg(not(target_os = "macos"))]
+    let gone = !Path::new("/proc").join(heartbeat.pid.to_string()).exists();
+    #[cfg(target_os = "macos")]
+    let gone = matches!(
+        superloop_cli_common::bound_roots::pid_live_from_proc(heartbeat.pid),
+        superloop_cli_common::bound_roots::ProcessObservation::Dead
+    );
+    if gone {
         return ServeLiveness::Dead(ServeDeathReason::ProcessGone);
     }
     if now_unix_ms.saturating_sub(heartbeat.heartbeat_unix_ms)
@@ -1439,49 +1484,18 @@ fn chunk_file_name(seq: Option<u64>, index: usize) -> String {
     format!("result-{sequence}-{index:04}.json")
 }
 
-fn write_json(
-    worktree: &Path,
-    relative: &str,
+#[cfg(not(target_os = "macos"))]
+fn check_result_target(
+    parent: &OwnedFd,
+    name: &str,
     path_class: WorkerPathClass,
-    value: &impl Serialize,
 ) -> Result<(), GatewayError> {
-    let mut encoded =
-        serde_json::to_vec(value).map_err(|_error| GatewayError::Serialization("result_json"))?;
-    encoded.push(b'\n');
-    let (parent_name, name) = relative
-        .rsplit_once('/')
-        .ok_or(GatewayError::CorruptState("result_path"))?;
-    let root = open(
-        worktree,
-        OFlag::O_RDONLY
-            | OFlag::O_DIRECTORY
-            | OFlag::O_NONBLOCK
-            | OFlag::O_NOFOLLOW
-            | OFlag::O_CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(|error| worker_errno(WorkerPathClass::Worktree, error, true))?;
-    let parent = openat2(
-        &root,
-        parent_name,
-        OpenHow::new()
-            .flags(
-                OFlag::O_RDONLY
-                    | OFlag::O_DIRECTORY
-                    | OFlag::O_NONBLOCK
-                    | OFlag::O_NOFOLLOW
-                    | OFlag::O_CLOEXEC,
-            )
-            .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS),
-    )
-    .map_err(|error| worker_errno(WorkerPathClass::ProtocolDirectory, error, true))?;
     // O_PATH inspects even an unreadable target without waiting on a FIFO.
-    match openat2(
-        &parent,
+    match open_worker_path(
+        parent,
         name,
-        OpenHow::new()
-            .flags(OFlag::O_PATH | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC)
-            .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS),
+        OFlag::O_PATH | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+        Mode::empty(),
     ) {
         Ok(target) => {
             let metadata = fs::File::from(target)
@@ -1497,22 +1511,65 @@ fn write_json(
         Err(nix::errno::Errno::ENOENT) => {}
         Err(error) => return Err(worker_errno(path_class, error, false)),
     }
+    Ok(())
+}
+
+/// Inspect the single destination name without opening a device, waiting on a
+/// FIFO or requiring read access to a regular file that can be replaced.
+#[cfg(target_os = "macos")]
+fn check_result_target(
+    parent: &OwnedFd,
+    name: &str,
+    path_class: WorkerPathClass,
+) -> Result<(), GatewayError> {
+    use nix::fcntl::AtFlags;
+    use nix::sys::stat::{SFlag, fstatat};
+
+    let stat = match fstatat(parent, name, AtFlags::AT_SYMLINK_NOFOLLOW) {
+        Ok(stat) => stat,
+        Err(nix::errno::Errno::ENOENT) => return Ok(()),
+        Err(error) => return Err(worker_errno(path_class, error, false)),
+    };
+    let kind = SFlag::from_bits_truncate(stat.st_mode) & SFlag::S_IFMT;
+    let defect = match kind {
+        SFlag::S_IFREG => return Ok(()),
+        SFlag::S_IFLNK => WorkerPathDefect::Symlink,
+        SFlag::S_IFDIR => WorkerPathDefect::Directory,
+        SFlag::S_IFIFO => WorkerPathDefect::Fifo,
+        _ => WorkerPathDefect::NotARegularFile,
+    };
+    Err(worker_failure(path_class, defect))
+}
+
+fn write_json(
+    worktree: &Path,
+    relative: &str,
+    path_class: WorkerPathClass,
+    value: &impl Serialize,
+) -> Result<(), GatewayError> {
+    let mut encoded =
+        serde_json::to_vec(value).map_err(|_error| GatewayError::Serialization("result_json"))?;
+    encoded.push(b'\n');
+    let (parent_name, name) = relative
+        .rsplit_once('/')
+        .ok_or(GatewayError::CorruptState("result_path"))?;
+    let root = open(worktree, directory_flags(), Mode::empty())
+        .map_err(|error| worker_errno(WorkerPathClass::Worktree, error, true))?;
+    let parent = open_worker_path(&root, parent_name, directory_flags(), Mode::empty())
+        .map_err(|error| worker_errno(WorkerPathClass::ProtocolDirectory, error, true))?;
+    check_result_target(&parent, name, path_class)?;
     let suffix = RESULT_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let temporary = format!(".result.{}.{}.tmp", std::process::id(), suffix);
-    let mut file = openat2(
+    let mut file = open_worker_path(
         &parent,
         temporary.as_str(),
-        OpenHow::new()
-            .flags(
-                OFlag::O_WRONLY
-                    | OFlag::O_CREAT
-                    | OFlag::O_EXCL
-                    | OFlag::O_NONBLOCK
-                    | OFlag::O_NOFOLLOW
-                    | OFlag::O_CLOEXEC,
-            )
-            .mode(Mode::S_IRUSR | Mode::S_IWUSR)
-            .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS),
+        OFlag::O_WRONLY
+            | OFlag::O_CREAT
+            | OFlag::O_EXCL
+            | OFlag::O_NONBLOCK
+            | OFlag::O_NOFOLLOW
+            | OFlag::O_CLOEXEC,
+        Mode::S_IRUSR | Mode::S_IWUSR,
     )
     .map(fs::File::from)
     .map_err(|error| worker_errno(path_class, error, true))?;
@@ -1530,16 +1587,8 @@ fn write_json(
 }
 
 fn ensure_worker_directory(worktree: &Path, relative: &str) -> Result<(), GatewayError> {
-    let mut parent = open(
-        worktree,
-        OFlag::O_RDONLY
-            | OFlag::O_DIRECTORY
-            | OFlag::O_NONBLOCK
-            | OFlag::O_NOFOLLOW
-            | OFlag::O_CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(|error| worker_errno(WorkerPathClass::Worktree, error, true))?;
+    let mut parent = open(worktree, directory_flags(), Mode::empty())
+        .map_err(|error| worker_errno(WorkerPathClass::Worktree, error, true))?;
     for name in relative.split('/') {
         match mkdirat(&parent, name, Mode::S_IRUSR | Mode::S_IWUSR | Mode::S_IXUSR) {
             Ok(()) | Err(nix::errno::Errno::EEXIST) => {}
@@ -1551,20 +1600,17 @@ fn ensure_worker_directory(worktree: &Path, relative: &str) -> Result<(), Gatewa
                 ));
             }
         }
-        parent = openat2(
-            &parent,
-            name,
-            OpenHow::new()
-                .flags(
-                    OFlag::O_RDONLY
-                        | OFlag::O_DIRECTORY
-                        | OFlag::O_NONBLOCK
-                        | OFlag::O_NOFOLLOW
-                        | OFlag::O_CLOEXEC,
-                )
-                .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS),
-        )
-        .map_err(|error| worker_errno(WorkerPathClass::ProtocolDirectory, error, true))?;
+        parent = open_worker_path(&parent, name, directory_flags(), Mode::empty())
+            .map_err(|error| worker_errno(WorkerPathClass::ProtocolDirectory, error, true))?;
     }
     Ok(())
+}
+
+/// Signals blocked for the gateway and unblocked for a new runner on Darwin.
+pub fn watched_signals() -> SigSet {
+    let mut watched = SigSet::empty();
+    for signal in WATCHED_SIGNALS {
+        watched.add(signal);
+    }
+    watched
 }

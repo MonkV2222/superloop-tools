@@ -23,6 +23,7 @@ The supervision seam always stops and joins an initialized publisher, and marks 
 |(`test:unit:runner-mirror-remote-with-spaces-and-a-colon-arrives-unaltered`)||—|
 |(`test:unit:blank-mirror-remote-is-omitted-rather-than-exported-empty`)||—|
 |(`test:unit:runner-group-kernel-probe-bounds-zombie-grace`)||—|
+|(`test:unit:runner-group-requires-the-same-boot-and-start-stamp`)||—|
 |(`test:unit:runner-group-keeps-leader-until-descendants-stop`)||—|
 |(`test:unit:validates-all-three-request-operations`)||—|
 |(`test:unit:refuses-an-unknown-request-field`)||—|
@@ -106,6 +107,9 @@ The supervision seam always stops and joins an initialized publisher, and marks 
 |(`test:unit:serve-loop-writes-malformed-request-refusal`)||—|
 |(`test:unit:serve-continues-after-worker-file-faults`)||—|
 |(`test:unit:worker-file-failure-keeps-the-failing-operation`)||—|
+|(`test:unit:worker-paths-refuse-links-and-parent-escape`)||—|
+|(`test:unit:worker-files-refuse-pipes-before-io`)||—|
+|(`test:unit:worker-publication-replaces-unreadable-regular-files-privately`)||—|
 |(`test:unit:oversized-worker-request-names-defect`)||—|
 |(`test:unit:unfinished-request-is-served-without-a-refusal`)||—|
 |(`test:unit:unfinished-request-is-refused-once-after-the-repoll-bound`)||—|
@@ -123,6 +127,7 @@ The supervision seam always stops and joins an initialized publisher, and marks 
 |(`test:unit:shutdown-flag-waits-for-the-cycle-executing-a-runner`)||—|
 |(`test:unit:clean-shutdown-marks-heartbeat-stopped`)||—|
 |(`test:unit:heartbeat-liveness-judges-a-dead-pid-and-a-stale-beat`)||—|
+|(`test:unit:heartbeat-observes-process-exit-before-expiry`)||—|
 |(`test:unit:serve-error-writes-crash-report`)||—|
 |(`test:unit:serve-panic-writes-crash-report`)||—|
 |(`test:unit:heartbeat-write-failure-is-fatal`)||—|

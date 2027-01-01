@@ -10,6 +10,7 @@
 //! | [`runner_mirror_remote_with_spaces_and_a_colon_arrives_unaltered`] |  | — |
 //! | [`blank_mirror_remote_is_omitted_rather_than_exported_empty`] |  | — |
 //! | [`runner_group_kernel_probe_bounds_zombie_grace`] |  | — |
+//! | [`runner_group_requires_the_same_boot_and_start_stamp`] |  | — |
 //! | [`runner_group_keeps_leader_until_descendants_stop`] |  | — |
 
 use std::cmp;
@@ -26,6 +27,8 @@ use std::time::{Duration, Instant};
 
 use nix::errno::Errno;
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
+#[cfg(target_os = "macos")]
+use nix::libc;
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 use serde::{Deserialize, Serialize};
@@ -141,6 +144,30 @@ fn refused_run(
     result
 }
 
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn restore_runner_signals(command: &mut Command) {
+    let watched = crate::serve::watched_signals();
+    // SAFETY: the set is prepared before fork. The only syscall before exec
+    // is async-signal-safe sigprocmask on this child's own inherited mask.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::sigprocmask(libc::SIG_UNBLOCK, watched.as_ref(), std::ptr::null_mut()) == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+fn runner_command(program: &str, cargo_target_dir: &Path) -> Command {
+    let mut command = Command::new(program);
+    configure_runner_target_dir(&mut command, cargo_target_dir);
+    #[cfg(target_os = "macos")]
+    restore_runner_signals(&mut command);
+    command
+}
+
 fn execute_runner(
     registration: &Registration,
     command_spec: &CommandSpec,
@@ -153,8 +180,7 @@ fn execute_runner(
         return RunnerOutcome::failed("runner argv prefix is empty");
     };
 
-    let mut command = Command::new(program);
-    configure_runner_target_dir(&mut command, cargo_target_dir);
+    let mut command = runner_command(program, cargo_target_dir);
     configure_runner_mirror(&mut command, mirror_commit, &registration.mirror_remote);
     command
         .process_group(0)
@@ -449,10 +475,41 @@ struct RunnerGroup {
 }
 
 /// Where the kernel publishes the identity of the running boot.
+#[cfg(not(target_os = "macos"))]
 const BOOT_ID_PATH: &str = "/proc/sys/kernel/random/boot_id";
 
+#[cfg(not(target_os = "macos"))]
 fn boot_id() -> io::Result<String> {
     Ok(fs::read_to_string(BOOT_ID_PATH)?.trim().to_owned())
+}
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn boot_id() -> io::Result<String> {
+    let mut uuid = [0_u8; 37];
+    let mut length = uuid.len();
+    // SAFETY: the kernel can write at most the supplied buffer size. No new
+    // value is provided for this read-only query.
+    let status = unsafe {
+        libc::sysctlbyname(
+            c"kern.bootsessionuuid".as_ptr(),
+            uuid.as_mut_ptr().cast(),
+            &raw mut length,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if status != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if length != uuid.len() {
+        return Err(io::Error::other("incomplete boot session UUID"));
+    }
+    std::ffi::CStr::from_bytes_with_nul(&uuid)
+        .map_err(io::Error::other)?
+        .to_str()
+        .map(str::to_owned)
+        .map_err(io::Error::other)
 }
 
 impl RunnerGroup {
@@ -480,7 +537,12 @@ impl RunnerGroup {
         // no longer owns could only produce a false match. An unreadable boot
         // identity leaves the question unanswerable, which forbids the signal
         // for the same reason a mismatch does.
-        if !boot_id().is_ok_and(|current| self.boot_id.as_deref() == Some(current.as_str())) {
+        #[cfg(not(target_os = "macos"))]
+        let same_boot =
+            boot_id().is_ok_and(|current| self.boot_id.as_deref() == Some(current.as_str()));
+        #[cfg(target_os = "macos")]
+        let same_boot = self.boot_id.as_deref() == Some(boot_id()?.as_str());
+        if !same_boot {
             return Ok(false);
         }
         Ok(process_identity(self.group)?.is_some_and(|identity| {
@@ -497,7 +559,34 @@ impl RunnerGroup {
         if !self.matches()? || !group_exists(self.group)? {
             return Ok(());
         }
+        #[cfg(not(target_os = "macos"))]
         signal_group(self.group, Signal::SIGTERM)?;
+        #[cfg(target_os = "macos")]
+        if let Err(error) = signal_group(self.group, Signal::SIGTERM) {
+            // Darwin can reject a signal to an all-zombie process group.
+            // Confirm the recorded leader, member census and held child
+            // independently. EPERM alone says nothing about liveness.
+            if error.raw_os_error() == Some(libc::EPERM)
+                && let Some(child) = child.as_deref_mut()
+                && i32::try_from(child.id()) == Ok(self.group)
+                && process_identity(self.group)?.is_some_and(|identity| {
+                    !identity.live
+                        && identity.start_ticks == self.start_ticks
+                        && identity.group == self.group
+                })
+                && !group_has_live_descendants(self.group)?
+            {
+                let limit = Instant::now() + grace;
+                let _status = reap_child(
+                    child,
+                    Some(deadline.map_or(limit, |deadline| deadline.min(limit))),
+                )?;
+                if !group_exists(self.group)? {
+                    return Ok(());
+                }
+            }
+            return Err(error);
+        }
         let started = Instant::now();
         let grace = deadline.map_or(grace, |deadline| {
             grace.min(deadline.saturating_duration_since(started))
@@ -544,6 +633,7 @@ struct ProcessIdentity {
     live: bool,
 }
 
+#[cfg(not(target_os = "macos"))]
 fn process_identity(pid: i32) -> io::Result<Option<ProcessIdentity>> {
     let source = match fs::read_to_string(format!("/proc/{pid}/stat")) {
         Ok(source) => source,
@@ -578,6 +668,55 @@ fn process_identity(pid: i32) -> io::Result<Option<ProcessIdentity>> {
     }))
 }
 
+/// Read the process group and start stamp together. Request zombie records so
+/// a fast runner can still be identified before its parent reaps it.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn process_identity(pid: i32) -> io::Result<Option<ProcessIdentity>> {
+    let size = i32::try_from(size_of::<libc::proc_bsdinfo>()).map_err(io::Error::other)?;
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    Errno::clear();
+    // SAFETY: the destination has room for one complete proc_bsdinfo and we
+    // check the kernel's returned byte count before reading its fields.
+    let received = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            1,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if received <= 0 && Errno::last_raw() != 0 {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ESRCH)
+            && nix::sys::signal::kill(Pid::from_raw(pid), None) == Err(Errno::ESRCH)
+        {
+            return Ok(None);
+        }
+        return Err(error);
+    }
+    if received != size {
+        return Err(io::Error::other("incomplete runner process identity"));
+    }
+    // SAFETY: a full record was returned into the supplied structure.
+    let info = unsafe { info.assume_init() };
+    if i32::try_from(info.pbi_pid) != Ok(pid) {
+        return Err(io::Error::other("runner PID mismatch"));
+    }
+    let start_ticks = info
+        .pbi_start_tvsec
+        .checked_mul(1_000_000)
+        .and_then(|seconds| seconds.checked_add(info.pbi_start_tvusec))
+        .filter(|value| *value != 0 && info.pbi_start_tvusec < 1_000_000)
+        .ok_or_else(|| io::Error::other("invalid runner start time"))?;
+    Ok(Some(ProcessIdentity {
+        group: i32::try_from(info.pbi_pgid).map_err(io::Error::other)?,
+        start_ticks,
+        live: info.pbi_status != libc::SZOMB,
+    }))
+}
+
 fn group_exists(group: i32) -> io::Result<bool> {
     match killpg(Pid::from_raw(group), None) {
         Ok(()) | Err(Errno::EPERM) => Ok(true),
@@ -586,6 +725,7 @@ fn group_exists(group: i32) -> io::Result<bool> {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn group_has_live_descendants(group: i32) -> io::Result<bool> {
     for entry in fs::read_dir("/proc")? {
         let entry = entry?;
@@ -601,6 +741,38 @@ fn group_has_live_descendants(group: i32) -> io::Result<bool> {
                 .is_some_and(|identity| identity.group == group && identity.live)
         {
             return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn group_has_live_descendants(group: i32) -> io::Result<bool> {
+    // Darwin sys/proc_info.h, not exported by the current libc bindings.
+    const PROC_PGRP_ONLY: u32 = 2;
+    let mut pids = [0_i32; 64];
+    let size = i32::try_from(size_of_val(&pids)).map_err(io::Error::other)?;
+    let pid_size = i32::try_from(size_of::<libc::pid_t>()).map_err(io::Error::other)?;
+    let group_id = u32::try_from(group).map_err(io::Error::other)?;
+    Errno::clear();
+    // SAFETY: the kernel receives a writable pid_t array and its byte length.
+    let received =
+        unsafe { libc::proc_listpids(PROC_PGRP_ONLY, group_id, pids.as_mut_ptr().cast(), size) };
+    // An incomplete scan cannot justify early reaping. Preserve the leader
+    // through the bounded grace and check its identity again before KILL.
+    if received < 0
+        || (received == 0 && Errno::last_raw() != 0)
+        || received >= size
+        || received % pid_size != 0
+    {
+        return Ok(true);
+    }
+    for pid in pids.into_iter().filter(|pid| *pid > 0 && *pid != group) {
+        match process_identity(pid) {
+            Ok(Some(identity)) if identity.group == group && identity.live => return Ok(true),
+            Err(_) => return Ok(true),
+            _ => {}
         }
     }
     Ok(false)
@@ -838,7 +1010,7 @@ mod tests {
     /// ´test:unit:runner-target-dir-overrides-an-existing-command-environment-value´
     #[test]
     fn runner_target_dir_overrides_an_existing_command_environment_value() {
-        let mut command = Command::new("/bin/true");
+        let mut command = Command::new("/usr/bin/true");
         command.env(CARGO_TARGET_DIR_ENVIRONMENT, "/shared/target");
         configure_runner_target_dir(&mut command, Path::new("/mirror/checkout/target"));
 
@@ -898,7 +1070,7 @@ mod tests {
     /// ´test:unit:blank-mirror-remote-is-omitted-rather-than-exported-empty´
     #[test]
     fn blank_mirror_remote_is_omitted_rather_than_exported_empty() {
-        let mut command = Command::new("/bin/true");
+        let mut command = Command::new("/usr/bin/true");
         configure_runner_mirror(&mut command, &"e".repeat(40), "   ");
 
         assert!(
@@ -916,19 +1088,33 @@ mod tests {
         use std::os::unix::process::CommandExt as _;
         use std::time::{Duration, Instant};
 
-        use nix::sys::wait::{Id, WaitPidFlag, waitid};
-        use nix::unistd::Pid;
-
-        let mut child = Command::new("/bin/true")
+        let mut child = Command::new("/usr/bin/true")
             .process_group(0)
             .spawn()
             .expect("group leader starts");
         let pid = i32::try_from(child.id()).expect("child PID fits");
-        waitid(
-            Id::Pid(Pid::from_raw(pid)),
-            WaitPidFlag::WEXITED | WaitPidFlag::WNOWAIT,
-        )
-        .expect("leader becomes a zombie without being reaped");
+        #[cfg(not(target_os = "macos"))]
+        {
+            use nix::sys::wait::{Id, WaitPidFlag, waitid};
+            use nix::unistd::Pid;
+            waitid(
+                Id::Pid(Pid::from_raw(pid)),
+                WaitPidFlag::WEXITED | WaitPidFlag::WNOWAIT,
+            )
+            .expect("leader becomes a zombie without being reaped");
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let started = Instant::now();
+            while super::process_identity(pid)
+                .expect("kernel process record")
+                .expect("unreaped leader")
+                .live
+            {
+                assert!(started.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
         let group = super::RunnerGroup::capture(child.id()).expect("zombie identity is available");
         let zombie_present = super::group_exists(pid).expect("kernel probe succeeds");
         let started = Instant::now();
@@ -943,6 +1129,36 @@ mod tests {
         assert!(
             elapsed < Duration::from_secs(1),
             "zombies cannot extend the bounded grace"
+        );
+    }
+
+    /// A live runner must match both original observations before recovery.
+    ///
+    /// ´test:unit:runner-group-requires-the-same-boot-and-start-stamp´
+    #[test]
+    fn runner_group_requires_the_same_boot_and_start_stamp() {
+        use std::os::unix::process::CommandExt as _;
+
+        let mut child = Command::new("/bin/sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .expect("group leader starts");
+        let observations = super::RunnerGroup::capture(child.id()).and_then(|mut record| {
+            let current = record.matches()?;
+            record.start_ticks ^= 1;
+            let wrong_start = record.matches()?;
+            record.start_ticks ^= 1;
+            record.boot_id = Some("different-boot".into());
+            let wrong_boot = record.matches()?;
+            record.boot_id = None;
+            Ok((current, wrong_start, wrong_boot, record.matches()?))
+        });
+        child.kill().expect("stop group leader");
+        child.wait().expect("reap group leader");
+        assert_eq!(
+            observations.expect("runner identity is readable"),
+            (true, false, false, false)
         );
     }
 
@@ -977,14 +1193,13 @@ mod tests {
         let terminated = group.terminate(Duration::from_millis(50), None, Some(&mut child));
         child.wait().expect("leader is reaped");
         std::thread::sleep(Duration::from_millis(50));
-        let alive = std::fs::read_to_string(format!("/proc/{descendant}/stat")).is_ok_and(|stat| {
-            stat.rsplit_once(") ")
-                .is_some_and(|(_, fields)| !fields.starts_with("Z "))
-        });
+        let alive = super::process_identity(descendant);
         let _cleanup = kill(Pid::from_raw(descendant), Signal::SIGKILL);
         terminated.expect("group termination succeeds");
         assert!(
-            !alive,
+            !alive
+                .expect("descendant state is readable")
+                .is_some_and(|identity| identity.live),
             "resistant descendant survived after its leader exited"
         );
     }

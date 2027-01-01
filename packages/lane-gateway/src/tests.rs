@@ -84,6 +84,9 @@
 //! | [`serve_loop_writes_malformed_request_refusal`] |  | — |
 //! | [`serve_continues_after_worker_file_faults`] |  | — |
 //! | [`worker_file_failure_keeps_the_failing_operation`] |  | — |
+//! | [`worker_paths_refuse_links_and_parent_escape`] |  | — |
+//! | [`worker_files_refuse_pipes_before_io`] |  | — |
+//! | [`worker_publication_replaces_unreadable_regular_files_privately`] |  | — |
 //! | [`oversized_worker_request_names_defect`] |  | — |
 //! | [`unfinished_request_is_served_without_a_refusal`] |  | — |
 //! | [`unfinished_request_is_refused_once_after_the_repoll_bound`] |  | — |
@@ -101,6 +104,7 @@
 //! | [`shutdown_flag_waits_for_the_cycle_executing_a_runner`] |  | — |
 //! | [`clean_shutdown_marks_heartbeat_stopped`] |  | — |
 //! | [`heartbeat_liveness_judges_a_dead_pid_and_a_stale_beat`] |  | — |
+//! | [`heartbeat_observes_process_exit_before_expiry`] |  | — |
 //! | [`serve_error_writes_crash_report`] |  | — |
 //! | [`serve_panic_writes_crash_report`] |  | — |
 //! | [`heartbeat_write_failure_is_fatal`] |  | — |
@@ -614,12 +618,24 @@ fn wait_for_json(path: &Path) {
 /// short of the twenty-second, and a truncated integer parses as a smaller
 /// one, so the field counts only once the field after it proves the write
 /// reached past its end.
+#[cfg(not(target_os = "macos"))]
 fn recorded_start_ticks(path: &Path) -> Option<u64> {
     let stat = fs::read_to_string(path).ok()?;
     let mut fields = stat.rsplit_once(") ")?.1.split_whitespace();
     let start_ticks = fields.nth(19)?;
     fields.next()?;
     start_ticks.parse().ok()
+}
+
+#[cfg(target_os = "macos")]
+fn recorded_start_ticks(path: &Path) -> Option<u64> {
+    use superloop_cli_common::bound_roots::{ProcessObservation, pid_live_from_proc};
+    let parent = fs::read_to_string(path.with_extension("parent")).ok()?;
+    let pid = parent.strip_suffix('\n')?.parse().ok()?;
+    match pid_live_from_proc(pid) {
+        ProcessObservation::Alive { start_ticks } => Some(start_ticks),
+        ProcessObservation::Dead | ProcessObservation::Unknown(_) => None,
+    }
 }
 
 /// Wait for a runner's recorded stat line to carry its start time whole.
@@ -2157,6 +2173,30 @@ fn timeout_kills_runner_and_records_partial_output() {
         .expect("timeout fixture push completes");
     let commit = push.commit_id.expect("timeout push returns a commit");
 
+    // Keep Git startup out of the one-second runner budget. Exercise the
+    // registered argv against the same snapshot as the full runner stub.
+    git(
+        &fixture.checkout,
+        &[
+            "fetch",
+            "--quiet",
+            "--force",
+            "origin",
+            "refs/lanes/gateway/lane-031",
+        ],
+    );
+    git(&fixture.checkout, &["reset", "--hard", "--quiet", &commit]);
+    let config = config.with_runner_prefix(vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        r#"printf 'budget=%s\n' "$LANE_GATEWAY_WALL_BUDGET_SECONDS" > "$0" || exit 91
+cd "$1" || exit 93
+shift
+exec "$@""#
+            .into(),
+        record.to_string_lossy().into_owned(),
+    ]);
+
     let result = fixture
         .gateway
         .process_request(
@@ -2821,9 +2861,21 @@ fn approval_result_measures_queue_wait_to_runner_start() {
         .expect("queue fixture push completes");
     let before_queue_unix_ms =
         crate::gateway::timestamp_unix_ms().expect("clock before queueing is readable");
+    // BSD date has no %N. Read the runner's wall clock in milliseconds with
+    // the datetime module bundled with the system shell.
+    #[cfg(target_os = "macos")]
+    let clock = &[
+        "/bin/zsh",
+        "-f",
+        "-c",
+        "zmodload zsh/datetime && typeset -i millis='EPOCHREALTIME * 1000' && print -r -- $millis",
+    ][..];
+    #[cfg(not(target_os = "macos"))]
+    let clock = &["/bin/date", "+%s%3N"][..];
+    let request = serde_json::json!({"schema":1,"seq":2,"op":"propose","argv":clock,"reason":"measure runner start"});
     fixture
         .gateway
-        .process_request("lane-031", r#"{"schema":1,"seq":2,"op":"propose","argv":["/bin/date","+%s%3N"],"reason":"measure runner start"}"#, &config)
+        .process_request("lane-031", &request.to_string(), &config)
         .expect("timed proposal enters the queue");
     let after_queue_unix_ms =
         crate::gateway::timestamp_unix_ms().expect("clock after queueing is readable");
@@ -4728,6 +4780,101 @@ fn worker_file_failure_keeps_the_failing_operation() {
     ));
 }
 
+/// A link at any worker-owned component cannot redirect reads or publication.
+///
+/// ´test:unit:worker-paths-refuse-links-and-parent-escape´
+#[test]
+fn worker_paths_refuse_links_and_parent_escape() {
+    use crate::serve::{read_worker_regular, write_proposal_result, write_result};
+    use crate::types::{WorkerPathClass, WorkerPathDefect};
+    use std::os::unix::fs::symlink;
+
+    let directory = TestDirectory::new();
+    let worktree = directory.path().join("worktree");
+    let lane = worktree.join(".lane");
+    let outside = directory.path().join("outside");
+    fs::create_dir(&worktree).expect("worktree");
+    fs::create_dir(&outside).expect("external directory");
+    let target = outside.join("request.json");
+    fs::write(&target, b"unchanged").expect("external file");
+    let result = crate::OperationResult::pending_proposal(1, 0, 600);
+    let read = |relative| read_worker_regular(&worktree, relative, 512, WorkerPathClass::Request);
+    assert!(read("../outside/request.json").is_err());
+    assert!(read(target.to_str().expect("UTF-8 test path")).is_err());
+    symlink(&outside, &lane).expect("protocol directory link");
+    assert!(read(".lane/request.json").is_err());
+    assert!(write_result(&worktree, &result, 512).is_err());
+    assert!(!outside.join("result.json").exists());
+    fs::remove_file(&lane).expect("unlink protocol directory");
+    fs::create_dir(&lane).expect("protocol directory");
+    symlink(&outside, lane.join("proposals")).expect("proposal link");
+    assert!(write_proposal_result(&worktree, 1, &result, 512).is_err());
+    assert!(!outside.join("1.json").exists());
+
+    symlink(&target, lane.join("request.json")).expect("request link");
+    symlink(&target, lane.join("result.json")).expect("result link");
+    assert!(
+        matches!(read(".lane/request.json"), Err(GatewayError::WorkerFile(failure))
+        if failure.defect == WorkerPathDefect::Symlink)
+    );
+    assert!(
+        matches!(write_result(&worktree, &result, 512), Err(GatewayError::WorkerFile(failure))
+        if failure.defect == WorkerPathDefect::Symlink)
+    );
+    assert!(lane.join("result.json").is_symlink());
+    assert_eq!(fs::read(target).expect("external file"), b"unchanged");
+}
+
+/// A pipe cannot hold request intake or publication open waiting for a peer.
+///
+/// ´test:unit:worker-files-refuse-pipes-before-io´
+#[test]
+fn worker_files_refuse_pipes_before_io() {
+    use crate::serve::{read_worker_regular, write_result};
+    use crate::types::{WorkerPathClass, WorkerPathDefect};
+    use nix::sys::stat::Mode;
+    use nix::unistd::mkfifo;
+
+    let directory = TestDirectory::new();
+    let lane = directory.path().join(".lane");
+    fs::create_dir(&lane).expect("protocol directory");
+    for name in ["request.json", "result.json"] {
+        mkfifo(&lane.join(name), Mode::S_IRUSR | Mode::S_IWUSR).expect("pipe");
+    }
+    let read = read_worker_regular(
+        directory.path(),
+        ".lane/request.json",
+        512,
+        WorkerPathClass::Request,
+    );
+    assert!(matches!(read, Err(GatewayError::WorkerFile(failure))
+        if failure.defect == WorkerPathDefect::Fifo && failure.path_class == WorkerPathClass::Request));
+    let result = crate::OperationResult::pending_proposal(1, 0, 600);
+    assert!(
+        matches!(write_result(directory.path(), &result, 512), Err(GatewayError::WorkerFile(failure))
+        if failure.defect == WorkerPathDefect::Fifo && failure.path_class == WorkerPathClass::Result)
+    );
+}
+
+/// Replacing a regular projection needs no read access to its old contents.
+///
+/// ´test:unit:worker-publication-replaces-unreadable-regular-files-privately´
+#[test]
+fn worker_publication_replaces_unreadable_regular_files_privately() {
+    let directory = TestDirectory::new();
+    let lane = directory.path().join(".lane");
+    let path = lane.join("result.json");
+    let result = crate::OperationResult::pending_proposal(1, 0, 600);
+    fs::create_dir(&lane).expect("protocol directory");
+    fs::write(&path, b"obsolete").expect("old projection");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).expect("unreadable projection");
+    crate::serve::write_result(directory.path(), &result, 512).expect("publish projection");
+    let metadata = fs::symlink_metadata(&path).expect("new projection");
+    assert!(metadata.is_file());
+    assert_eq!(metadata.permissions().mode() & 0o077, 0);
+    assert_eq!(wait_for_result(&path), result);
+}
+
 /// An oversized request reports its defect and publishes normal serve activity.
 ///
 /// ´test:unit:oversized-worker-request-names-defect´
@@ -5476,6 +5623,26 @@ fn heartbeat_liveness_judges_a_dead_pid_and_a_stale_beat() {
     );
 }
 
+/// A recently published heartbeat is valid until the publisher exits.
+///
+/// ´test:unit:heartbeat-observes-process-exit-before-expiry´
+#[test]
+fn heartbeat_observes_process_exit_before_expiry() {
+    let mut child = Command::new("/bin/sleep")
+        .arg("30")
+        .spawn()
+        .expect("start publisher");
+    let heartbeat = ServeHeartbeat::new(child.id(), 100, 10);
+    let before = heartbeat_liveness(&heartbeat, 101);
+    child.kill().expect("stop publisher");
+    child.wait().expect("reap publisher");
+    assert_eq!(before, ServeLiveness::Alive);
+    assert_eq!(
+        heartbeat_liveness(&heartbeat, 102),
+        ServeLiveness::Dead(ServeDeathReason::ProcessGone)
+    );
+}
+
 /// An ordinary serve error writes an exact safe crash report, while failure
 /// to replace the crash path preserves both failure diagnostics.
 ///
@@ -5992,6 +6159,19 @@ cat /proc/$$/stat > "$record.stat"
 wait
 "#
     };
+    #[cfg(target_os = "macos")]
+    // Finish the process-group probe before the descendant can report
+    // readiness. The predecessor can close its pipes as soon as that marker
+    // appears, so shell diagnostics must not terminate the fixture via PIPE.
+    let source = source
+        .replace("cat /proc/$$/stat > \"$record.stat\"\n", "")
+        .replace(
+            "record=$1\n",
+            r#"record=$1
+exec </dev/null >/dev/null 2>&1
+/bin/ps -o pgid= -p "$$" > "$record.stat" || exit 92
+"#,
+        );
     superloop_test_support::publish_new(&script, source.as_bytes(), 0o644)
         .expect("runner process tree script is written");
     let config = config.with_runner_prefix(vec![
@@ -6046,11 +6226,12 @@ fn runner_tree_pid(record: &Path, extension: &str) -> i32 {
 }
 
 fn runner_tree_alive(pid: i32) -> bool {
-    fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|source| {
-        source
-            .rsplit_once(") ")
-            .is_some_and(|(_, fields)| !fields.starts_with("Z "))
-    })
+    use superloop_cli_common::bound_roots::{ProcessObservation, pid_live_from_proc};
+    match pid_live_from_proc(u32::try_from(pid).expect("positive runner PID")) {
+        ProcessObservation::Alive { .. } => true,
+        ProcessObservation::Dead => false,
+        ProcessObservation::Unknown(error) => panic!("runner state unknown: {error}"),
+    }
 }
 
 fn clean_runner_tree(record: &Path) {
@@ -6117,13 +6298,17 @@ fn runner_group_timeout_after_descendant_ready(attempt: usize) -> bool {
     let term_forwarded = record.with_extension("term").exists();
     let stat =
         fs::read_to_string(record.with_extension("stat")).expect("runner identity was recorded");
+    #[cfg(not(target_os = "macos"))]
     let (_, fields) = stat.rsplit_once(") ").expect("process stat has fields");
+    #[cfg(not(target_os = "macos"))]
     let pgid: i32 = fields
         .split_whitespace()
         .nth(2)
         .expect("group field exists")
         .parse()
         .expect("group is numeric");
+    #[cfg(target_os = "macos")]
+    let pgid: i32 = stat.trim().parse().expect("group is numeric");
     let parent = runner_tree_pid(&record, "parent");
     record.clean();
     assert_eq!(pgid, parent, "runner must lead its own process group");
