@@ -19,7 +19,7 @@
 //!
 //! | Test | Area | Claim |
 //! |------|------|-------|
-//! | [`every_serve_generation_blocks_the_watched_signals_on_its_own_thread`] |  | — |
+//! | [`every_serve_generation_blocks_the_watched_signals_on_its_own_thread`] |  | Serving twice from two different threads leaves both threads with the watched signals blocked, so a second generation cannot take one with its default disposition and end a process whose heartbeat still says `running`. |
 
 use std::fs;
 mod support;

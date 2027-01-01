@@ -66,7 +66,7 @@ For a tools installation, the milestone tag shall be a signed release tag reacha
 
 No later tag, branch name, working-tree cleanliness claim, or byte comparison may retroactively admit an earlier build. If the tag is missing, moves, or no longer matches the reviewed source, all derived build output is rejected and the release starts again from the corrected tag. This enforces tag-first milestone cadence (`[ORCHESTRATION-dec:decisions:release-cadence]`).
 
-The tools build neither builds nor installs `superloop-lint`. Operations installs the linter from its own signed release beside tools; the tools gate selects a source-built checker whose reported source commit equals the reviewed pin.
+The tools build neither builds nor installs `superloop-lint`. Operations installs the linter from its own signed release beside tools; the tools gate selects a source-built checker whose reported source commit equals the reviewed pin. At candidate opening, verify the newest signed linter release tag and the commit it names, including both signatures. Keep that commit throughout the candidate (`dec:contributing:linter-path-ownership`).
 
 **Rule (Cache intelligence)** · `rule:deployment:cache-intelligence`
 

@@ -2,133 +2,133 @@
 //!
 //! | Test | Area | Claim |
 //! |------|------|-------|
-//! | [`validates_all_three_request_operations`] |  | — |
-//! | [`refuses_an_unknown_request_field`] |  | — |
-//! | [`refuses_an_unsupported_request_schema`] |  | — |
-//! | [`refuses_a_sequence_replay`] |  | — |
-//! | [`refuses_a_sequence_regression`] |  | — |
-//! | [`refuses_an_unknown_roster_command`] |  | — |
-//! | [`refuses_run_argv_shape_tampering`] |  | — |
-//! | [`refuses_a_proposal_without_a_reason`] |  | — |
-//! | [`refuses_an_unregistered_lane_with_an_audit_record`] |  | — |
-//! | [`appends_an_identical_audit_event_as_a_new_record`] |  | — |
-//! | [`rejects_a_duplicate_registration_lane_name`] |  | — |
-//! | [`rejects_relative_registration_paths`] |  | — |
-//! | [`refuses_registration_naming_an_unreachable_local_mirror_path`] |  | — |
-//! | [`accepts_registration_naming_a_reachable_local_mirror_path`] |  | — |
-//! | [`refuses_registration_naming_an_unreachable_remote_mirror_spec`] |  | — |
-//! | [`accepts_registration_naming_a_reachable_remote_mirror_spec`] |  | — |
-//! | [`status_reports_stray_toml_files_outside_the_registrations_directory`] |  | — |
-//! | [`rejects_an_empty_command_roster`] |  | — |
-//! | [`rejects_an_unknown_registration_field`] |  | — |
-//! | [`rejects_null_operation_fields`] |  | — |
-//! | [`derives_budget_consumption_from_result_records`] |  | — |
-//! | [`applies_the_ratified_registration_defaults`] |  | — |
-//! | [`snapshot_captures_tracked_and_untracked_without_mutating_lane_git_state`] |  | — |
-//! | [`snapshot_excludes_lane_transport_before_push_and_run`] |  | — |
-//! | [`push_installs_exact_snapshot_at_lane_mirror_ref`] |  | — |
-//! | [`push_admits_whole_worktree_and_annotates_out_of_scope_paths`] |  | — |
-//! | [`push_resolves_new_package_first_introduced_by_the_snapshot`] |  | — |
-//! | [`refuses_push_naming_absent_package_with_near_miss_candidates`] |  | — |
-//! | [`run_executes_fixed_roster_argv_in_mirror_checkout`] |  | — |
-//! | [`run_cap_exhaustion_directs_worker_to_final_verify`] |  | — |
-//! | [`refuses_run_during_registered_cooldown`] |  | — |
-//! | [`timeout_kills_runner_and_records_partial_output`] |  | — |
-//! | [`runner_transport_exit_is_refused_as_a_lost_connection`] |  | — |
-//! | [`runner_exit_other_than_the_transport_code_is_the_command_status`] |  | — |
-//! | [`unspawnable_runner_is_still_a_runner_failure`] |  | — |
-//! | [`failed_push_invalidates_older_mirror_snapshot`] |  | — |
-//! | [`serve_loop_pushes_writes_result_and_appends_audit`] |  | — |
-//! | [`oversized_run_output_is_published_in_order`] |  | — |
-//! | [`serve_loop_keeps_one_run_in_flight_per_lane`] |  | — |
-//! | [`refuses_run_with_no_snapshot`] |  | — |
-//! | [`proposal_intake_parks_pending_and_audits`] |  | — |
-//! | [`proposals_lists_pending_and_deny_delivers_reason`] |  | — |
-//! | [`run_audit_records_configured_target_root_derivation`] |  | — |
-//! | [`approve_executes_exact_parked_argv`] |  | — |
-//! | [`promotion_extends_roster_with_auditable_exact_argv`] |  | — |
-//! | [`proposal_timeout_parks_without_terminal_resolution`] |  | — |
-//! | [`parked_proposal_survives_gateway_restart_and_is_approvable`] |  | — |
-//! | [`proposal_queue_lists_pending_and_parked`] |  | — |
-//! | [`restart_repairs_park_projection_without_replay_refusal`] |  | — |
-//! | [`explicit_abandon_expires_open_proposal`] |  | — |
-//! | [`deregister_refuses_open_proposals`] |  | — |
-//! | [`timed_out_verdict_state_refuses_as_unknown_decision`] |  | — |
-//! | [`proposal_result_verdicts_are_distinct`] |  | — |
-//! | [`schema_two_proposal_result_json_is_exact`] |  | — |
-//! | [`push_result_projection_stamps_schema_two`] |  | — |
-//! | [`run_result_projection_stamps_schema_two`] |  | — |
-//! | [`proposal_result_projections_stamp_schema_two`] |  | — |
-//! | [`denied_verdict_is_not_retryable_timeout`] |  | — |
-//! | [`expired_verdict_allows_fresh_sequence_when_lane_remains_open`] |  | — |
-//! | [`parked_verdict_keeps_original_sequence_open`] |  | — |
-//! | [`refusal_with_tier_refuses_in_audit`] |  | — |
-//! | [`unserved_refusal_rule_refuses_in_audit`] |  | — |
-//! | [`nested_refusal_schema_refuses_in_audit`] |  | — |
-//! | [`result_without_verdict_refuses_in_audit`] |  | — |
-//! | [`result_without_stdout_refuses_in_audit`] |  | — |
-//! | [`result_without_stderr_refuses_in_audit`] |  | — |
-//! | [`gateway_actor_refuses_in_audit`] |  | — |
-//! | [`stored_verdict_without_wall_refuses`] |  | — |
-//! | [`schema_one_audit_line_refuses_with_file_line_and_invariant`] |  | — |
-//! | [`schema_one_proposal_body_remains_readable`] |  | — |
-//! | [`withdraw_repairs_worker_result_projection_and_serve_continues`] |  | — |
-//! | [`startup_reconcile_repairs_schema_one_result_projection`] |  | — |
-//! | [`nested_refusal_schema_repairs_worker_projection`] |  | — |
-//! | [`registration_change_without_actor_refuses`] |  | — |
-//! | [`verdict_without_actor_refuses`] |  | — |
-//! | [`corrupt_audit_line_writes_enriched_crash_report`] |  | — |
-//! | [`write_result_rejects_wrong_in_memory_schema`] |  | — |
-//! | [`per_proposal_status_survives_later_push_and_run_results`] |  | — |
-//! | [`unknown_proposal_verdicts_refuse_cleanly`] |  | — |
-//! | [`serve_loop_writes_malformed_request_refusal`] |  | — |
-//! | [`serve_continues_after_worker_file_faults`] |  | — |
-//! | [`worker_file_failure_keeps_the_failing_operation`] |  | — |
-//! | [`oversized_worker_request_names_defect`] |  | — |
-//! | [`unfinished_request_is_served_without_a_refusal`] |  | — |
-//! | [`unfinished_request_is_refused_once_after_the_repoll_bound`] |  | — |
-//! | [`partial_json_prefix_waits_like_an_empty_request_file`] |  | — |
-//! | [`startup_seeding_defers_an_unfinished_request_file`] |  | — |
-//! | [`serve_loop_shuts_down_promptly`] |  | — |
-//! | [`acquisition_reaps_dead_pid_lock_and_retries_once`] |  | — |
-//! | [`alive_pid_lock_refusal_names_holder_and_path`] |  | — |
-//! | [`acquisition_refuses_malformed_lock_with_diagnostic`] |  | — |
-//! | [`serve_startup_reaps_dead_pid_lock`] |  | — |
-//! | [`serve_startup_reaps_malformed_lock`] |  | — |
-//! | [`serve_startup_reports_stray_toml_files`] |  | — |
-//! | [`serve_writes_pid_and_last_activity_heartbeat`] |  | — |
-//! | [`heartbeat_stays_fresh_during_long_runner`] |  | — |
-//! | [`shutdown_flag_waits_for_the_cycle_executing_a_runner`] |  | — |
-//! | [`clean_shutdown_marks_heartbeat_stopped`] |  | — |
-//! | [`heartbeat_liveness_judges_a_dead_pid_and_a_stale_beat`] |  | — |
-//! | [`serve_error_writes_crash_report`] |  | — |
-//! | [`serve_panic_writes_crash_report`] |  | — |
-//! | [`heartbeat_write_failure_is_fatal`] |  | — |
-//! | [`restart_consumes_request_written_while_serve_was_down`] |  | — |
-//! | [`approve_watchdog_types_command_exits`] |  | — |
-//! | [`approve_watchdog_reconciles_interrupted_approval_once`] |  | — |
-//! | [`approve_watchdog_bounds_output_collection`] |  | — |
-//! | [`withdraw_proposal_closes_only_the_original_sequence`] |  | — |
-//! | [`withdraw_proposal_refuses_a_different_lane`] |  | — |
-//! | [`withdraw_proposal_rejects_invalid_shapes`] |  | — |
-//! | [`withdraw_proposal_through_serve_request_channel`] |  | — |
-//! | [`runner_group_timeout_forwards_term_to_descendants`] |  | — |
-//! | [`runner_group_timeout_escalates_after_grace`] |  | — |
-//! | [`runner_group_restart_reaps_abandoned_approval`] |  | — |
-//! | [`runner_group_restart_reaps_roster_run`] |  | — |
-//! | [`runner_group_recovery_requires_the_recorded_leader`] |  | — |
-//! | [`runner_group_recovery_requires_the_recording_boot`] |  | — |
-//! | [`runner_group_recovery_discards_a_record_without_a_boot`] |  | — |
-//! | [`process_group_child_rejects_zero_selected_tests`] |  | — |
-//! | [`withdrawal_result_measures_elapsed_wall`] |  | — |
-//! | [`withdrawal_recovery_measures_elapsed_wall`] |  | — |
-//! | [`approve_margin_zero_refuses_serve`] |  | — |
-//! | [`approve_margin_zero_refuses_request`] |  | — |
-//! | [`approve_margin_zero_refuses_approval`] |  | — |
-//! | [`approve_margin_environment_requires_positive_value`] |  | — |
+//! | [`validates_all_three_request_operations`] |  | Push, registered run, and proposed argv all validate in sequence, while an offline run consumes no execution budget. |
+//! | [`refuses_an_unknown_request_field`] |  | A field outside schema one is refused by name and both request and refusal remain in the audit trail. |
+//! | [`refuses_an_unsupported_request_schema`] |  | A request from another schema is rejected without moving the watermark. |
+//! | [`refuses_a_sequence_replay`] |  | Reusing the current watermark is distinguished from a lower sequence. |
+//! | [`refuses_a_sequence_regression`] |  | A sequence below the current watermark receives the regression rule. |
+//! | [`refuses_an_unknown_roster_command`] |  | A run can choose only one name from the registered fixed roster. |
+//! | [`refuses_run_argv_shape_tampering`] |  | Supplying argv beside a valid run name cannot alter its registered vector. |
+//! | [`refuses_a_proposal_without_a_reason`] |  | Proposed argv without non-blank approval context is refused explicitly. |
+//! | [`refuses_an_unregistered_lane_with_an_audit_record`] |  | An unregistered lane still receives machine-readable request and refusal records rather than silence. |
+//! | [`appends_an_identical_audit_event_as_a_new_record`] |  | Appending the same event twice creates two complete JSONL records and never replaces the first. |
+//! | [`rejects_a_duplicate_registration_lane_name`] |  | Atomic create-new storage makes a repeated lane name a refusal instead of an overwrite. |
+//! | [`rejects_relative_registration_paths`] |  | The host worktree stays absolute, while push data needs a full base object identifier and a non-empty opaque mirror remote. |
+//! | [`refuses_registration_naming_an_unreachable_local_mirror_path`] |  | Entry 27b: registering a local mirror path that is not a reachable Git repository is refused up front, instead of letting the lane's first push die with `mirror_push_failed`. |
+//! | [`accepts_registration_naming_a_reachable_local_mirror_path`] |  | Entry 27b: a mirror path that is a reachable local bare repository still registers. |
+//! | [`refuses_registration_naming_an_unreachable_remote_mirror_spec`] |  | Entry 27b: the reachability check must also cover opaque non-local specs — in practice the scp-like SSH form every real registration actually uses — not just an absolute local path. `file://` is used here as a deterministic, network-free stand-in: its string shape is not an absolute path (so it takes the same `git ls-remote` branch a real SSH spec would), while its transport is local filesystem access, so the test never risks a real network hang. |
+//! | [`accepts_registration_naming_a_reachable_remote_mirror_spec`] |  | Entry 27b: an opaque remote spec naming a reachable (even empty) bare repository still registers. Plain `git ls-remote`, not `--exit-code`, is what makes an empty mirror pass. |
+//! | [`status_reports_stray_toml_files_outside_the_registrations_directory`] |  | Entry 27a: a `.toml` dropped directly into the state directory without ever running `register` is loudly surfaced by `status`, rather than staying invisible to `serve` — but a registered lane's own source TOML, which legitimately sits beside its `registrations/<lane>.toml` copy, is not mislabeled as stray. |
+//! | [`rejects_an_empty_command_roster`] |  | A registration cannot leave the pre-cleared command policy empty. |
+//! | [`rejects_an_unknown_registration_field`] |  | Strict TOML parsing refuses a registration field the version-one schema does not name. |
+//! | [`rejects_null_operation_fields`] |  | The request type refuses JSON null for optional fields, so presence cannot be disguised as omission. |
+//! | [`derives_budget_consumption_from_result_records`] |  | Completed run result records, rather than offline validations, consume the run count and wall totals reported by status. |
+//! | [`applies_the_ratified_registration_defaults`] |  | Omitted lane-wide budgets, proposal timeout, and gateway state environment values receive their ratified defaults. |
+//! | [`snapshot_captures_tracked_and_untracked_without_mutating_lane_git_state`] |  | A temporary-index snapshot includes tracked edits and untracked files while preserving the lane's index and HEAD bytes. |
+//! | [`snapshot_excludes_lane_transport_before_push_and_run`] |  | A synthetic snapshot excludes every live transport path while the mirror remains usable by the next registered run. |
+//! | [`push_installs_exact_snapshot_at_lane_mirror_ref`] |  | A successful push installs exactly the reported snapshot commit at the lane's fixed mirror ref. |
+//! | [`push_admits_whole_worktree_and_annotates_out_of_scope_paths`] |  | Entry 24: push is always allowed and unscoped — a snapshot touching paths outside the registered package allowlist still installs at the mirror in full, with the out-of-scope paths only annotated (not refused) in the push result. Scope enforcement moved to run admission and the orchestrator's own diff audit. |
+//! | [`push_resolves_new_package_first_introduced_by_the_snapshot`] |  | Entry 23: a lane whose deliverable is a brand-new package can push, even though the package cannot possibly exist at the registered base commit — the allowlist resolves against the pushed snapshot, not the stale base. |
+//! | [`refuses_push_naming_absent_package_with_near_miss_candidates`] |  | Entry 23 (near miss): a registered package name absent from the pushed snapshot is diagnosed with the cargo package names actually found under the closest-matching directory, so a directory-name/package-name mismatch does not cost a blind resume round trip. |
+//! | [`run_executes_fixed_roster_argv_in_mirror_checkout`] |  | The configured runner receives the registered checkout followed by the fixed roster argv, executes there, and reports tool status and mirror data. |
+//! | [`run_cap_exhaustion_directs_worker_to_final_verify`] |  | Every accepted run consumes the lane cap; the next request receives the final verify-direction refusal and does not invoke the runner. |
+//! | [`refuses_run_during_registered_cooldown`] |  | The registered cooldown is measured from every accepted run result and refuses an immediate follow-up without consuming another run. |
+//! | [`timeout_kills_runner_and_records_partial_output`] |  | Exceeding the registered wall budget kills the runner and retains output emitted before the typed over-budget result. |
+//! | [`runner_transport_exit_is_refused_as_a_lost_connection`] |  | A runner that exits with the transport's reserved code is refused as a lost connection rather than reported as a command that ran and failed. |
+//! | [`runner_exit_other_than_the_transport_code_is_the_command_status`] |  | Every runner exit other than the transport's reserved code stays the command's own status, so a tool that fails is not reported as a lost lane. |
+//! | [`unspawnable_runner_is_still_a_runner_failure`] |  | A runner that cannot be executed at all is still the older, wider runner failure, which the transport rule narrows rather than replaces. |
+//! | [`failed_push_invalidates_older_mirror_snapshot`] |  | A later accepted push failure invalidates an older mirror commit, so the gateway never silently runs stale state. |
+//! | [`serve_loop_pushes_writes_result_and_appends_audit`] |  | The watcher consumes a push request, publishes its worker result, appends request/result audit records, and touches no other protocol file. |
+//! | [`oversized_run_output_is_published_in_order`] |  | Output above the configured payload limit is published as ordered stream chunks while the immutable audit result retains both complete streams. |
+//! | [`serve_loop_keeps_one_run_in_flight_per_lane`] |  | A single serve loop finishes one lane run before observing the next request bytes, preserving the one-in-flight structural limit. |
+//! | [`refuses_run_with_no_snapshot`] |  | A run before any successful push receives the typed freshness refusal and records both the request and refusal. |
+//! | [`proposal_intake_parks_pending_and_audits`] |  | Intake parks exact proposal data, acknowledges the registered timeout, and retains explicit queue and result audit events. |
+//! | [`proposals_lists_pending_and_deny_delivers_reason`] |  | Listing omits a denied proposal, while its exact reason reaches the worker and its orchestrator-authored verdict remains auditable. |
+//! | [`run_audit_records_configured_target_root_derivation`] |  | A configured target root is reflected in both the runner environment and the immutable run audit field using the per-checkout hashed derivation. |
+//! | [`approve_executes_exact_parked_argv`] |  | Approval sends the exact immutable argv through the tier-two runner once, consumes one run slot, publishes the proposal sequence to the worker, and uses the roster runner's exact target-directory derivation for absent and configured roots instead of an inherited Cargo target. |
+//! | [`promotion_extends_roster_with_auditable_exact_argv`] |  | Promotion derives a conservative name, preserves parked history, records the registration change, and makes the exact argv immediately runnable. A later derived-name collision leaves its proposal pending for `--as`. |
+//! | [`proposal_timeout_parks_without_terminal_resolution`] |  | The serve loop turns an elapsed attention window into durable parked state without writing a terminal verdict or requiring a replacement sequence. |
+//! | [`parked_proposal_survives_gateway_restart_and_is_approvable`] |  | A parked proposal survives recreation of the gateway value, repairs its projection, and executes its original sequence no more than once. |
+//! | [`proposal_queue_lists_pending_and_parked`] |  | Queue output preserves lane-and-sequence ordering while distinguishing an inside-window pending entry from an explicitly marked parked entry. |
+//! | [`restart_repairs_park_projection_without_replay_refusal`] |  | Restart reconciliation repairs a marker whose audit and projections were interrupted, then seeds the accepted request instead of publishing replay. |
+//! | [`explicit_abandon_expires_open_proposal`] |  | Explicit abandonment is the only ordinary terminal expiry path and emits its typed reason to state, audit, and both worker projections. |
+//! | [`deregister_refuses_open_proposals`] |  | Deregistration preserves the live queue until a trusted explicit action resolves every pending or parked proposal. |
+//! | [`timed_out_verdict_state_refuses_as_unknown_decision`] |  | A stored timeout decision is outside the current verdict vocabulary and refuses when the proposal queue reads the recorded resolution. |
+//! | [`proposal_result_verdicts_are_distinct`] |  | Pending, parked, denied, and expired proposal statuses remain separate top-level worker verdicts rather than prose or generic refusal variants. |
+//! | [`schema_two_proposal_result_json_is_exact`] |  | Schema-two serialization emits the ratified parked, denied, and expired projection shapes byte for byte for fixed measured values. |
+//! | [`push_result_projection_stamps_schema_two`] |  | A push projection carries the schema-two stamp in its exact serialized worker-facing shape. |
+//! | [`run_result_projection_stamps_schema_two`] |  | A registered-run projection carries the schema-two stamp in its exact serialized worker-facing shape. |
+//! | [`proposal_result_projections_stamp_schema_two`] |  | Proposal acknowledgement and verdict projections carry the schema-two stamp in both the current and sequence-stable result channels. |
+//! | [`denied_verdict_is_not_retryable_timeout`] |  | A policy denial has a terminal denied verdict and no timeout or expiry companion that could invite a blind retry. |
+//! | [`expired_verdict_allows_fresh_sequence_when_lane_remains_open`] |  | An explicitly expired sequence is terminal while the still-registered lane may submit a genuinely fresh proposal sequence for the same argv. |
+//! | [`parked_verdict_keeps_original_sequence_open`] |  | Parking preserves the original open sequence, which remains directly deniable without a replacement request. |
+//! | [`refusal_with_tier_refuses_in_audit`] |  | The current refusal shape has no later-tier marker. |
+//! | [`unserved_refusal_rule_refuses_in_audit`] |  | The retired unserved rule is outside the current refusal vocabulary. |
+//! | [`nested_refusal_schema_refuses_in_audit`] |  | A nested refusal schema outside the current result schema is refused by the immutable audit reader. |
+//! | [`result_without_verdict_refuses_in_audit`] |  | The result writer's verdict is required when an audit result is read. |
+//! | [`result_without_stdout_refuses_in_audit`] |  | The result writer's stdout is required when an audit result is read. |
+//! | [`result_without_stderr_refuses_in_audit`] |  | The result writer's stderr is required when an audit result is read. |
+//! | [`gateway_actor_refuses_in_audit`] |  | Only the lane or orchestrator can author a verdict audit event. |
+//! | [`stored_verdict_without_wall_refuses`] |  | The stored verdict writer always records its wall measurement. |
+//! | [`schema_one_audit_line_refuses_with_file_line_and_invariant`] |  | A schema-one line appended to a real audit is refused with its file, one-based line number, and audit-schema invariant. |
+//! | [`schema_one_proposal_body_remains_readable`] |  | Immutable proposal bodies keep their current schema-one shape. |
+//! | [`withdraw_repairs_worker_result_projection_and_serve_continues`] |  | A worker's malformed, schema-less, non-UTF-8, or unreadable projection is replaced from terminal evidence when withdrawal reaches the live serve. |
+//! | [`startup_reconcile_repairs_schema_one_result_projection`] |  | Startup reconciliation replaces a worker's wrong-schema projection from the terminal audit and continues to serve a later request. |
+//! | [`nested_refusal_schema_repairs_worker_projection`] |  | A wrong nested refusal schema cannot decode as a worker projection, so terminal reconciliation restores the current result and audits the repair. |
+//! | [`registration_change_without_actor_refuses`] |  | A registration-change audit line must name its actor. |
+//! | [`verdict_without_actor_refuses`] |  | A verdict audit event without an actor refuses when read from a real log. |
+//! | [`corrupt_audit_line_writes_enriched_crash_report`] |  | A genuinely malformed audit line — not merely a legacy schema — fails with a diagnostic naming the audit file, the offending one-based line number, and the specific violated invariant, and that failure reaches the same crash-report path as any other supervised serve failure. |
+//! | [`write_result_rejects_wrong_in_memory_schema`] |  | Projection writers reject legacy or corrupt in-memory result schemas before creating any worker-owned protocol path. |
+//! | [`per_proposal_status_survives_later_push_and_run_results`] |  | A proposal's sequence-stable status remains pending while later push and registered-run results replace only the lane's current result slot. |
+//! | [`unknown_proposal_verdicts_refuse_cleanly`] |  | Verdict commands distinguish an unknown lane from an unknown or resolved proposal without panicking or invoking the configured runner. |
+//! | [`serve_loop_writes_malformed_request_refusal`] |  | Malformed worker JSON still yields a typed result file through the polling path instead of leaving the worker silent. |
+//! | [`serve_continues_after_worker_file_faults`] |  | Worker path faults are audited while the same serve accepts the next request. |
+//! | [`worker_file_failure_keeps_the_failing_operation`] |  | A chunk failure names the chunk actually inspected, and a schema error remains an internal gateway error. |
+//! | [`oversized_worker_request_names_defect`] |  | An oversized request reports its defect and publishes normal serve activity. |
+//! | [`unfinished_request_is_served_without_a_refusal`] |  | A request file observed at creation and completed a cycle later is served normally: the writer's unfinished bytes cost the ledger one waiting record and no refusal at all. |
+//! | [`unfinished_request_is_refused_once_after_the_repoll_bound`] |  | A request file that stays unfinished across the re-poll bound is refused exactly once, and further cycles neither repeat the waiting record nor reopen the episode. |
+//! | [`partial_json_prefix_waits_like_an_empty_request_file`] |  | A truncated JSON prefix is a partial write, not a malformed document, so it waits for its writer exactly as an empty file does. |
+//! | [`startup_seeding_defers_an_unfinished_request_file`] |  | Startup seeding cannot read a sequence out of a prefix, so it defers the decision to the first complete read instead of letting an already accepted request return through the loop as a replay. |
+//! | [`serve_loop_shuts_down_promptly`] |  | An idle serve loop stops on its shutdown flag within a loaded-node allowance. |
+//! | [`acquisition_reaps_dead_pid_lock_and_retries_once`] |  | An acquisition reaps a lock held by a dead PID, audits the recovery, and retries once so the requested action can proceed. |
+//! | [`alive_pid_lock_refusal_names_holder_and_path`] |  | A live recorded PID keeps the action lock and produces an operator-ready diagnostic naming both the holder and the exact lock path. |
+//! | [`acquisition_refuses_malformed_lock_with_diagnostic`] |  | A malformed lock remains conservatively busy during acquisition and the refusal identifies the malformed record and its exact path. |
+//! | [`serve_startup_reaps_dead_pid_lock`] |  | Startup reaps a dead-PID lock before polling, records the exact recovery, and publishes the typed activity even if live serving reacquires the lock. |
+//! | [`serve_startup_reaps_malformed_lock`] |  | Startup alone treats a malformed lock as stale, records the distinct reason, and continues even if live serving reacquires the lock. |
+//! | [`serve_startup_reports_stray_toml_files`] |  | Entry 27a: the serve loop also surfaces a stray unregistered `.toml` at startup, refreshing a typed report file rather than staying silent — and, as with `status`, a registered lane's own source TOML beside its `registrations/<lane>.toml` copy is not flagged. |
+//! | [`serve_writes_pid_and_last_activity_heartbeat`] |  | A served request advances the fixed heartbeat from process start through result publication while retaining only the typed lane and sequence. |
+//! | [`heartbeat_stays_fresh_during_long_runner`] |  | The dedicated publisher advances heartbeat time during a synchronous runner wait without changing the request's last-activity timestamp. |
+//! | [`shutdown_flag_waits_for_the_cycle_executing_a_runner`] |  | A shutdown flag written while a runner is executing takes effect at the end of that cycle, not within one polling interval: the cycle owns the loop until its command returns, which is what the reader contract has to say. |
+//! | [`clean_shutdown_marks_heartbeat_stopped`] |  | Clean shutdown emits the final stopped heartbeat and leaves an older crash report untouched as distinguishable prior-generation evidence. |
+//! | [`heartbeat_liveness_judges_a_dead_pid_and_a_stale_beat`] |  | A reader judges a heartbeat it did not write: a gone process and a beat older than twice its own cadence are both a dead serve, while a fresh beat from a live process is alive. |
+//! | [`serve_error_writes_crash_report`] |  | An ordinary serve error writes an exact safe crash report, while failure to replace the crash path preserves both failure diagnostics. |
+//! | [`serve_panic_writes_crash_report`] |  | The private supervision seam catches string and non-string panic payloads, writes only their safe contract messages, marks the generation's own heartbeat stopped with the panic reason, and returns a fatal error. |
+//! | [`heartbeat_write_failure_is_fatal`] |  | Failure of the initial atomic heartbeat replacement is a supervised serve error with a crash report, not a silently unmonitored loop. |
+//! | [`restart_consumes_request_written_while_serve_was_down`] |  | A request whose sequence is above the durable watermark and is written while no daemon runs is consumed by the replacement serve generation. |
+//! | [`approve_watchdog_types_command_exits`] |  | Approval publishes exactly one typed terminal result for either command exit. |
+//! | [`approve_watchdog_reconciles_interrupted_approval_once`] |  | Restart abandons an approval whose predecessor recorded a decision but no result. |
+//! | [`approve_watchdog_bounds_output_collection`] |  | A descendant retaining output pipes cannot hold approval beyond budget plus margin. |
+//! | [`withdraw_proposal_closes_only_the_original_sequence`] |  | The proposing lane withdraws either open state while advancing its request sequence. |
+//! | [`withdraw_proposal_refuses_a_different_lane`] |  | An authenticated request channel cannot withdraw another lane's proposal. |
+//! | [`withdraw_proposal_rejects_invalid_shapes`] |  | Withdrawal target fields are exclusive to the new operation and strictly typed. |
+//! | [`withdraw_proposal_through_serve_request_channel`] |  | Serve publishes withdrawal acknowledgement separately from the proposal's terminal result. |
+//! | [`runner_group_timeout_forwards_term_to_descendants`] |  | Timeout addresses the isolated runner group so descendants receive TERM too. |
+//! | [`runner_group_timeout_escalates_after_grace`] |  | A runner ignoring TERM gets the ten-second grace before its entire group is killed. |
+//! | [`runner_group_restart_reaps_abandoned_approval`] |  | A replacement serve reaps the runner left by a killed approver before publishing abandonment. |
+//! | [`runner_group_restart_reaps_roster_run`] |  | Restart reaps an interrupted roster runner even when no proposal body exists. The group record is written after the runner is spawned, so observing it is the precondition for killing the predecessor. A kill placed before that record tests no persisted runner for the replacement to reap. |
+//! | [`runner_group_recovery_requires_the_recorded_leader`] |  | Recovery removes stale records without signalling an absent or replaced leader. |
+//! | [`runner_group_recovery_requires_the_recording_boot`] |  | Recovery removes a record from another boot without signalling the group the kernel has since handed that pid to. |
+//! | [`runner_group_recovery_discards_a_record_without_a_boot`] |  | A record predating the boot identity names no boot, so it is discarded on the same conservative terms rather than matched on its pid alone. |
+//! | [`process_group_child_rejects_zero_selected_tests`] |  | A successful child exit cannot hide an empty exact test selection. |
+//! | [`withdrawal_result_measures_elapsed_wall`] |  | A withdrawal's proposal projection includes the operation's measured wall. |
+//! | [`withdrawal_recovery_measures_elapsed_wall`] |  | Recovery measures from the durable withdrawal decision and preserves audited wall. |
+//! | [`approve_margin_zero_refuses_serve`] |  | A zero builder margin is refused before a serve generation can start. |
+//! | [`approve_margin_zero_refuses_request`] |  | A zero builder margin cannot consume a request sequence through the direct API. |
+//! | [`approve_margin_zero_refuses_approval`] |  | A zero builder margin cannot claim an approval through the direct API. |
+//! | [`approve_margin_environment_requires_positive_value`] |  | The environment margin shares the builder's positive-only boundary. |
 //! | [`gateway_common_migration_preserves_pending_and_parked_projections`] |  | — |
 //! | [`gateway_common_decision_executes_once_across_claim_and_restart`] |  | — |
-//! | [`busy_common_proposal_waits_for_next_pass`] |  | — |
+//! | [`busy_common_proposal_waits_for_next_pass`] |  | A busy proposal stays available for the next pass instead of ending service. |
 //! | [`gateway_check_and_status_leave_missing_and_existing_state_unchanged`] |  | — |
 //! | [`gateway_common_refusals_and_withdrawal_publish_one_terminal_result`] |  | — |
 //! | [`gateway_decided_withdrawal_completes_unclaimed_common_row`] |  | — |

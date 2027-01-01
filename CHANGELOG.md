@@ -6,6 +6,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.38.0] - 2027-01-01
+
+### Upgrading from 0.37.0
+
+**Compatibility.** No settings or stored data need conversion. If you install for a loop, wait for an idle boundary and pause dispatch. Stage the verified release, then install `superloop-lane`, `superloop-runtime` and the matching `superloop` entry together. Review the built digests for each door loop and run `superloop-lane install-door LOOP --dry-run`. If bytes or protected inputs differ, stop the door, install, repeat the preview until it shows no changes, restart and repin retained runs before resuming dispatch.
+
+### Building from source
+
+- Start with a clean checkout and a new build directory. Use Meson 1.10 or later and the checker from the signed `superloop-lint` v0.44.0 release. Both Cargo requirements pin the reviewed commit. Meson checks the lock and the running checker against it.
+- For a personal build, remove the old lock and use Cargo 1.100 or later to generate a new one. Registry releases get seven days before selection. If your compiler is too old for a dependency, upgrade it or resolve with `CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback` before checking the lock.
+- For a release or installation for others, install cargo-deny and run `python3 packages/build-sync/workspace.py resolve .` before compiling. It checks sources and advisories and fetches the selected packages. Keep that lock and its checksum through installation. A refused lock moves out of the build path. For urgent fixes pass all affected package and version pairs together and review the entire diff.
+- For the complete check, point `SUPERLOOP_LINTER_BINARY` at the pinned checker and run `python3 packages/build-sync/gate.py RECORD` with a new directory outside the checkout. The gate records the revision, limits the environment saved by Meson and reports missing coverage and unexpected failures. Use `--known FILE` only with a reviewed baseline.
+- Program outputs and build records move to `programs/` under the build directory. Meson checks package ownership and compares a staged installation with `programs/installed.txt`. After an intended change run `meson compile -C BUILD update-installed` and review the diff. Staging preserves the installation log.
+- The dependency census reads Cargo manifests. Remove closure rows and execution declarations from full ledgers. Keep one source declaration per address in use. Tier 3 cannot depend on tier 2. Report schema 1 drops `calls`, `delegated_calls`, `meson_calls`, `payloads`, `data_edges`, `test_tools` and `pending_successors`. For documents alone use `build-sync census --installations-only --ledger PATH` with the configured ledger.
+
+### Shared crates
+
+- Nightly and stable test the same audited resolution. Rust 1.90.0 gets a separate resolution with compiler fallback, the same seven-day delay and the same advisory check. Git consumers also resolve separately for the oldest compiler. The test discards the builds. The minimum for per-layer filtering in `superloop-machine-output` is `tracing-subscriber` 0.3.10.
+
+### Fixed
+
+- Thanks for the two outside reports (#14 and #15). File checks now use the native mode type. Redirect tests generate raw bytes in the C locale. A failed descriptor check now reaps the fixture writer. The executable fixture checks for trailing bytes after a shorter rewrite. Installed users need no action.
+- The mail migration tests now detect an identical copy replacing the original and new mail left in the source. Home retirement tests check that refused evidence stays in place and the worker ID remains reserved after sealing.
+
+### Backlog
+
+- Since 0.37.0, six items arrived and four left. The backlog holds 320 items. The arrivals concern host options in boxes, store upgrades, scratch folders blocking mail, test claims, child cleanup and native file modes (``prob:lanes:client-offer-stays-with-host-launches``, ``prob:requeststore:engine-update-opens-existing-stores``, ``prob:homes:unknown-scratch-folder-blocks-loop-entry``, ``prob:gates:test-names-match-their-assertions``, ``prob:gates:failed-fixtures-reap-their-children``, ``prob:build:file-modes-cross-the-native-boundary-once``).
+- “My tests are green and the release check refuses a program call” (``prob:docs:a-changed-meson-call-re-pins-its-ledger-and-runs-the-dependency-census``) and “The build ledger names the wrong owner for a call” (``prob:build:request-core-self-execution-row-names-its-owner``) concerned call rows that the census no longer needs.
+- “One updated dependency reads like two faults” (``prob:gates:dependency-census-collapses-one-move``). The census no longer duplicates the versions in the lock.
+- “The same commit passes in one account and fails in another” (``prob:gates:release-pack-offline-resolution-differs-between-runs``). The shared check fetches the selected crates before switching to offline builds.
+
 ## [0.37.0] - 2026-12-31
 
 ### Upgrading from 0.36.0
@@ -1929,7 +1960,8 @@ If you are upgrading from 0.31.0, follow the 0.34.0 procedure below with tools 0
 - `superloop-claude-hook` and `permission-triage-hook` for handling harness events and command permissions.
 - GPL-3.0-or-later code and CC0-1.0 documents, with no backwards compatibility before 1.0.
 
-[Unreleased]: https://github.com/coraxloop/superloop-tools/compare/v0.37.0...HEAD
+[Unreleased]: https://github.com/coraxloop/superloop-tools/compare/v0.38.0...HEAD
+[0.38.0]: https://github.com/coraxloop/superloop-tools/compare/v0.37.0...v0.38.0
 [0.37.0]: https://github.com/coraxloop/superloop-tools/compare/v0.36.0...v0.37.0
 [0.36.0]: https://github.com/coraxloop/superloop-tools/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/coraxloop/superloop-tools/compare/v0.34.1...v0.35.0

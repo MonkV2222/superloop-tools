@@ -1,5 +1,5 @@
 # The binary staging target collects its dependencies with dict.values(), new in Meson 1.10.
-project('superloop-tools', version: '0.37.0', meson_version: '>=1.10.0')
+project('superloop-tools', version: '0.38.0', meson_version: '>=1.10.0')
 
 # Cargo builds the workspace once. Meson stages each program with its build record.
 programs = {
@@ -70,20 +70,18 @@ import pathlib, sys, tomllib
 with open(sys.argv[1], 'rb') as source:
     dependencies = tomllib.load(source)['workspace']['dependencies']
 dependency = dependencies['superloop-publication-profile']
-tag = dependency['tag']
-assert tag.startswith('v') and len(tag) > 1, 'the linter dependency must select a release tag'
-assert all(item.get('tag') == tag for item in dependencies.values() if isinstance(item, dict) and item.get('git') == dependency['git']), 'all linter repository dependencies must select the same release tag'
+revision = dependency['rev']
+assert len(revision) == 40 and all(c in '0123456789abcdef' for c in revision), 'select a full linter commit'
+assert all(item.get('rev') == revision for item in dependencies.values() if isinstance(item, dict) and item.get('git') == dependency['git']), 'all linter repository dependencies must select the same commit'
 with open(sys.argv[2], 'rb') as source:
     packages = tomllib.load(source)['package']
-prefix = 'git+' + dependency['git'] + '?tag=' + tag + '#'
+prefix = 'git+' + dependency['git'] + '?rev=' + revision + '#'
 matches = [package['source'] for package in packages if package['name'] == 'superloop-publication-profile' and package.get('source', '').startswith(prefix)]
-assert len(matches) == 1, 'the linter tag must resolve once in Cargo.lock'
-revision = matches[0][len(prefix):]
-assert len(revision) == 40 and all(character in '0123456789abcdef' for character in revision), 'the selected linter tag must resolve to a full commit'
+assert matches == [prefix + revision], 'the linter revision must resolve once to the reviewed commit'
 repository_sources = [package['source'] for package in packages if package.get('source', '').startswith('git+' + dependency['git'])]
-assert repository_sources and all(source == prefix + revision for source in repository_sources), 'linter repository lock sources must all name the selected tag and commit'
-print(tag + '|' + revision)
-''', meson.project_source_root() / 'Cargo.toml', meson.project_source_root() / 'Cargo.lock', check: true).stdout().strip().split('|')
+assert repository_sources and all(source == prefix + revision for source in repository_sources), 'linter repository lock sources must all name the selected commit'
+print(revision)
+''', meson.project_source_root() / 'Cargo.toml', meson.project_source_root() / 'Cargo.lock', check: true).stdout().strip()
 linter_binary = run_command(python, '-c', 'import os; print(os.environ.get("SUPERLOOP_LINTER_BINARY", ""))', check: true).stdout().strip()
 assert(linter_binary != '', 'set SUPERLOOP_LINTER_BINARY to the checker built from the pinned linter repository')
 pinned_linter = find_program(linter_binary)
@@ -93,9 +91,9 @@ import json, sys
 report = json.loads(sys.argv[1])
 identity = report['identity']
 assert identity['repository'] == 'superloop-lint'
-assert identity['source_state'] == 'release' and identity['release_tag'] == sys.argv[2], 'checker release tag differs from the selected tag'
-assert identity['source_commit'] == sys.argv[3], 'checker source commit differs from the locked revision'
-''', linter_identity, linter_selection[0], linter_selection[1], check: true)
+assert identity['source_state'] == 'release', 'build the checker from a signed release'
+assert identity['source_commit'] == sys.argv[2], 'checker source commit differs from the locked revision'
+''', linter_identity, linter_selection, check: true)
 
 # Classify the index once. Every downstream file list uses this same inventory;
 # missing tracked inputs still fail files(), including source-only inputs.
