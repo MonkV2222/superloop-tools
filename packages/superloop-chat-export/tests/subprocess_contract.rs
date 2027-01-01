@@ -1080,6 +1080,12 @@ fn links_and_pipes_in_a_project_are_named_counted_and_left_unread() {
 /// ´test:integration:a-run-under-a-umask-of-0777-leaves-no-staging-folder´
 #[test]
 fn a_run_under_a_umask_of_0777_leaves_no_staging_folder() {
+    for mask in [0o777, 0o400, 0o200, 0o100, 0o027] {
+        check_staging_under_umask(mask);
+    }
+}
+
+fn check_staging_under_umask(mask: u32) {
     use std::os::unix::fs::PermissionsExt as _;
     let root = tempfile::tempdir().expect("temporary directory");
     let (registry, projects, _) = delta(root.path());
@@ -1087,7 +1093,7 @@ fn a_run_under_a_umask_of_0777_leaves_no_staging_folder() {
     std::fs::create_dir_all(chats.join("delta")).expect("output folders");
     let output = Command::new("sh")
         .arg("-c")
-        .arg(r#"umask 0777 && exec "$0" "$@""#)
+        .arg(format!(r#"umask {mask:04o} && exec "$0" "$@""#))
         .arg(BINARY)
         .arg("--registry")
         .arg(&registry)
@@ -1099,9 +1105,13 @@ fn a_run_under_a_umask_of_0777_leaves_no_staging_folder() {
         .env_remove("HOME")
         .output()
         .expect("run superloop-chat-export under sh");
-    assert!(output.status.success(), "{output:?}");
+    assert!(output.status.success(), "mask {mask:04o}: {output:?}");
     let page = std::fs::metadata(chats.join("delta/p0001.html")).expect("page");
-    assert_eq!(page.permissions().mode() & 0o777, 0, "the umask applied");
+    assert_eq!(
+        page.permissions().mode() & 0o777,
+        0o644 & !mask,
+        "page umask {mask:04o}"
+    );
     for folder in [chats.clone(), chats.join("delta")] {
         let staged = std::fs::read_dir(&folder)
             .expect("folder")

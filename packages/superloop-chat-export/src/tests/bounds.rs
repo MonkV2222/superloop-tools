@@ -170,6 +170,63 @@ fn a_symbolic_link_redirects_no_write() {
     );
 }
 
+/// ´test:crate:a-replaced-staging-folder-is-neither-used-nor-removed´
+#[cfg(target_os = "macos")]
+#[test]
+fn a_replaced_staging_folder_is_neither_used_nor_removed() {
+    let root = tempfile::tempdir().expect("temporary directory");
+    let output = root.path().join("output");
+    fs::create_dir(&output).expect("output");
+    let folder = Folder::open(&output).expect("open output");
+    folder.write("first", b"first").expect("first write");
+    let stage = fs::read_dir(&output)
+        .expect("list output")
+        .map(|entry| entry.expect("entry").path())
+        .find(|path| path.is_dir())
+        .expect("staging directory");
+    let mode = |path: &Path| fs::metadata(path).expect("metadata").permissions().mode() & 0o7777;
+    assert_eq!(mode(&stage), 0o700);
+    fs::set_permissions(&stage, fs::Permissions::from_mode(0o500)).expect("narrow mode");
+    assert!(folder.write("second", b"second").is_err());
+    assert_eq!(mode(&stage), 0o500);
+    fs::set_permissions(&stage, fs::Permissions::from_mode(0o700)).expect("restore mode");
+
+    let held = output.join("moved");
+    fs::rename(&stage, &held).expect("move staging directory");
+    symlink(&held, &stage).expect("link back to the held directory");
+    assert!(folder.write("second", b"second").is_err());
+    assert!(stage.is_symlink());
+    fs::remove_file(&stage).expect("remove link");
+    fs::create_dir(&stage).expect("replacement");
+    fs::set_permissions(&stage, fs::Permissions::from_mode(0o700)).expect("same owner mode");
+    assert!(folder.write("second", b"second").is_err());
+    drop(folder);
+    assert!(!output.join("second").exists());
+    for path in [&held, &stage] {
+        assert_eq!(mode(path), 0o700);
+        assert_eq!(fs::read_dir(path).expect("directory remains").count(), 0);
+    }
+}
+
+/// ´test:crate:a-failed-rename-leaves-no-temporary-file´
+#[test]
+fn a_failed_rename_leaves_no_temporary_file() {
+    let root = tempfile::tempdir().expect("temporary directory");
+    let occupied = root.path().join("occupied");
+    fs::create_dir(&occupied).expect("existing destination");
+    fs::write(occupied.join("kept"), b"foreign").expect("foreign file");
+    let folder = Folder::open(root.path()).expect("open folder");
+    assert!(folder.write("occupied", b"data").is_err());
+    drop(folder);
+    assert_eq!(fs::read(occupied.join("kept")).expect("kept"), b"foreign");
+    assert_eq!(
+        fs::read_dir(root.path())
+            .expect("no staging residue")
+            .count(),
+        1
+    );
+}
+
 /// ´test:crate:an-over-long-line-is-skipped-and-counted-without-being-held´
 #[test]
 fn an_over_long_line_is_skipped_and_counted_without_being_held() {

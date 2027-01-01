@@ -21,7 +21,9 @@ use nix::dir::{Dir, Type};
 use nix::errno::Errno;
 use nix::fcntl::{AtFlags, OFlag, openat, renameat};
 use nix::libc::mode_t;
-use nix::sys::stat::{FchmodatFlags, Mode, SFlag, fchmodat, fstat, fstatat, mkdirat};
+#[cfg(not(target_os = "macos"))]
+use nix::sys::stat::{FchmodatFlags, fchmodat};
+use nix::sys::stat::{Mode, SFlag, fstat, fstatat, mkdirat};
 use nix::unistd::{UnlinkatFlags, geteuid, unlinkat};
 use sha2::{Digest, Sha256};
 
@@ -70,6 +72,8 @@ pub struct Folder {
 struct Staging {
     directory: OwnedFd,
     name: String,
+    #[cfg(target_os = "macos")]
+    id: StagingId,
 }
 
 fn refused(what: &str, path: &str) -> io::Error {
@@ -106,6 +110,92 @@ fn descend(parent: &OwnedFd, name: &str, create: bool) -> io::Result<OwnedFd> {
             io::Error::from(errno)
         }
     })
+}
+
+// Darwin cannot pin a mode-000 directory for a later descriptor-based chmod.
+// Give only the mkdirat child a known mask, leaving every export thread's
+// mask intact. The exit status carries the exact Darwin errno on failure.
+#[cfg(target_os = "macos")]
+fn mkdir_staging(parent: &OwnedFd, name: &str) -> io::Result<()> {
+    use nix::libc;
+    use nix::sys::wait::{WaitStatus, waitpid};
+    use nix::unistd::{ForkResult, fork};
+
+    const _: () = assert!(libc::ELAST < 256);
+    let name = std::ffi::CString::new(name)?;
+    let path = name.as_ptr();
+    let fd = parent.as_raw_fd();
+    // SAFETY: the parent descriptor and NUL-terminated name are live across
+    // fork. The child uses only async-signal-safe calls and errno, then exits
+    // without allocating, unwinding or running inherited destructors.
+    #[allow(unsafe_code)]
+    let child = unsafe {
+        match fork()? {
+            ForkResult::Child => {
+                libc::umask(0o077);
+                if libc::mkdirat(fd, path, STAGING_MODE) == 0 {
+                    libc::_exit(0);
+                }
+                libc::_exit(Errno::last_raw());
+            }
+            ForkResult::Parent { child } => child,
+        }
+    };
+    loop {
+        match waitpid(child, None) {
+            Ok(WaitStatus::Exited(_, 0)) => return Ok(()),
+            Ok(WaitStatus::Exited(_, errno)) => return Err(io::Error::from_raw_os_error(errno)),
+            Ok(status) => {
+                return Err(io::Error::other(format!(
+                    "staging mkdir failed: {status:?}"
+                )));
+            }
+            Err(Errno::EINTR) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+type StagingId = (nix::libc::dev_t, nix::libc::ino_t);
+
+#[cfg(target_os = "macos")]
+fn staging_id(stat: &nix::sys::stat::FileStat) -> io::Result<StagingId> {
+    if kind_of(stat.st_mode) != Kind::Directory
+        || stat.st_uid != geteuid().as_raw()
+        || stat.st_mode & 0o7777 != STAGING_MODE
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "expected a private staging directory owned by this user",
+        ));
+    }
+    Ok((stat.st_dev, stat.st_ino))
+}
+
+#[cfg(target_os = "macos")]
+fn named_staging(parent: &OwnedFd, name: &str) -> io::Result<StagingId> {
+    staging_id(&fstatat(parent, name, AtFlags::AT_SYMLINK_NOFOLLOW)?)
+}
+
+#[cfg(target_os = "macos")]
+fn verify_staging(
+    parent: &OwnedFd,
+    name: &str,
+    directory: &OwnedFd,
+    expected: StagingId,
+) -> io::Result<()> {
+    if staging_id(&fstat(directory)?)? != expected || named_staging(parent, name)? != expected {
+        return Err(io::Error::other(format!("staging folder {name:?} changed")));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn remove_staging(parent: &OwnedFd, name: &str, expected: StagingId) {
+    if named_staging(parent, name).is_ok_and(|id| id == expected) {
+        let _removed = unlinkat(parent, name, UnlinkatFlags::RemoveDir);
+    }
 }
 
 impl Folder {
@@ -151,30 +241,61 @@ impl Folder {
             None => self.make_staging()?,
         };
         let directory = staging.directory.try_clone();
+        #[cfg(target_os = "macos")]
+        let directory = directory.and_then(|directory| {
+            verify_staging(&self.directory, &staging.name, &directory, staging.id)?;
+            Ok(directory)
+        });
         *slot = Some(staging);
         drop(slot);
         directory
     }
 
     /// Makes a staging folder under a name no entry of the folder has, with
-    /// owner-only mode, and settles it; a folder that cannot be settled is
-    /// removed again, so a failed setup leaves nothing behind.
+    /// owner-only mode, and settles it. On failure, remove the directory
+    /// only while it can be identified as the one made here.
     fn make_staging(&self) -> io::Result<Staging> {
         loop {
             let name = staging_name(TEMPORARY.fetch_add(1, Ordering::Relaxed));
-            match mkdirat(
+            #[cfg(target_os = "macos")]
+            let created = mkdir_staging(&self.directory, &name);
+            #[cfg(not(target_os = "macos"))]
+            let created = mkdirat(
                 &self.directory,
                 name.as_str(),
                 Mode::from_bits_truncate(STAGING_MODE),
-            ) {
+            )
+            .map_err(io::Error::from);
+            match created {
                 Ok(()) => {}
-                Err(Errno::EEXIST) => continue,
-                Err(errno) => return Err(errno.into()),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
             }
+            #[cfg(target_os = "macos")]
+            {
+                let expected = named_staging(&self.directory, &name)?;
+                return self.settle_staging(&name, expected).inspect_err(|_| {
+                    remove_staging(&self.directory, &name, expected);
+                });
+            }
+            #[cfg(not(target_os = "macos"))]
             return self.settle_staging(&name).inspect_err(|_| {
                 let _removed = unlinkat(&self.directory, name.as_str(), UnlinkatFlags::RemoveDir);
             });
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn settle_staging(&self, name: &str, expected: StagingId) -> io::Result<Staging> {
+        let pinned = openat(&self.directory, name, DIRECTORY, Mode::empty())?;
+        verify_staging(&self.directory, name, &pinned, expected)?;
+        let directory = openat(&pinned, ".", DIRECTORY, Mode::empty())?;
+        verify_staging(&self.directory, name, &directory, expected)?;
+        Ok(Staging {
+            directory,
+            name: name.to_owned(),
+            id: expected,
+        })
     }
 
     /// Opens the staging folder just made at `name`: pinned without following
@@ -182,6 +303,7 @@ impl Folder {
     /// process's umask took any of it away, then opened from that descriptor
     /// and checked to be this user's directory of that mode, so no other user
     /// can place or replace an entry in it.
+    #[cfg(not(target_os = "macos"))]
     fn settle_staging(&self, name: &str) -> io::Result<Staging> {
         let not_own = || {
             io::Error::new(
@@ -400,12 +522,17 @@ impl Drop for Folder {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some(staging) = staging {
-            drop(staging.directory);
-            let _removed = unlinkat(
-                &self.directory,
-                staging.name.as_str(),
-                UnlinkatFlags::RemoveDir,
-            );
+            #[cfg(target_os = "macos")]
+            remove_staging(&self.directory, &staging.name, staging.id);
+            #[cfg(not(target_os = "macos"))]
+            {
+                drop(staging.directory);
+                let _removed = unlinkat(
+                    &self.directory,
+                    staging.name.as_str(),
+                    UnlinkatFlags::RemoveDir,
+                );
+            }
         }
     }
 }
