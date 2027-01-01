@@ -46,6 +46,8 @@ pub fn pins_for(
         let stat = nix::sys::stat::fstat(fd)
             .map_err(|error| selection.io(REPLY_PURPOSES[slot], "fstat", error))?;
         let mode = stat.st_mode & 0o7777;
+        #[cfg(target_os = "macos")]
+        let mode = u32::from(mode);
         if mode & 0o7022 != 0 || mode & 0o700 != 0o700 {
             return Err(MailError::Entry(format!(
                 "anchor-mode: operation={operation} purpose={} check=directory-mode",
@@ -153,7 +155,7 @@ fn matching_roots(
         let stat = nix::sys::stat::fstat(held)
             .map_err(|error| selection.io(REPLY_PURPOSES[slot], "fstat", error))?;
         let record = pins[slot].record();
-        if (record.device, record.inode) != (stat.st_dev, stat.st_ino) {
+        if (record.device, record.inode) != (super::io::device(stat.st_dev), stat.st_ino) {
             return Err(MailError::Entry(format!(
                 "anchor-identity: operation={operation} purpose={}",
                 REPLY_PURPOSES[slot]

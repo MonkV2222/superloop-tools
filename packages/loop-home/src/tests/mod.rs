@@ -13,7 +13,9 @@ use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs;
-use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _, symlink};
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -1169,6 +1171,7 @@ fn verify_scaffold_preserves_command_shaped_path_data() {
 /// ´test:crate:verify-probe-ignores-checkout-programs-and-leaves-home-unchanged´
 #[test]
 #[allow(clippy::too_many_lines)]
+#[cfg(target_os = "linux")]
 fn verify_probe_ignores_checkout_programs_and_leaves_home_unchanged() {
     let directory = TestDir::new("verify-git-read-only");
     let checkout = directory.path.join("alpha");
@@ -2386,7 +2389,11 @@ fn pinning_accepts_loop_owned_directories_and_holds_what_it_checked() {
         ] {
             let stat = fstat(fd).expect("pinned stat");
             let metadata = fs::metadata(path).expect("fixture stat");
-            assert_eq!((stat.st_dev, stat.st_ino), (metadata.dev(), metadata.ino()));
+            #[cfg(target_os = "macos")]
+            let device = i64::from(stat.st_dev).cast_unsigned();
+            #[cfg(not(target_os = "macos"))]
+            let device = stat.st_dev;
+            assert_eq!((device, stat.st_ino), (metadata.dev(), metadata.ino()));
         }
     }
     let (_directory, home, rows, uid) = ensure_fixture("scratch custody");
@@ -2841,6 +2848,7 @@ fn complete_ensure_counts_one_open_and_stat_per_row() {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+#[cfg(target_os = "linux")]
 struct SnapshotEntry {
     path: PathBuf,
     kind: &'static str,
@@ -2854,6 +2862,7 @@ struct SnapshotEntry {
 }
 
 #[allow(unsafe_code)]
+#[cfg(target_os = "linux")]
 fn snapshot_children(path: &Path) -> Vec<PathBuf> {
     use std::os::fd::IntoRawFd as _;
     use std::os::unix::ffi::OsStrExt as _;
@@ -2886,6 +2895,7 @@ fn snapshot_children(path: &Path) -> Vec<PathBuf> {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn root_tree_snapshot(home: &Path) -> Vec<SnapshotEntry> {
     fn visit(home: &Path, path: &Path, entries: &mut Vec<SnapshotEntry>) {
         use std::io::Read as _;
@@ -2934,6 +2944,7 @@ fn root_tree_snapshot(home: &Path) -> Vec<SnapshotEntry> {
     entries
 }
 
+#[cfg(target_os = "linux")]
 fn stale_atime(path: &Path) {
     let metadata = fs::metadata(path).expect("stale atime metadata");
     let file = fs::OpenOptions::new()
@@ -2949,6 +2960,7 @@ fn stale_atime(path: &Path) {
     .expect("stale atime");
 }
 
+#[cfg(target_os = "linux")]
 fn prepare_inspection_case(rows: &[StandardRoot], uid: u32, case: &str) {
     if case != "missing" {
         run_fixture(rows, uid);
@@ -2965,6 +2977,7 @@ fn prepare_inspection_case(rows: &[StandardRoot], uid: u32, case: &str) {
 /// ´test:crate:verify-root-observations-match-ensure-on-copies-without-changing-fixtures´
 #[test]
 #[allow(clippy::print_stdout)] // An opt-in report capture makes each fixture's JSON auditable.
+#[cfg(target_os = "linux")]
 fn verify_root_observations_match_ensure_on_copies_without_changing_fixtures() {
     for (case, expected_status) in [("missing", 3), ("mode", 3), ("owner", 4), ("complete", 0)] {
         let (_observed_dir, observed_home, observed_rows, uid) = ensure_fixture(case);
@@ -3058,6 +3071,7 @@ fn verify_root_observations_match_ensure_on_copies_without_changing_fixtures() {
 /// ´claim:entry:verify-names-unseen-descendants-of-a-refused-class-root´
 /// ´test:crate:verify-names-unseen-descendants-of-a-refused-class-root´
 #[test]
+#[cfg(target_os = "linux")]
 fn verify_names_unseen_descendants_of_a_refused_class_root() {
     let (_directory, home, rows, uid) = ensure_fixture("missing-class-root");
     fs::remove_dir(home.join(".var")).expect("remove fixture class root");

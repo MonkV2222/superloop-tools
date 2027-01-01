@@ -7,13 +7,17 @@ use super::{
     journal::{MailError, Result, digest},
     migration_tree,
 };
-use nix::fcntl::{Flock, FlockArg, OFlag, OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
+use nix::fcntl::{Flock, FlockArg, OFlag};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
 use nix::sys::stat::Mode;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::Write as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
 
 /// Implementation bound for a whole-estate history projection, not a mail-name bound.
 const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
@@ -47,6 +51,7 @@ const fn invalid(reason: &'static str) -> MailError {
     MailError::Invalid(reason)
 }
 fn custody(state: &File) -> Result<Flock<File>> {
+    super::migration_tree::require_supported()?;
     let info = state.metadata()?;
     if info.uid() != nix::unistd::Uid::effective().as_raw()
         || info.mode() & 0o7777 != 0o700

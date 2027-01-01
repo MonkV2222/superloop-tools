@@ -4,7 +4,9 @@ use super::{
     journal::{MailError, Result, digest},
     migration_tree, provision,
 };
-use nix::fcntl::{Flock, FlockArg, OFlag, OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
+use nix::fcntl::{Flock, FlockArg, OFlag};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
 use nix::sys::stat::Mode;
 use nix::unistd::{Uid, UnlinkatFlags, unlinkat};
 use serde::{Deserialize, Serialize};
@@ -12,6 +14,8 @@ use std::fs::File;
 use std::io::Write as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 enum DestinationOrigin {
@@ -68,7 +72,7 @@ fn write(parent: &File, name: &str, bytes: &[u8], mode: u32) -> Result<()> {
     nix::sys::stat::fchmod(&file, Mode::from_bits_truncate(0o600))?;
     file.set_len(0)?;
     file.write_all(bytes)?;
-    nix::sys::stat::fchmod(&file, Mode::from_bits_truncate(mode))?;
+    nix::sys::stat::fchmod(&file, io::mode(mode)?)?;
     file.sync_all()?;
     renameat2(
         parent,
@@ -257,6 +261,7 @@ fn state_lock(state: &File) -> Result<Flock<File>> {
 /// # Errors
 /// Refuses missing bindings, active workers, unsafe history or an occupied destination.
 pub fn relocate(state: &File, loop_root: &Path, loop_uid: u32, lane: &str, uid: u32) -> Result<()> {
+    migration_tree::require_supported()?;
     relocate_with(
         state,
         loop_root,
@@ -437,6 +442,7 @@ fn relocate_with(
 /// # Errors
 /// Refuses changed trees, changed tables, live workers or retained mail history.
 pub fn rollback(state: &File) -> Result<()> {
+    migration_tree::require_supported()?;
     rollback_with(state, Path::new("/proc"), |_| Ok(()))
 }
 #[allow(clippy::too_many_lines)]

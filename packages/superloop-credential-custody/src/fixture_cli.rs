@@ -1,4 +1,5 @@
 //! Rehearsal-only fixture. Ordinary installation never publishes this binary.
+#[cfg(not(target_os = "macos"))]
 use crate::{fixture, process};
 use clap::{Parser, Subcommand};
 use std::io::IsTerminal as _;
@@ -22,6 +23,9 @@ enum Command {
     },
 }
 fn diagnostic(class: &'static str, status: ExitClass) -> ExitCode {
+    #[cfg(target_os = "macos")]
+    let _ignored = emit_control_plane_record(&ControlPlaneRecord::diagnostic(PROGRAM, class));
+    #[cfg(not(target_os = "macos"))]
     let _ignored = emit_control_plane_record(&ControlPlaneRecord::diagnostic(
         PROGRAM,
         &process::diagnostic_message(class),
@@ -34,6 +38,7 @@ pub fn main() -> ExitCode {
         .unwrap_or_else(|_| diagnostic("internal-error", ExitClass::Failure))
 }
 fn run() -> ExitCode {
+    #[cfg(not(target_os = "macos"))]
     if let Err(class) = process::initialize() {
         return diagnostic(class, ExitClass::Failure);
     }
@@ -51,9 +56,17 @@ fn run() -> ExitCode {
         let _ignored = emit_control_plane_record(&ControlPlaneRecord::tty_refusal(PROGRAM));
         return ExitClass::Usage.exit_code();
     }
-    let Command::Emit { case_record } = cli.command;
-    match fixture::emit(&case_record) {
-        Ok(()) => ExitClass::Success.exit_code(),
-        Err(class) => diagnostic(class, ExitClass::Failure),
+    #[cfg(target_os = "macos")]
+    {
+        drop(cli);
+        crate::unsupported(PROGRAM)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let Command::Emit { case_record } = cli.command;
+        match fixture::emit(&case_record) {
+            Ok(()) => ExitClass::Success.exit_code(),
+            Err(class) => diagnostic(class, ExitClass::Failure),
+        }
     }
 }

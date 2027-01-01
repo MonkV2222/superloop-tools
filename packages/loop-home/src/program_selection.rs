@@ -15,13 +15,19 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::OFlagExt as _;
 
-use nix::fcntl::{OFlag, OpenHow, RenameFlags, ResolveFlag, open, openat2, renameat2};
+use nix::fcntl::{OFlag, open};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
 use nix::sys::stat::{Mode, fstat};
 use nix::unistd::{UnlinkatFlags, unlinkat};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
 
 use crate::registry::Registry;
 

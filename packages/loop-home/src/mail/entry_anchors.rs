@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::OFlagExt as _;
 
 pub(super) const OPERATION: &str = "mail-serve";
 fn refusal(kind: &str, purpose: &str) -> MailError {
@@ -76,6 +78,7 @@ fn namespace_program(word: &std::ffi::OsStr) -> Result<PathBuf> {
 /// # Errors
 /// Refuses unsafe host custody, missing entry machinery or a failed descriptor handoff.
 pub fn serve_command(home: &Path, entry: &Path, namespace: &[OsString]) -> Result<Command> {
+    super::acl::require_supported()?;
     if std::env::var_os("ENTER_LOOP_REGISTRY").is_some() {
         return Err(refusal("anchor-declaration", "registry-override"));
     }

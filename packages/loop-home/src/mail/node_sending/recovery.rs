@@ -532,6 +532,7 @@ fn recover_with_admission(
     resolver: &NodeResolver,
     admit: bool,
 ) -> Fallible<Vec<RecoveryEvent>> {
+    acl::require_supported()?;
     let accounts =
         mail_io::search_child(&mail_io::search_directory(spool)?, Path::new("accounts"))?;
     let mut events = Vec::new();

@@ -9,8 +9,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[cfg(not(target_os = "macos"))]
 use nix::fcntl::{RenameFlags, renameat2};
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{RenameFlags, renameat2};
 use superloop_cli_common::driver_arguments::{operand_index, option_value};
 
 use crate::mail::instant::Instant;
@@ -24,7 +27,7 @@ pub struct Wait {
     pub boot_id: String,
     /// Host PID namespace at launch.
     pub pid_space: String,
-    /// Host driver and the kernel tick at its birth, when visible after exec.
+    /// Host driver and the kernel's process start stamp, when visible after exec.
     pub driver: Option<(u32, u64)>,
     /// Number of successful deferrals.
     pub postponements: u64,
@@ -246,6 +249,7 @@ pub(crate) struct Launch {
 ///
 /// # Errors
 /// Returns an error when the kernel identity is missing or damaged.
+#[cfg(not(target_os = "macos"))]
 pub fn boot_id() -> io::Result<String> {
     let id = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
     let id = id.trim();
@@ -255,15 +259,62 @@ pub fn boot_id() -> io::Result<String> {
     Ok(id.into())
 }
 
+/// Read the kernel's boot session UUID, independent of civil time.
+///
+/// # Errors
+/// Refuses a failed query, invalid encoding or an incomplete UUID.
+#[cfg(target_os = "macos")]
+pub fn boot_id() -> io::Result<String> {
+    let mut bytes = [0_u8; 37];
+    let mut size = bytes.len();
+    // SAFETY: the name is NUL terminated, bytes spans the supplied size,
+    // and a null input and zero input length request a read only.
+    #[allow(unsafe_code)]
+    let result = unsafe {
+        libc::sysctlbyname(
+            c"kern.bootsessionuuid".as_ptr(),
+            bytes.as_mut_ptr().cast(),
+            &raw mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let id = bytes
+        .get(..size)
+        .and_then(|raw| raw.strip_suffix(&[0]))
+        .and_then(|raw| std::str::from_utf8(raw).ok())
+        .filter(|text| valid_boot_id(text))
+        .ok_or_else(|| invalid("invalid kern.bootsessionuuid"))?;
+    Ok(id.to_owned())
+}
+
 /// Kernel identity of the caller's PID namespace.
 ///
 /// # Errors
 /// Returns an error when procfs cannot identify the caller.
+#[cfg(not(target_os = "macos"))]
 pub fn pid_space() -> io::Result<String> {
     fs::read_link("/proc/self/ns/pid")?
         .into_os_string()
         .into_string()
         .map_err(|_| invalid("unreadable process space"))
+}
+
+/// Darwin has one system-wide process ID space for each boot.
+///
+/// # Errors
+/// Returns an error when the kernel cannot establish the boot session.
+#[cfg(target_os = "macos")]
+pub fn pid_space() -> io::Result<String> {
+    boot_id().map(|boot| darwin_pid_space(&boot))
+}
+
+#[cfg(target_os = "macos")]
+fn darwin_pid_space(boot: &str) -> String {
+    format!("darwin:{boot}")
 }
 
 fn valid_boot_id(id: &str) -> bool {
@@ -353,6 +404,8 @@ impl Named<'_> {
             .and_then(|v| v.parse::<u64>().ok())
             .filter(|v| *v > 0)
             .ok_or_else(|| LoopError::refusal("named launch needs positive -t SECONDS"))?;
+        #[cfg(target_os = "macos")]
+        let boot = boot_id().map_err(|error| refuse(&error))?;
         let run = if let Some(directory) = option_value(args, b'd') {
             let path = PathBuf::from(directory);
             if used(&path, &step).map_err(|error| refuse(&error))? {
@@ -384,9 +437,15 @@ impl Named<'_> {
             .ok_or_else(|| LoopError::refusal("named deadline overflow"))?;
         let wait = Wait {
             driver: None,
+            #[cfg(target_os = "macos")]
+            pid_space: darwin_pid_space(&boot),
+            #[cfg(not(target_os = "macos"))]
             pid_space: pid_space().map_err(|error| refuse(&error))?,
             postponements: 0,
             first_due: None,
+            #[cfg(target_os = "macos")]
+            boot_id: boot,
+            #[cfg(not(target_os = "macos"))]
             boot_id: boot_id().map_err(|error| refuse(&error))?,
             loop_name: record.name.clone(),
             lane: self.lane.to_owned(),
@@ -672,5 +731,20 @@ impl Store {
         destination.sync_all()?;
         source.sync_all()?;
         Ok(answer)
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    /// ´test:unit:darwin-wait-identities-share-a-kernel-boot-session´
+    #[test]
+    fn darwin_wait_identities_share_a_kernel_boot_session() {
+        let boot = super::boot_id().expect("kernel boot session");
+        assert!(super::valid_boot_id(&boot));
+        assert_eq!(
+            super::pid_space().expect("PID space"),
+            format!("darwin:{boot}")
+        );
+        assert_eq!(boot, super::boot_id().expect("repeat query"));
     }
 }

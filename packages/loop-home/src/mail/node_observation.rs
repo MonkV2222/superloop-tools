@@ -33,7 +33,7 @@ thread_local! {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct SourceStamp {
-    device: u64,
+    device: libc::dev_t,
     inode: u64,
     size: i64,
     change_seconds: i64,

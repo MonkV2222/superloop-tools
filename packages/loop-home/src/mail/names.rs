@@ -5,7 +5,11 @@ use std::fs::File;
 use std::io;
 use std::path::PathBuf;
 
-use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
+use nix::fcntl::OFlag;
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, ResolveFlag, openat2};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
 
 /// Admit exactly a lowercase ASCII letter or digit followed by letters, digits
 /// or hyphens. Filesystem limits are checked when opening the complete endpoint.

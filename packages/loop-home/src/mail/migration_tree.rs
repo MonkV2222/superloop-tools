@@ -4,7 +4,9 @@ use super::{
     journal::{MailError, Result, digest},
     migration_metadata,
 };
-use nix::fcntl::{Flock, FlockArg, OFlag, OpenHow, ResolveFlag, openat2};
+use nix::fcntl::{Flock, FlockArg, OFlag};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, ResolveFlag, openat2};
 use nix::sys::stat::{Mode, mkdirat};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -15,6 +17,10 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::process::Command;
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::OFlagExt as _;
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
 
 #[derive(Debug, Serialize)]
 struct Entry {
@@ -160,11 +166,20 @@ fn walk(
 /// # Errors
 /// Refuses changed or unreadable entries; never follows a descendant symbolic link.
 pub fn fingerprint(root: &File) -> Result<String> {
+    require_supported()?;
     let mut rows = Vec::new();
     walk(root, &[], &mut rows, &mut HardLinks::new())?;
     Ok(digest(&serde_json::to_vec(&rows).map_err(|_| {
         invalid("invalid-directory: migration tree serialization")
     })?))
+}
+pub(super) const fn require_supported() -> Result<()> {
+    if cfg!(target_os = "macos") {
+        return Err(invalid(
+            "unsafe-storage: mail migration requires Linux descriptor paths and ACLs",
+        ));
+    }
+    Ok(())
 }
 fn save(state: &File, proof: &Proof) -> Result<()> {
     let mut file = File::from(openat2(
@@ -248,6 +263,7 @@ pub(super) fn is_ancestor(ancestor: &File, descendant: &File) -> Result<bool> {
 /// # Errors
 /// Refuses conflicting state, changed source or a copy that loses any recorded attribute.
 pub fn backup(source: &File, state: &File) -> Result<Proof> {
+    require_supported()?;
     if is_ancestor(source, state)? || is_ancestor(state, source)? {
         return Err(invalid("unsafe-storage: backup and source trees overlap"));
     }

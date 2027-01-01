@@ -3,9 +3,15 @@ use std::io::Read as _;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Component, Path, PathBuf};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::OFlagExt as _;
 
-use nix::fcntl::{OFlag, OpenHow, ResolveFlag, open, openat2};
+use nix::fcntl::{OFlag, open};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, ResolveFlag, openat2};
 use nix::sys::stat::{Mode, fstat};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
 
 use self::run_paths::{PinnedRunPath, pin_run_directory, pin_runs_root};
 use crate::{LoopError, LoopRecord};
@@ -100,6 +106,28 @@ fn select_backend(argv: &[String], backend: DriverBackend) -> Result<Vec<String>
 #[cfg(test)]
 mod selector_tests {
     use super::{DriverBackend, select_driver_backend, select_host_driver_backend};
+
+    /// ´test:unit:darwin-run-directory-remains-under-the-held-root´
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn darwin_run_directory_remains_under_the_held_root() {
+        use super::run_paths::{pin_run_directory, pin_runs_root};
+        use std::fs;
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+        let fixture = crate::tests::TestDir::new("held-driver-root");
+        let base = fixture.path.canonicalize().expect("fixture path");
+        let path = base.join("runs");
+        fs::create_dir_all(path.join("one")).expect("run");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o711)).expect("root mode");
+        let held = pin_runs_root(&path, (0, 0), false).expect("held root");
+        assert_eq!(held.mode, 0o711);
+        fs::rename(&path, base.join("moved")).expect("move root");
+        fs::create_dir(&path).expect("replacement");
+        pin_run_directory(held, "one").expect("original run");
+        symlink(base.join("moved/one"), path.join("one")).expect("link");
+        let replacement = pin_runs_root(&path, (0, 0), false).expect("new root");
+        assert!(pin_run_directory(replacement, "one").is_err());
+    }
 
     /// # Panics
     /// Panics if a configured Agy selector is accepted by boxed or host dispatch.
@@ -239,9 +267,10 @@ fn pin_settings_parent(
         previous = stat;
         fd = next;
     }
-    if previous.st_uid != owner
-        || previous.st_mode & 0o7777 != crate::mail::acl::preserved_mode(&fd, 0o700)
-    {
+    let mode = previous.st_mode & 0o7777;
+    #[cfg(target_os = "macos")]
+    let mode = u32::from(mode);
+    if previous.st_uid != owner || mode != crate::mail::acl::preserved_mode(&fd, 0o700) {
         return Err(LoopError::refusal(format!(
             "{kind} directory must be owner-owned at mode 0700: {}",
             one_line_path(path)
@@ -565,8 +594,12 @@ pub mod run_paths {
     use std::path::{Component, Path, PathBuf};
 
     use nix::errno::Errno;
-    use nix::fcntl::{OFlag, OpenHow, ResolveFlag, open, openat2};
+    use nix::fcntl::{OFlag, open};
+    #[cfg(not(target_os = "macos"))]
+    use nix::fcntl::{OpenHow, ResolveFlag, openat2};
     use nix::sys::stat::{FileStat, Mode, SFlag, fstat};
+    #[cfg(target_os = "macos")]
+    use superloop_cli_common::darwin::{OFlagExt as _, OpenHow, ResolveFlag, openat2};
 
     /// A failed component and the reason it cannot be trusted.
     #[derive(Debug)]
@@ -700,6 +733,8 @@ pub mod run_paths {
             after_open(&prefix);
         }
         let mode = stat.st_mode & 0o7777;
+        #[cfg(target_os = "macos")]
+        let mode = u32::from(mode);
         if declared {
             if stat.st_uid != owner.0 {
                 return Err(refused(

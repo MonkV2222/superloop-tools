@@ -13,10 +13,16 @@ use std::io::Read as _;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::path::{Component, Path};
 use std::sync::Arc;
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::OFlagExt as _;
 
-use nix::fcntl::{FcntlArg, OFlag, OpenHow, ResolveFlag, fcntl, open, openat2};
+use nix::fcntl::{FcntlArg, OFlag, fcntl, open};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, ResolveFlag, openat2};
 use nix::sys::stat::{Mode, SFlag, fstat};
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
 
 use crate::ancestor::Owners;
 
@@ -257,9 +263,13 @@ fn inspect_kind(
     }
     let access = nix::fcntl::fcntl(fd, nix::fcntl::FcntlArg::F_GETFL)
         .map_err(|cause| system_error(cause, operation, purpose, "fcntl-getfl"))?;
+    #[cfg(target_os = "macos")]
+    let metadata_only = access & libc::O_EVTONLY != 0;
     let access = OFlag::from_bits_truncate(access);
+    #[cfg(not(target_os = "macos"))]
+    let metadata_only = access.contains(OFlag::O_PATH);
     let path_only = policy.kind == Kind::Directory || policy.mode == ModePolicy::Executable;
-    if access.contains(OFlag::O_PATH) != path_only
+    if metadata_only != path_only
         || (!path_only && access.intersection(OFlag::O_ACCMODE) != OFlag::O_RDONLY)
     {
         return Err(Error::new("anchor-kind", operation, purpose).because(
@@ -286,6 +296,25 @@ fn inspect_kind(
     Ok(stat)
 }
 
+fn device(stat: &nix::sys::stat::FileStat) -> u64 {
+    #[cfg(target_os = "macos")]
+    let id = i64::from(stat.st_dev).cast_unsigned();
+    #[cfg(not(target_os = "macos"))]
+    let id = stat.st_dev;
+    id
+}
+
+#[cfg(target_os = "macos")]
+fn require_mode_only(fd: &OwnedFd, operation: &str, purpose: &str) -> Result<()> {
+    if crate::custody::has_extended_acl(fd).map_err(|error| {
+        Error::new("anchor-io", operation, purpose).because("read-extended-acl", error)
+    })? {
+        return Err(Error::new("anchor-mode", operation, purpose)
+            .because("extended-acl", "mode bits alone cannot establish custody"));
+    }
+    Ok(())
+}
+
 fn check_mode(
     fd: &OwnedFd,
     stat: &nix::sys::stat::FileStat,
@@ -293,11 +322,17 @@ fn check_mode(
     operation: &str,
     purpose: &str,
 ) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    require_mode_only(fd, operation, purpose)?;
+    #[cfg(target_os = "macos")]
+    let observed = u32::from(stat.st_mode);
+    #[cfg(not(target_os = "macos"))]
+    let observed = stat.st_mode;
     let valid = match policy.mode {
         ModePolicy::Exact(mode) => {
             mode <= 0o777
                 && mode & 0o022 == 0
-                && stat.st_mode & 0o7777 == crate::mail::acl::preserved_mode(fd, mode)
+                && observed & 0o7777 == crate::mail::acl::preserved_mode(fd, mode)
         }
         ModePolicy::Executable => {
             policy.kind == Kind::File && stat.st_mode & 0o111 != 0 && stat.st_mode & 0o7022 == 0
@@ -445,7 +480,7 @@ impl AsFd for HostPin {
     }
 }
 impl HostVerifier {
-    /// Establish the verifier's map through verified procfs.
+    /// Establish the verifier's UID view from the host.
     ///
     /// # Errors
     /// Refuses any map other than one complete identity range.
@@ -531,7 +566,7 @@ impl HostVerifier {
                 purpose: purpose.into(),
                 slot,
                 kind: Kind::File,
-                device: stat.st_dev,
+                device: device(&stat),
                 inode: stat.st_ino,
                 verifier_uid: self.view.host_uid,
                 owner_uid: stat.st_uid,
@@ -566,6 +601,8 @@ impl HostVerifier {
             self.view.owners.check(parent.st_uid).map_err(|cause| {
                 Error::new("anchor-owner", operation, purpose).because("ancestor-owner", cause)
             })?;
+            #[cfg(target_os = "macos")]
+            require_mode_only(&fd, operation, purpose)?;
             if parent.st_mode & 0o022 != 0
                 && !(parent.st_uid == 0 && parent.st_mode & 0o1777 == 0o1777)
             {
@@ -615,7 +652,7 @@ impl HostVerifier {
                 purpose: purpose.into(),
                 slot,
                 kind: policy.kind,
-                device: stat.st_dev,
+                device: device(&stat),
                 inode: stat.st_ino,
                 verifier_uid: self.view.host_uid,
                 owner_uid: stat.st_uid,
@@ -647,7 +684,7 @@ pub struct Receiver {
     view: Arc<View>,
 }
 impl Receiver {
-    /// Read and validate this receiver's own procfs map.
+    /// Read and validate this receiver's own UID view.
     ///
     /// # Errors
     /// Refuses unreadable or ambiguous namespace metadata.
@@ -838,7 +875,7 @@ impl AsFd for Anchor {
     }
 }
 impl Anchor {
-    /// Read this directory's current kernel path from verified procfs.
+    /// Read this directory's current kernel path from its descriptor.
     /// The result is an identity word; callers must bind any subsequent pathname use.
     /// # Errors
     /// Refuses non-directory custody, changed custody or unavailable kernel metadata.
@@ -851,6 +888,19 @@ impl Anchor {
                 &self.record.purpose,
             ));
         }
+        let path = self.descriptor_path()?;
+        if !path.is_absolute() || path.as_os_str().as_encoded_bytes().ends_with(b" (deleted)") {
+            return Err(Error::new(
+                "anchor-identity",
+                &self.operation,
+                &self.record.purpose,
+            ));
+        }
+        Ok(path)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn descriptor_path(&self) -> Result<std::path::PathBuf> {
         let root = nix::fcntl::open(
             "/proc/self/fd",
             nix::fcntl::OFlag::O_PATH
@@ -881,15 +931,23 @@ impl Anchor {
             Error::new("anchor-io", &self.operation, &self.record.purpose)
                 .because("descriptor-path-readlink", e)
         })?;
-        let path = std::path::PathBuf::from(path);
-        if !path.is_absolute() || path.as_os_str().as_encoded_bytes().ends_with(b" (deleted)") {
-            return Err(Error::new(
-                "anchor-identity",
-                &self.operation,
-                &self.record.purpose,
-            ));
+        Ok(std::path::PathBuf::from(path))
+    }
+
+    #[cfg(target_os = "macos")]
+    #[allow(unsafe_code)]
+    fn descriptor_path(&self) -> Result<std::path::PathBuf> {
+        use std::os::unix::ffi::OsStrExt as _;
+        let refusal = || Error::new("anchor-io", &self.operation, &self.record.purpose);
+        let mut bytes = [0_u8; libc::PATH_MAX as usize];
+        // SAFETY: F_GETPATH writes at most PATH_MAX bytes, including its NUL,
+        // and the directory descriptor is held for the duration of the call.
+        if unsafe { libc::fcntl(self.fd.as_raw_fd(), libc::F_GETPATH, bytes.as_mut_ptr()) } == -1 {
+            return Err(refusal().because("descriptor-path", std::io::Error::last_os_error()));
         }
-        Ok(path)
+        let name = std::ffi::CStr::from_bytes_until_nul(&bytes)
+            .map_err(|error| refusal().because("descriptor-path", error))?;
+        Ok(std::ffi::OsStr::from_bytes(name.to_bytes()).into())
     }
 
     /// Recheck this held capability without reopening its pathname.
@@ -898,7 +956,7 @@ impl Anchor {
     /// Refuses a changed identity, kind, authorized owner or custody mode.
     pub fn revalidate(&self) -> Result<()> {
         let stat = inspect_kind(&self.fd, self.policy, &self.operation, &self.record.purpose)?;
-        if (stat.st_dev, stat.st_ino) != (self.record.device, self.record.inode) {
+        if (device(&stat), stat.st_ino) != (self.record.device, self.record.inode) {
             return Err(Error::new(
                 "anchor-identity",
                 &self.operation,
@@ -928,6 +986,7 @@ impl Anchor {
     /// # Errors
     /// Refuses non-executable custody, NUL bytes, excessive vectors or a failed duplication.
     /// An execveat refusal reaches the caller through the command's spawn error.
+    #[cfg(not(target_os = "macos"))]
     #[allow(unsafe_code)]
     pub fn configure_exec(
         &self,
@@ -991,6 +1050,21 @@ impl Anchor {
             });
         }
         Ok(())
+    }
+
+    /// # Errors
+    /// Darwin cannot execute a pinned image directly from its descriptor.
+    #[cfg(target_os = "macos")]
+    pub fn configure_exec(
+        &self,
+        _command: &mut std::process::Command,
+        _arguments: &[std::ffi::OsString],
+        _environment: &[(std::ffi::OsString, std::ffi::OsString)],
+    ) -> Result<()> {
+        Err(
+            Error::new("anchor-exec", &self.operation, &self.record.purpose)
+                .because("descriptor-exec", "execveat is unavailable on macOS"),
+        )
     }
 
     /// Duplicate this validated capability for an explicit inherited-descriptor relay.

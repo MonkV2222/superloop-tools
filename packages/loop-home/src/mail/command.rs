@@ -7,7 +7,9 @@ use super::{
     publication::Durability,
     service::Service,
 };
-use nix::unistd::{Gid, Uid, setgroups, setresgid, setresuid};
+use nix::unistd::Uid;
+#[cfg(not(target_os = "macos"))]
+use nix::unistd::{Gid, setgroups, setresgid, setresuid};
 use serde::Deserialize;
 use std::ffi::OsString;
 use std::os::unix::{fs::MetadataExt as _, process::CommandExt as _};
@@ -47,6 +49,7 @@ pub(super) fn parse_settings(bytes: &[u8]) -> Result<Settings> {
     Ok(settings)
 }
 pub(super) fn enter(home: &Path, settings: &Settings) -> Result<()> {
+    super::acl::require_supported()?;
     if Uid::effective().as_raw() != 0 {
         return Err(MailError::Invalid(
             "unsafe-storage: namespace-root entry required",
@@ -59,6 +62,19 @@ pub(super) fn enter(home: &Path, settings: &Settings) -> Result<()> {
             .map_err(|_| MailError::Invalid("invalid-directory: allocations"))?;
     enter_with(home, settings, &registry, &allocations)
 }
+#[cfg(target_os = "macos")]
+pub(super) fn enter_with(
+    _home: &Path,
+    _settings: &Settings,
+    _registry: &crate::Registry,
+    _allocations: &crate::allocations::Allocations,
+) -> Result<()> {
+    Err(MailError::Entry(
+        "mail-identity-drop: Linux user namespaces and no_new_privs unavailable on macOS".into(),
+    ))
+}
+
+#[cfg(not(target_os = "macos"))]
 pub(super) fn enter_with(
     home: &Path,
     settings: &Settings,
@@ -176,6 +192,7 @@ fn migration_inventory(arguments: &[OsString]) -> Result<()> {
     Ok(())
 }
 fn run(arguments: &[OsString], report: &mut dyn std::io::Write) -> Result<()> {
+    super::acl::require_supported()?;
     if arguments
         .first()
         .is_some_and(|mode| mode == "_mail-migration-inventory")

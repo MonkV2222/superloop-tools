@@ -6,10 +6,16 @@ use std::io::Read as _;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::OFlagExt as _;
 
 use nix::errno::Errno;
-use nix::fcntl::{OFlag, OpenHow, ResolveFlag, open, openat2};
+use nix::fcntl::{OFlag, open};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, ResolveFlag, openat2};
 use nix::sys::stat::{Mode, SFlag, fstat};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
 
 use crate::LoopError;
 use crate::registry::{WorkerBlock, validate_name};
@@ -166,7 +172,8 @@ impl Allocations {
         })?;
         if SFlag::from_bits_truncate(stat.st_mode) & SFlag::S_IFMT != SFlag::S_IFDIR
             || stat.st_uid != owner
-            || stat.st_mode & 0o7777 != crate::mail::acl::preserved_mode(pinned_root, 0o700)
+            || crate::ensure::mode_bits(stat.st_mode) & 0o7777
+                != crate::mail::acl::preserved_mode(pinned_root, 0o700)
         {
             return Err(LoopError::refusal(format!(
                 "allocations directory must be owner-owned at mode 0700: {}",
@@ -563,7 +570,8 @@ fn read_source(path: &Path, absent_ok: bool) -> Result<String, LoopError> {
         LoopError::refusal(format!("could not inspect allocations directory: {error}"))
     })?;
     if stat.st_uid != owner
-        || stat.st_mode & 0o7777 != crate::mail::acl::preserved_mode(&pinned, 0o700)
+        || crate::ensure::mode_bits(stat.st_mode) & 0o7777
+            != crate::mail::acl::preserved_mode(&pinned, 0o700)
     {
         return Err(LoopError::refusal(format!(
             "allocations directory must be owner-owned at mode 0700: {}",

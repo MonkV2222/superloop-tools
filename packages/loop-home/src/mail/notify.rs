@@ -2,14 +2,19 @@
 use super::io;
 use super::journal::{MailError, Result};
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{CString, OsString};
+#[cfg(not(target_os = "macos"))]
+use std::ffi::CString;
+use std::ffi::OsString;
 use std::fs::File;
+#[cfg(not(target_os = "macos"))]
 use std::os::fd::{AsRawFd as _, FromRawFd as _};
+#[cfg(not(target_os = "macos"))]
 use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+#[cfg(not(target_os = "macos"))]
 const MASK: u32 = libc::IN_CLOSE_WRITE
     | libc::IN_MOVED_TO
     | libc::IN_MOVED_FROM
@@ -18,12 +23,14 @@ const MASK: u32 = libc::IN_CLOSE_WRITE
     | libc::IN_ATTRIB
     | libc::IN_DELETE_SELF
     | libc::IN_MOVE_SELF;
+#[cfg(not(target_os = "macos"))]
 const NODE_MASK: u32 = MASK | libc::IN_CLOSE_NOWRITE;
 
 fn resource_exhausted(error: &MailError) -> bool {
     matches!(error, MailError::Io(error) if matches!(error.raw_os_error(), Some(libc::EMFILE | libc::ENFILE | libc::ENOMEM)))
 }
 
+#[cfg(not(target_os = "macos"))]
 fn quota_error(error: &std::io::Error) -> bool {
     matches!(
         error.raw_os_error(),
@@ -46,6 +53,15 @@ thread_local! {
     pub(super) static INIT_ERROR: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
     pub(super) static ADD_ERROR: std::cell::RefCell<Option<(PathBuf, i32)>> = const { std::cell::RefCell::new(None) };
 }
+#[cfg(target_os = "macos")]
+fn open_instance() -> std::io::Result<File> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "macOS does not provide inotify",
+    ))
+}
+
+#[cfg(not(target_os = "macos"))]
 #[allow(unsafe_code)]
 fn open_instance() -> std::io::Result<File> {
     #[cfg(test)]
@@ -59,6 +75,7 @@ fn open_instance() -> std::io::Result<File> {
     }
     Ok(unsafe { File::from_raw_fd(descriptor) })
 }
+#[cfg(not(target_os = "macos"))]
 #[allow(unsafe_code)]
 fn register(descriptor: &File, held: &CString, path: &Path, mask: u32) -> std::io::Result<i32> {
     #[cfg(not(test))]
@@ -85,14 +102,24 @@ fn register(descriptor: &File, held: &CString, path: &Path, mask: u32) -> std::i
 type ConfigurationIdentity = (u64, u64, u64, i64, i64, i64, i64);
 
 struct Watch {
+    #[cfg(not(target_os = "macos"))]
     path: PathBuf,
     identity: (u64, u64),
+    #[cfg(not(target_os = "macos"))]
     sender: Option<String>,
     configuration: bool,
 }
 
 pub(super) enum Change {
+    #[cfg_attr(
+        target_os = "macos",
+        allow(dead_code, reason = "only inotify reports named arrivals")
+    )]
     Outbox(PathBuf, String, OsString),
+    #[cfg_attr(
+        target_os = "macos",
+        allow(dead_code, reason = "only inotify reports reader closes")
+    )]
     ReadClose(PathBuf, String, OsString),
     Reconcile,
     Timer,
@@ -113,8 +140,14 @@ pub(super) struct Notifications {
 }
 impl Notifications {
     pub fn new() -> Self {
+        Self::with_read_close(false)
+    }
+    pub fn new_node() -> Self {
+        Self::with_read_close(true)
+    }
+    fn with_read_close(read_close: bool) -> Self {
         let mut notifications = Self {
-            read_close: false,
+            read_close,
             descriptor: None,
             watches: BTreeMap::new(),
             paths: BTreeMap::new(),
@@ -129,10 +162,12 @@ impl Notifications {
         notifications.begin_scan();
         notifications
     }
-    pub fn new_node() -> Self {
-        let mut notifications = Self::new();
-        notifications.read_close = true;
-        notifications
+    const fn fallback_seconds(&self) -> u64 {
+        if cfg!(target_os = "macos") && self.read_close {
+            60
+        } else {
+            5
+        }
     }
     pub fn begin_scan(&mut self) {
         self.requested.clear();
@@ -149,7 +184,7 @@ impl Notifications {
                     if self.instance_failure.as_ref() != Some(&reason) {
                         tracing::warn!(
                             reason,
-                            interval_seconds = 5,
+                            interval_seconds = self.fallback_seconds(),
                             "mail notifications unavailable; periodic scan fallback"
                         );
                     }
@@ -184,7 +219,7 @@ impl Notifications {
         {
             tracing::warn!(
                 uncovered = self.uncovered.len(),
-                interval_seconds = 5,
+                interval_seconds = self.fallback_seconds(),
                 "mail notifications remain unavailable; periodic scan fallback"
             );
             self.reminder = Some(now);
@@ -239,7 +274,18 @@ impl Notifications {
     pub fn degraded(&self) -> bool {
         self.descriptor.is_none() || !self.uncovered.is_empty()
     }
+    // Both callers schedule bounded reconciliation while degraded. Do not
+    // report coverage or manufacture a name or read-close event on macOS.
+    #[cfg(target_os = "macos")]
+    pub fn add(&mut self, path: &Path, _file: &File, _sender: Option<String>) -> Result<()> {
+        self.requested.insert(path.to_owned());
+        if self.descriptor.is_some() {
+            return Err(MailError::Invalid("inotify unavailable on macOS"));
+        }
+        Ok(())
+    }
     /// Register a held inode, never retain its descriptor merely to keep a watch alive.
+    #[cfg(not(target_os = "macos"))]
     #[allow(unsafe_code)]
     pub fn add(&mut self, path: &Path, file: &File, sender: Option<String>) -> Result<()> {
         self.requested.insert(path.to_owned());
@@ -347,6 +393,18 @@ impl Notifications {
             }
         }
     }
+    #[cfg(target_os = "macos")]
+    pub fn wait(&mut self, timeout: Duration) -> Result<Vec<Change>> {
+        if std::mem::take(&mut self.reconcile) {
+            return Ok(vec![Change::Reconcile]);
+        }
+        if !self.degraded() {
+            return Err(MailError::Invalid("inotify unavailable on macOS"));
+        }
+        std::thread::sleep(timeout.min(Duration::from_secs(self.fallback_seconds())));
+        Ok(vec![Change::Timer])
+    }
+    #[cfg(not(target_os = "macos"))]
     #[allow(unsafe_code)]
     pub fn wait(&mut self, timeout: Duration) -> Result<Vec<Change>> {
         if std::mem::take(&mut self.reconcile) {
@@ -401,6 +459,7 @@ impl Notifications {
             );
         }
     }
+    #[cfg(not(target_os = "macos"))]
     fn decode(&mut self, bytes: &[u8]) -> Result<Vec<Change>> {
         let mut changes = Vec::new();
         let mut offset = 0;
@@ -475,7 +534,47 @@ impl Notifications {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
+mod darwin_tests {
+    use super::*;
+
+    /// ´test:unit:darwin-mail-reconciles-without-inventing-watch-coverage´
+    #[test]
+    fn darwin_mail_reconciles_without_inventing_watch_coverage() {
+        let fixture = crate::tests::TestDir::new("notify-fallback");
+        let path = fixture.path.join("settings");
+        for mut notifications in [Notifications::new(), Notifications::new_node()] {
+            std::fs::write(&path, "first").expect("settings");
+            let held = File::open(&path).expect("held settings");
+            notifications.hint(&path, &held);
+            let revision = notifications.configuration();
+            notifications.finish_scan();
+            assert!(notifications.degraded());
+            assert!(!notifications.covers(&path, &held).expect("coverage"));
+            assert!(matches!(
+                notifications
+                    .wait(Duration::ZERO)
+                    .expect("timer")
+                    .as_slice(),
+                [Change::Timer]
+            ));
+            notifications.reconcile();
+            assert!(matches!(
+                notifications
+                    .wait(Duration::ZERO)
+                    .expect("rescan")
+                    .as_slice(),
+                [Change::Reconcile]
+            ));
+            notifications.begin_scan();
+            std::fs::write(&path, "updated").expect("change settings");
+            notifications.hint(&path, &held);
+            assert!(notifications.configuration() > revision);
+        }
+    }
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
 mod tests {
     use super::super::directory::bounded;
     use super::*;

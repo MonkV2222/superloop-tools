@@ -5,7 +5,9 @@ use super::journal::{MailError, Result};
 pub use super::worker_anchors::command as anchored_command;
 use super::{acl, io, provision};
 use crate::allocations::Allocations;
-use nix::fcntl::{Flock, FlockArg, OFlag, OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
+use nix::fcntl::{Flock, FlockArg, OFlag};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
 use nix::sys::stat::Mode;
 use nix::sys::stat::fchmod;
 use nix::unistd::{Gid, Uid, fchown};
@@ -16,6 +18,8 @@ use std::fs::File;
 use std::io::Write as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -714,6 +718,7 @@ fn coordinate_with(
     journal: Option<&crate::anchor::Anchor>,
     identity_executable: Option<&crate::anchor::Anchor>,
 ) -> Result<()> {
+    acl::require_supported()?;
     let private = private.zip(identity_executable);
     let journal = journal.zip(identity_executable);
     if !Uid::effective().is_root() {
@@ -1140,6 +1145,7 @@ fn text(value: &std::ffi::OsStr) -> Result<&str> {
 /// Dispatch the private namespace and loop-identity halves without activating a service.
 pub fn entry(arguments: &[OsString], report: &mut dyn std::io::Write) -> u8 {
     let result = (|| {
+        acl::require_supported()?;
         let (arguments, declaration) = match arguments {
             [body @ .., flag, declaration] if flag == "--anchor-manifest" => {
                 (body, Some(text(declaration)?))

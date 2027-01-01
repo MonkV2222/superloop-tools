@@ -3,17 +3,58 @@
 use std::ffi::OsString;
 use std::fmt;
 use std::io;
-use std::os::fd::{AsRawFd as _, OwnedFd};
+use std::os::fd::AsRawFd as _;
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::OFlagExt as _;
 
-use nix::fcntl::{OFlag, OpenHow, ResolveFlag, open, openat2};
+use nix::fcntl::{OFlag, open};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, ResolveFlag, openat2};
+#[cfg(not(target_os = "macos"))]
 use nix::mount::{MsFlags, mount};
 use nix::sys::stat::{Mode, SFlag, fstat};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
 
 use crate::ensure::{StandardRoot, require_root, standard_roots};
 use crate::registry::validate_name;
 
 const USAGE: &str = "usage: superloop bind-custody UID LOOP_HOME ENTERED TIER OWNER_HOME";
+
+/// Darwin extended ACLs can grant access not reflected in the mode bits.
+/// Inspect only the held object and refuse an indeterminate ACL state.
+///
+/// # Errors
+/// Returns the native error on inspection or cleanup failure.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub fn has_extended_acl(fd: impl std::os::fd::AsFd) -> io::Result<bool> {
+    // Darwin <sys/acl.h>. The returned ACL is opaque and owned by the caller.
+    const ACL_TYPE_EXTENDED: libc::c_uint = 0x100;
+    unsafe extern "C" {
+        fn acl_get_fd_np(fd: libc::c_int, kind: libc::c_uint) -> *mut libc::c_void;
+        fn acl_free(acl: *mut libc::c_void) -> libc::c_int;
+    }
+
+    // SAFETY: the borrowed descriptor remains open during the call. The API
+    // returns either a null pointer or a newly allocated ACL.
+    let acl = unsafe { acl_get_fd_np(fd.as_fd().as_raw_fd(), ACL_TYPE_EXTENDED) };
+    if acl.is_null() {
+        let error = io::Error::last_os_error();
+        // For a held descriptor, ENOENT means the vnode has no extended ACL.
+        return match error.raw_os_error() {
+            Some(libc::ENOENT) => Ok(false),
+            _ => Err(error),
+        };
+    }
+    // SAFETY: release exactly once the non-null ACL returned above.
+    if unsafe { acl_free(acl) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(true)
+}
 
 /// A refused custody path and its reason.
 #[derive(Debug, PartialEq, Eq)]
@@ -204,7 +245,22 @@ pub struct PinnedCustody {
     /// Entered home's SSH target.
     pub ssh_target: OwnedFd,
     custody_path: PathBuf,
+    #[cfg(not(target_os = "macos"))]
     ssh_target_path: PathBuf,
+}
+
+fn check_entered(home: &Path, entered: &Path) -> Result<bool, CustodyFailure> {
+    let mut private_text = home.as_os_str().to_os_string();
+    private_text.push("/private");
+    let private = PathBuf::from(private_text);
+    let entered_is_home = entered.as_os_str() == home.as_os_str();
+    if !entered_is_home && entered.as_os_str() != private.as_os_str() {
+        return Err(refused(
+            entered,
+            "not the registry home or its private tier",
+        ));
+    }
+    Ok(entered_is_home)
 }
 
 /// Open every component before checking any, then require loop-owned directories.
@@ -218,16 +274,7 @@ pub fn pin_custody(
     entered: &Path,
     tier: &Path,
 ) -> Result<PinnedCustody, CustodyFailure> {
-    let mut private_text = home.as_os_str().to_os_string();
-    private_text.push("/private");
-    let private = PathBuf::from(private_text);
-    let entered_is_home = entered.as_os_str() == home.as_os_str();
-    if !entered_is_home && entered.as_os_str() != private.as_os_str() {
-        return Err(refused(
-            entered,
-            "not the registry home or its private tier",
-        ));
-    }
+    let entered_is_home = check_entered(home, entered)?;
     let custody_path = entered.join(".config/custody");
     let ssh_target_path = entered.join(".ssh");
     let ssh_source_path = tier.join("ssh");
@@ -269,14 +316,17 @@ pub fn pin_custody(
         ssh_source,
         ssh_target,
         custody_path,
+        #[cfg(not(target_os = "macos"))]
         ssh_target_path,
     })
 }
 
+#[cfg(not(target_os = "macos"))]
 fn fd_path(fd: &OwnedFd) -> String {
     format!("/proc/self/fd/{}", fd.as_raw_fd())
 }
 
+#[cfg(not(target_os = "macos"))]
 fn bind(source: &OwnedFd, target: &OwnedFd, path: &Path) -> Result<(), CustodyFailure> {
     mount(
         Some(fd_path(source).as_str()),
@@ -293,6 +343,7 @@ fn bind(source: &OwnedFd, target: &OwnedFd, path: &Path) -> Result<(), CustodyFa
 /// # Errors
 ///
 /// Returns the target path and kernel errno when a bind fails.
+#[cfg(not(target_os = "macos"))]
 pub fn mount_pinned(pinned: &PinnedCustody) -> Result<(), CustodyFailure> {
     bind(&pinned.tier, &pinned.custody_target, &pinned.custody_path)?;
     bind(
@@ -302,6 +353,22 @@ pub fn mount_pinned(pinned: &PinnedCustody) -> Result<(), CustodyFailure> {
     )
 }
 
+#[cfg(target_os = "macos")]
+fn unsupported_mount(path: &Path) -> CustodyFailure {
+    refused(
+        path,
+        "custody requires Linux mount namespaces and bind mounts",
+    )
+}
+
+/// # Errors
+/// Darwin cannot bind a pinned directory into a private mount namespace.
+#[cfg(target_os = "macos")]
+pub fn mount_pinned(pinned: &PinnedCustody) -> Result<(), CustodyFailure> {
+    Err(unsupported_mount(&pinned.custody_path))
+}
+
+#[cfg(not(target_os = "macos"))]
 fn bind_claude_pins(uid: u32, owner_home: &Path, entered: &Path) -> Result<(), CustodyFailure> {
     let rows = [
         ("claude-pinned/2.1.355", "claude"),
@@ -368,6 +435,7 @@ fn bind_claude_pins(uid: u32, owner_home: &Path, entered: &Path) -> Result<(), C
     Ok(())
 }
 
+#[cfg(not(target_os = "macos"))]
 fn bind_claude_file(uid: u32, source: &Path, target: &Path) -> Result<(), CustodyFailure> {
     let file_flags = OFlag::O_PATH | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW;
     let source_fd = open(source, file_flags, Mode::empty())
@@ -417,6 +485,7 @@ fn bind_claude_file(uid: u32, source: &Path, target: &Path) -> Result<(), Custod
     .map_err(|error| refused(target, format!("charter remount: {error:?}")))
 }
 
+#[cfg(not(target_os = "macos"))]
 fn bind_claude_charter(
     uid: u32,
     owner_home: &Path,
@@ -488,6 +557,9 @@ where
         let _written = writeln!(error, "{USAGE}");
         return 2;
     }
+    #[cfg(target_os = "macos")]
+    let result = check_entered(paths[0], paths[1]).and_then(|_| Err(unsupported_mount(paths[1])));
+    #[cfg(not(target_os = "macos"))]
     let result = pin_custody(uid.unwrap_or_default(), paths[0], paths[1], paths[2])
         .and_then(|pinned| mount_pinned(&pinned))
         .and_then(|()| bind_claude_pins(uid.unwrap_or_default(), paths[3], paths[1]))
@@ -501,7 +573,21 @@ where
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn custody_refuses_before_opening_any_path() {
+    let mut error = Vec::new();
+    assert_eq!(
+        bind_custody_entry(
+            ["41001", "/missing", "/missing/private", "/tier", "/owner"],
+            &mut error
+        ),
+        1
+    );
+    assert!(String::from_utf8_lossy(&error).contains("Linux mount namespaces"));
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
 mod mapped_lane_tests {
     use super::*;
 

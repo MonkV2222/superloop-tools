@@ -1,7 +1,9 @@
 use super::*;
 use std::fs;
 use std::io::Write as _;
-use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
+#[cfg(not(target_os = "macos"))]
+use std::os::unix::fs::MetadataExt as _;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,6 +20,10 @@ impl Fixture {
         ));
         fs::create_dir(&path).expect("fixture directory");
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("directory mode");
+        #[cfg(target_os = "macos")]
+        let path = path
+            .canonicalize()
+            .expect("resolve Darwin temporary directory aliases");
         Self(path)
     }
     fn file(&self, name: &str, bytes: &str) -> PathBuf {
@@ -240,9 +246,19 @@ fn anchor_inheritance_validates_identities_and_aliases() {
 fn anchor_confined_opens_preserve_acl_custody() {
     let fixture = Fixture::new();
     let path = fixture.file("file", "fixture");
-    crate::mail::acl::install(&File::open(&fixture.0).expect("directory"), 31000, true)
-        .expect("directory ACL");
-    crate::mail::acl::install(&File::open(&path).expect("file"), 31000, false).expect("file ACL");
+    let directory =
+        crate::mail::acl::install(&File::open(&fixture.0).expect("directory"), 31000, true);
+    let file = crate::mail::acl::install(&File::open(&path).expect("file"), 31000, false);
+    #[cfg(not(target_os = "macos"))]
+    {
+        directory.expect("directory ACL");
+        file.expect("file ACL");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        directory.expect_err("Linux search grant unavailable");
+        file.expect_err("Linux read grant unavailable");
+    }
     let (m, fds, required) = bundle(&fixture.0, "configuration", policy(Kind::Directory));
     let anchor = validate(&m, fds, &required).expect("directory").remove(0);
     anchor
@@ -268,6 +284,33 @@ fn anchor_confined_opens_preserve_acl_custody() {
     );
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn extended_acl_refusal_follows_the_held_file() {
+    let fixture = Fixture::new();
+    let path = fixture.file("source", "test bytes");
+    let file: OwnedFd = File::open(&path).expect("held file").into();
+    let verifier = HostVerifier::current().expect("native host");
+    verifier
+        .retain_private_file(&file, "source", 0)
+        .expect("private source");
+    let status = std::process::Command::new("/bin/chmod")
+        .args(["+a", "everyone allow read"])
+        .arg(&path)
+        .status()
+        .expect("install Darwin ACL");
+    assert!(status.success());
+    fs::rename(&path, fixture.0.join("moved")).expect("rename held file");
+    fixture.file("source", "replacement");
+    let error = verifier
+        .retain_private_file(&file, "source", 0)
+        .expect_err("widened ACL");
+    assert_eq!(error.kind, "anchor-mode");
+    assert!(error.to_string().contains("extended-acl"));
+    let replacement = File::open(&path).expect("replacement");
+    assert!(!crate::custody::has_extended_acl(&replacement).expect("new file ACL"));
+}
+
 /// # Panics
 /// Panics if the anchored reader reopens the old path or omits registry validation.
 /// ´claim:loophome:anchor-ledger-and-registry-share-one-capability´
@@ -288,6 +331,11 @@ fn anchor_ledger_and_registry_share_one_capability() {
     let renamed = old.with_extension("moved");
     fs::rename(&old, &renamed).expect("rename protected directory");
     fixture.0 = renamed;
+    #[cfg(target_os = "macos")]
+    assert_eq!(
+        anchor.directory_path().expect("current directory name"),
+        fixture.0
+    );
     anchor
         .read_configuration(&old, false)
         .expect("both reads use capabilities");
@@ -380,6 +428,7 @@ fn anchor_root_file_proof_does_not_authorize_overflow_walks() {
 /// ´claim:loophome:anchor-rights-count-sizes-the-control-buffer´
 /// ´test:unit:anchor-rights-count-sizes-the-control-buffer´
 #[test]
+#[cfg(not(target_os = "macos"))]
 fn anchor_rights_count_sizes_the_control_buffer() {
     let fixture = Fixture::new();
     let path = fixture.file("file", "fixture");
@@ -409,6 +458,7 @@ fn anchor_rights_count_sizes_the_control_buffer() {
 /// ´claim:loophome:anchor-rights-refuse-malformed-or-incomplete-frames´
 /// ´test:unit:anchor-rights-refuse-malformed-or-incomplete-frames´
 #[test]
+#[cfg(not(target_os = "macos"))]
 fn anchor_rights_refuse_malformed_or_incomplete_frames() {
     let fixture = Fixture::new();
     let path = fixture.file("file", "fixture");
@@ -464,6 +514,7 @@ fn anchor_host_verifier_requires_one_identity_range() {
 /// ´claim:loophome:anchor-rights-require-bounded-eof´
 /// ´test:unit:anchor-rights-require-bounded-eof´
 #[test]
+#[cfg(not(target_os = "macos"))]
 fn anchor_rights_require_bounded_eof() {
     let fixture = Fixture::new();
     let file: OwnedFd = File::open(fixture.file("file", "fixture"))
@@ -635,10 +686,19 @@ fn anchor_executable_pins_require_host_owner_proof() {
     let anchor = validate(&manifest, fds, &required)
         .expect("executable pin")
         .remove(0);
-    assert_ne!(
-        nix::fcntl::fcntl(&anchor, nix::fcntl::FcntlArg::F_GETFL).expect("flags") & libc::O_PATH,
-        0
-    );
+    let flags = nix::fcntl::fcntl(&anchor, nix::fcntl::FcntlArg::F_GETFL).expect("flags");
+    #[cfg(not(target_os = "macos"))]
+    assert_ne!(flags & libc::O_PATH, 0);
+    #[cfg(target_os = "macos")]
+    {
+        assert_ne!(flags & libc::O_EVTONLY, 0);
+        let mut command = std::process::Command::new(&path);
+        let error = anchor
+            .configure_exec(&mut command, &["image".into()], &[])
+            .expect_err("no fallback to pathname execution");
+        assert_eq!(error.kind, "anchor-exec");
+        assert!(error.to_string().contains("execveat"));
+    }
     assert_eq!(
         HostVerifier::current()
             .expect("host")
@@ -698,11 +758,27 @@ fn anchor_refusals_retain_the_failed_check() {
         "{error}"
     );
     let (sender, receiver) = UnixStream::pair().expect("socket");
+    #[cfg(not(target_os = "macos"))]
     transport::send(&sender, &[]).expect("empty frame");
+    #[cfg(target_os = "macos")]
+    {
+        transport::send(&sender, &[]).expect_err("no partial transport");
+        (&sender).write_all(b"x").expect("sender remains open");
+    }
     let error = transport::receive(&receiver, 1, Duration::from_secs(1))
         .expect_err("missing rights")
         .context("mail-serve", "rights");
     assert_eq!(error.kind, "anchor-transport");
+    #[cfg(target_os = "macos")]
+    {
+        assert!(error.to_string().contains("MSG_CMSG_CLOEXEC"));
+        let mut byte = [0];
+        (&receiver)
+            .read_exact(&mut byte)
+            .expect("no consumed frame");
+        assert_eq!(&byte, b"x");
+    }
+    #[cfg(not(target_os = "macos"))]
     assert!(
         error.to_string().contains(
             "operation=mail-serve purpose=rights check=rights-frame: expected=1 received=0"
@@ -751,6 +827,7 @@ fn anchor_configuration_refusals_retain_parser_causes() {
 /// ´claim:loophome:anchor-exec-retains-the-held-file´
 /// ´test:unit:anchor-exec-retains-the-held-file´
 #[test]
+#[cfg(not(target_os = "macos"))]
 fn anchor_exec_retains_the_held_file() {
     let fixture = Fixture::new();
     let path = fixture.0.join("image");
@@ -909,9 +986,15 @@ fn anchor_descriptor_system_failures_retain_their_cause() {
     unsafe {
         assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &raw const old), 0);
     }
+    #[cfg(target_os = "macos")]
+    assert_eq!(
+        exec.expect_err("cannot execute by descriptor").kind,
+        "anchor-exec"
+    );
     for (error, check) in [
         (relay.expect_err("relay exhaustion"), "relay-duplicate"),
         (child.expect_err("child exhaustion"), "child-duplicate"),
+        #[cfg(not(target_os = "macos"))]
         (exec.expect_err("exec exhaustion"), "exec-duplicate"),
         (
             configuration.expect_err("configuration exhaustion"),
@@ -948,7 +1031,7 @@ fn retained_private_source_binds_the_open_inode() {
         .expect("held source");
     assert_eq!(
         (pin.record().device, pin.record().inode),
-        (original.st_dev, original.st_ino)
+        (device(&original), original.st_ino)
     );
     let mut bytes = String::new();
     fs::File::from(pin.into_fd())

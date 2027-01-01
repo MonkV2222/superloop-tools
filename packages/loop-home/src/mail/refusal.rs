@@ -2,7 +2,9 @@
 use super::instant::Instant;
 use super::journal::{Identity, Journal, MailError, RECORD_MAX_BYTES, Result, digest};
 use super::{io, store};
-use nix::fcntl::{OFlag, OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
+use nix::fcntl::OFlag;
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
 use nix::sys::stat::Mode;
 use nix::unistd::{UnlinkatFlags, unlinkat};
 use serde::{Deserialize, Serialize};
@@ -11,6 +13,8 @@ use std::fs::File;
 use std::io::Write as _;
 use std::os::unix::{ffi::OsStrExt as _, fs::MetadataExt as _};
 use std::path::Path;
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

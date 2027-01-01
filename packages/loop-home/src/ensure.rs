@@ -1,18 +1,28 @@
 //! Descriptor-pinned creation and checking of the standard loop roots.
 
 use std::collections::BTreeMap;
-use std::ffi::{CString, OsStr, OsString};
+#[cfg(not(target_os = "macos"))]
+use std::ffi::CString;
+use std::ffi::{OsStr, OsString};
 use std::fmt::{self, Write as _};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write as _};
-use std::os::fd::{AsRawFd as _, OwnedFd};
+#[cfg(not(target_os = "macos"))]
+use std::os::fd::AsRawFd as _;
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::OFlagExt as _;
 
 use nix::errno::Errno;
-use nix::fcntl::{AtFlags, OFlag, OpenHow, ResolveFlag, open, openat2};
+use nix::fcntl::{OFlag, open};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, ResolveFlag, openat2};
 use nix::sys::stat::{Mode, SFlag, fstat, mkdirat};
-use nix::unistd::{Gid, Uid, fchownat};
+use nix::unistd::{Gid, Uid};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
 
 use crate::registry::validate_name;
 
@@ -261,6 +271,23 @@ fn path_flags(readable: bool) -> OFlag {
     access | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC
 }
 
+pub(crate) const fn mode_bits(mode: libc::mode_t) -> u32 {
+    #[cfg(target_os = "macos")]
+    {
+        mode as u32
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        mode
+    }
+}
+
+fn file_kind(mode: u32) -> SFlag {
+    #[cfg(target_os = "macos")]
+    let mode = libc::mode_t::try_from(mode).unwrap_or_default();
+    SFlag::from_bits_truncate(mode) & SFlag::S_IFMT
+}
+
 #[derive(Clone, Copy)]
 struct StatInfo {
     uid: u32,
@@ -278,8 +305,12 @@ fn stat_info(fd: &OwnedFd, path: &Path) -> Result<StatInfo, EnsureFailure> {
     let stat = {
         let mut stat = stat;
         OBSERVED_GROUP.with(|observed| {
+            #[cfg(target_os = "macos")]
+            let actual_device = i64::from(stat.st_dev).cast_unsigned();
+            #[cfg(not(target_os = "macos"))]
+            let actual_device = stat.st_dev;
             if let Some((device, inode, gid)) = observed.get()
-                && (stat.st_dev, stat.st_ino) == (device, inode)
+                && (actual_device, stat.st_ino) == (device, inode)
             {
                 stat.st_gid = gid;
             }
@@ -289,7 +320,7 @@ fn stat_info(fd: &OwnedFd, path: &Path) -> Result<StatInfo, EnsureFailure> {
     Ok(StatInfo {
         uid: stat.st_uid,
         gid: stat.st_gid,
-        mode: stat.st_mode,
+        mode: mode_bits(stat.st_mode),
     })
 }
 
@@ -305,7 +336,7 @@ fn open_class(path: &Path) -> Result<(OwnedFd, StatInfo), EnsureFailure> {
     #[cfg(test)]
     count_open();
     let stat = stat_info(&fd, path)?;
-    match SFlag::from_bits_truncate(stat.mode) & SFlag::S_IFMT {
+    match file_kind(stat.mode) {
         SFlag::S_IFDIR => Ok((fd, stat)),
         SFlag::S_IFLNK => Err(refused(path, "a symbolic link")),
         _ => Err(refused(path, "not a directory")),
@@ -349,14 +380,18 @@ fn beneath_inspect(
         return beneath(parent, path, false).map(|fd| (fd, false));
     }
     let name = path.file_name().ok_or(Errno::EINVAL)?;
+    #[cfg(target_os = "macos")]
+    let noatime = OFlag::empty();
+    #[cfg(not(target_os = "macos"))]
+    let noatime = OFlag::O_NOATIME;
     let how = OpenHow::new()
-        .flags(path_flags(true) | OFlag::O_NOATIME)
+        .flags(path_flags(true) | noatime)
         .resolve(ResolveFlag::RESOLVE_NO_SYMLINKS | ResolveFlag::RESOLVE_BENEATH);
     #[cfg(test)]
     let forced_denial = DENY_INSPECTION_NOATIME.with(std::cell::Cell::get);
     #[cfg(not(test))]
     let forced_denial = false;
-    let opened = if forced_denial {
+    let opened = if forced_denial || cfg!(target_os = "macos") {
         Err(Errno::EPERM)
     } else {
         openat2(parent, name, how)
@@ -438,6 +473,15 @@ fn check_acl(
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn check_no_acl(fd: &OwnedFd, row_path: &Path) -> Result<(), EnsureFailure> {
+    if crate::custody::has_extended_acl(fd).map_err(|error| refused(row_path, error.to_string()))? {
+        return Err(refused(row_path, "unexpected extended ACL"));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
 #[allow(unsafe_code)]
 pub(crate) fn check_no_acl(fd: &OwnedFd, row_path: &Path) -> Result<(), EnsureFailure> {
     let path = CString::new(format!("/proc/self/fd/{}", fd.as_raw_fd()))
@@ -578,7 +622,7 @@ fn decision(
             RootAction::Nothing
         };
     };
-    if SFlag::from_bits_truncate(stat.mode) & SFlag::S_IFMT != SFlag::S_IFDIR {
+    if file_kind(stat.mode) != SFlag::S_IFDIR {
         return RootAction::Refuse(String::from("not a directory"));
     }
     let expected = match row.owner {
@@ -642,6 +686,25 @@ fn config_decision(stat: StatInfo, path: &Path, owner: (u32, u32)) -> RootAction
     decision(Some(stat), &declaration, owner, owner)
 }
 
+fn chown(fd: &OwnedFd, owner: Option<Uid>, group: Option<Gid>) -> nix::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        nix::unistd::fchown(fd, owner, group)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        nix::unistd::fchownat(fd, "", owner, group, nix::fcntl::AtFlags::AT_EMPTY_PATH)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn chmod(fd: &OwnedFd, path: &Path, mode: u32) -> Result<(), EnsureFailure> {
+    let mode = libc::mode_t::try_from(mode).map_err(|_| refused(path, "invalid mode"))?;
+    nix::sys::stat::fchmod(fd, Mode::from_bits_truncate(mode))
+        .map_err(|error| refused(path, error.to_string()))
+}
+
+#[cfg(not(target_os = "macos"))]
 #[allow(unsafe_code)]
 fn chmod(fd: &OwnedFd, path: &Path, mode: u32) -> Result<(), EnsureFailure> {
     // SAFETY: the descriptor is held open, the empty path is NUL terminated, and Linux
@@ -687,7 +750,7 @@ fn created_row(
         .map_err(|error| refused(&row.path, open_reason(error)))?;
     if made {
         let stat = stat_info(&fd, &row.path)?;
-        if SFlag::from_bits_truncate(stat.mode) & SFlag::S_IFMT != SFlag::S_IFDIR
+        if file_kind(stat.mode) != SFlag::S_IFDIR
             || stat.mode & 0o7777 != 0o700
             || stat.uid != owner.0
             || stat.gid != owner.1
@@ -703,12 +766,10 @@ fn created_row(
             RootOwner::Loop => loop_id,
             RootOwner::Shared(gid) => (loop_id.0, gid),
         };
-        fchownat(
+        chown(
             &fd,
-            "",
             Some(Uid::from_raw(expected.0)),
             Some(Gid::from_raw(expected.1)),
-            AtFlags::AT_EMPTY_PATH,
         )
         .map_err(|error| refused(&row.path, error.to_string()))?;
     } else {
@@ -742,7 +803,7 @@ fn scan_directory(
             return Err(refused(path, error.to_string()));
         }
         loop {
-            *libc::__errno_location() = 0;
+            Errno::clear();
             let entry = libc::readdir(directory);
             if entry.is_null() {
                 let error = io::Error::last_os_error();
@@ -771,6 +832,14 @@ fn refuse_root_entries_inspect(fd: &OwnedFd, path: &Path) -> Result<(), EnsureFa
     })
 }
 
+#[cfg(target_os = "macos")]
+fn refuse_root_entries(fd: &OwnedFd, path: &Path) -> Result<(), EnsureFailure> {
+    let readable = nix::fcntl::openat(fd, ".", path_flags(true), Mode::empty())
+        .map_err(|error| refused(path, error.to_string()))?;
+    refuse_root_entries_inspect(&readable, path)
+}
+
+#[cfg(not(target_os = "macos"))]
 fn refuse_root_entries(fd: &OwnedFd, path: &Path) -> Result<(), EnsureFailure> {
     #[cfg(test)]
     trace_prepare("read_dir /proc/self/fd", path);
@@ -805,7 +874,7 @@ pub(crate) struct RootObservation {
 
 impl RootObservation {
     fn from_stat(path: PathBuf, stat: StatInfo, action: RootAction) -> Self {
-        let kind = match SFlag::from_bits_truncate(stat.mode) & SFlag::S_IFMT {
+        let kind = match file_kind(stat.mode) {
             SFlag::S_IFDIR => "directory",
             SFlag::S_IFLNK => "symlink",
             SFlag::S_IFREG => "file",
@@ -1109,6 +1178,10 @@ pub fn ensure_roots<W: io::Write>(
         .first()
         .and_then(|row| row.path.parent())
         .ok_or_else(|| refused(Path::new("/"), "no class roots"))?;
+    #[cfg(target_os = "macos")]
+    if let Some(row) = rows.iter().find(|row| row.acl == RootAclPolicy::LoopSearch) {
+        return Err(refused(&row.path, "loop search requires Linux POSIX ACLs"));
+    }
     let config = home.join(".config");
     let mut opened = BTreeMap::<PathBuf, OwnedFd>::new();
     let mut class_stats = BTreeMap::<PathBuf, StatInfo>::new();
@@ -1247,14 +1320,8 @@ pub fn ensure_roots<W: io::Write>(
             .get(&row.path)
             .ok_or_else(|| refused(&row.path, "row absent"))?;
         if let RootOwner::Shared(gid) = row.owner {
-            fchownat(
-                fd,
-                "",
-                None,
-                Some(Gid::from_raw(gid)),
-                AtFlags::AT_EMPTY_PATH,
-            )
-            .map_err(|error| refused(&row.path, error.to_string()))?;
+            chown(fd, None, Some(Gid::from_raw(gid)))
+                .map_err(|error| refused(&row.path, error.to_string()))?;
         }
         chmod(fd, &row.path, row.mode)?;
         writeln!(

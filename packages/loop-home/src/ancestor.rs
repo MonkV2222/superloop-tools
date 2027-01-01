@@ -1,15 +1,19 @@
 //! Ancestor ownership resolved through the calling user namespace's UID map.
 
-use nix::fcntl::{OFlag, open, openat};
-use nix::sys::stat::Mode;
-use nix::sys::statfs::{PROC_SUPER_MAGIC, fstatfs};
-use std::fs::File;
-use std::io::Read as _;
-use std::path::Path;
+#[cfg(not(target_os = "macos"))]
+use {
+    nix::fcntl::{OFlag, open, openat},
+    nix::sys::stat::Mode,
+    nix::sys::statfs::{PROC_SUPER_MAGIC, fstatfs},
+    std::fs::File,
+    std::io::Read as _,
+    std::path::Path,
+};
 
 /// Python map foundation, embedded by readers when their caller migration lands.
 pub const PYTHON_ANCESTOR_OWNERS: &str = include_str!("ancestor_owners.py");
 
+#[cfg(not(target_os = "macos"))]
 fn kernel_text(root: &std::os::fd::OwnedFd, path: &Path) -> Result<String, String> {
     let fd = openat(
         root,
@@ -50,6 +54,7 @@ impl Owners {
     ///
     /// # Errors
     /// Refuses unreadable or malformed kernel metadata and an unmapped owner.
+    #[cfg(not(target_os = "macos"))]
     pub fn current(owner: u32) -> Result<Self, String> {
         let root = open(
             Path::new("/proc"),
@@ -72,6 +77,24 @@ impl Owners {
         Self::parse(&source, owner, overflow)
     }
 
+    /// Darwin reports native UIDs directly and has no Linux UID namespaces.
+    ///
+    /// # Errors
+    /// Refuses the reserved all-ones UID.
+    #[cfg(target_os = "macos")]
+    pub fn current(owner: u32) -> Result<Self, String> {
+        if owner == u32::MAX {
+            return Err("invalid ancestor owner UID".into());
+        }
+        Ok(Self {
+            ranges: vec![(0, 0, u64::from(u32::MAX))],
+            owner,
+            overflow: u32::MAX,
+            complete: true,
+        })
+    }
+
+    #[cfg(any(test, not(target_os = "macos")))]
     pub(crate) fn parse(source: &str, owner: u32, overflow: u32) -> Result<Self, String> {
         let invalid = || "ancestor uid_map invalid".to_owned();
         let mut ranges: Vec<(u64, u64, u64)> = Vec::new();
@@ -132,6 +155,9 @@ impl Owners {
                 return Ok(outside + uid - inside);
             }
         }
+        #[cfg(target_os = "macos")]
+        return Err(format!("unmapped or ambiguous ancestor uid {uid}"));
+        #[cfg(not(target_os = "macos"))]
         Err(format!(
             "unmapped or ambiguous ancestor uid {uid} in /proc/self/uid_map"
         ))
@@ -275,6 +301,7 @@ mod tests {
     /// ´claim:loophome:ancestor-map-embedded-rubric-parity´
     /// ´test:unit:ancestor-map-embedded-rubric-parity´
     #[test]
+    #[cfg(not(target_os = "macos"))]
     fn ancestor_map_embedded_rubric_parity() {
         let source = concat!(
             include_str!("ancestor_owners.py"),
@@ -332,6 +359,7 @@ else:
     /// ´claim:loophome:ancestor-kernel-metadata-requires-procfs´
     /// ´test:unit:ancestor-kernel-metadata-requires-procfs´
     #[test]
+    #[cfg(not(target_os = "macos"))]
     fn ancestor_kernel_metadata_requires_procfs() {
         let path = std::env::temp_dir().join(format!("ancestor-fake-proc-{}", std::process::id()));
         std::fs::create_dir(&path).expect("directory");
@@ -340,5 +368,17 @@ else:
         let result = super::kernel_text(&root, std::path::Path::new("uid_map"));
         std::fs::remove_dir_all(path).expect("cleanup");
         assert!(result.expect_err("not procfs").contains("not procfs"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_owner_requires_root_or_the_expected_uid() {
+        let owners = Owners::current(501).expect("native owner");
+        assert!(owners.is_initial());
+        assert!(owners.check(0).is_ok());
+        assert!(owners.check(501).is_ok());
+        assert!(owners.check(502).is_err());
+        assert!(owners.check(u32::MAX).is_err());
+        assert!(Owners::current(u32::MAX).is_err());
     }
 }

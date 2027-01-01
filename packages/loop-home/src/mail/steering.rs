@@ -353,6 +353,8 @@ fn reply_core(
         let stat = nix::sys::stat::fstat(&descriptors[slot])
             .map_err(|error| selection.io(REPLY_PURPOSES[slot], "fstat", error))?;
         let mode = stat.st_mode & 0o7777;
+        #[cfg(target_os = "macos")]
+        let mode = u32::from(mode);
         if mode & 0o7022 != 0 || mode & 0o700 != 0o700 {
             return Err(MailError::Entry(format!(
                 "anchor-mode: operation={operation} purpose={} check=directory-mode",

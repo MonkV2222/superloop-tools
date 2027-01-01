@@ -5,10 +5,13 @@
 
 use std::fs::File;
 use std::io;
+#[cfg(not(target_os = "macos"))]
 use std::os::fd::AsRawFd as _;
 
 // Linux fcntl command numbers; libc exposes F_SETLEASE but not these two.
+#[cfg(not(target_os = "macos"))]
 const F_SETSIG: libc::c_int = 10;
+#[cfg(not(target_os = "macos"))]
 const F_GETSIG: libc::c_int = 11;
 
 /// Whether a source can be taken now or must wait for another open to close.
@@ -23,6 +26,7 @@ pub struct WriteLease<'a> {
     held: bool,
 }
 
+#[cfg(not(target_os = "macos"))]
 #[allow(unsafe_code)]
 fn command(
     source: &File,
@@ -39,16 +43,41 @@ fn command(
     }
 }
 
+#[cfg(not(target_os = "macos"))]
+fn release(source: &File) -> io::Result<()> {
+    command(source, libc::F_SETLEASE, libc::F_UNLCK)?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn unsupported<T>(_source: &File) -> io::Result<T> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "node delivery requires Linux exclusive write leases",
+    ))
+}
+
+#[cfg(target_os = "macos")]
+fn release(source: &File) -> io::Result<()> {
+    unsupported(source)
+}
+
 /// Try a write lease after selecting a break signal ignored by default.
 ///
 /// # Errors
 /// Refuses an unsettable signal or a lease error other than an open conflict.
 pub fn try_acquire(source: &File) -> io::Result<LeaseAttempt<'_>> {
-    command(source, F_SETSIG, libc::SIGURG)?;
-    if command(source, F_GETSIG, 0)? != libc::SIGURG {
-        return Err(io::Error::other("source lease break signal differs"));
-    }
-    match command(source, libc::F_SETLEASE, libc::F_WRLCK) {
+    #[cfg(not(target_os = "macos"))]
+    let result = {
+        command(source, F_SETSIG, libc::SIGURG)?;
+        if command(source, F_GETSIG, 0)? != libc::SIGURG {
+            return Err(io::Error::other("source lease break signal differs"));
+        }
+        command(source, libc::F_SETLEASE, libc::F_WRLCK)
+    };
+    #[cfg(target_os = "macos")]
+    let result = unsupported::<libc::c_int>(source);
+    match result {
         Ok(_) => Ok(LeaseAttempt::Acquired(WriteLease { source, held: true })),
         Err(error) if error.raw_os_error() == Some(libc::EAGAIN) => Ok(LeaseAttempt::Waiting),
         Err(error) => Err(error),
@@ -61,6 +90,11 @@ impl WriteLease<'_> {
     /// # Errors
     /// Reports a failed kernel lease query.
     pub fn intact(&self) -> io::Result<bool> {
+        #[cfg(target_os = "macos")]
+        {
+            unsupported(self.source)
+        }
+        #[cfg(not(target_os = "macos"))]
         Ok(command(self.source, libc::F_GETLEASE, 0)? == libc::F_WRLCK)
     }
 
@@ -69,7 +103,7 @@ impl WriteLease<'_> {
     /// # Errors
     /// Reports a failed lease release; Drop still tries to release it.
     pub fn release(mut self) -> io::Result<()> {
-        command(self.source, libc::F_SETLEASE, libc::F_UNLCK)?;
+        release(self.source)?;
         self.held = false;
         Ok(())
     }
@@ -78,7 +112,7 @@ impl WriteLease<'_> {
 impl Drop for WriteLease<'_> {
     fn drop(&mut self) {
         if self.held {
-            let _release = command(self.source, libc::F_SETLEASE, libc::F_UNLCK);
+            let _release = release(self.source);
         }
     }
 }
@@ -87,9 +121,20 @@ impl Drop for WriteLease<'_> {
 mod tests {
     use super::*;
 
+    /// ´test:unit:node-lease-refuses-unsupported-kernels´
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn node_lease_refuses_unsupported_kernels() {
+        let file = File::open("/dev/null").expect("fixture descriptor");
+        assert!(
+            matches!(try_acquire(&file), Err(error) if error.kind() == io::ErrorKind::Unsupported)
+        );
+    }
+
     /// An already open source waits for that open to close before takeover.
     /// ´claim:loophome:sending-waits-for-open-source´
     /// ´test:unit:sending-waits-for-open-source´
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn sending_waits_for_open_source() {
         let path = std::env::temp_dir().join(format!(

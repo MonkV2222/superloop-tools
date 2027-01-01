@@ -2,6 +2,8 @@
 
 `superloop-credential-custody` observes completed sealed-file metadata, compares calibration identities and owns bounded fixture campaigns. It is a tier-2 Rust package in release group `credential-custody`. Authority is per command, as listed below; the executable never gains privilege itself. Meson installs the binary and its build record with the other public commands, and nothing invokes it; a rehearsal's root-owned copy is a separate operator installation.
 
+On macOS both commands expose help, version and argument validation. An execution request fails before opening its parameter file or starting a child. The campaign requires Linux sealed descriptors, pidfds and kernel confinement.
+
 ## Commands · `sec:credentialcustody:commands`
 
 ```text

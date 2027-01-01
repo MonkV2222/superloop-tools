@@ -9,7 +9,9 @@ use super::{
     migration_inventory::{self, Inventory},
     migration_relocation, migration_tree, provision, worker_provision,
 };
-use nix::fcntl::{Flock, FlockArg, OFlag, OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
+use nix::fcntl::{Flock, FlockArg, OFlag};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
 use nix::sys::stat::Mode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -17,6 +19,8 @@ use std::fs::File;
 use std::io::Write as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -579,7 +583,7 @@ fn restore_ancestors(manifest: &Manifest) -> Result<()> {
             Some(nix::unistd::Uid::from_raw(ancestor.uid)),
             Some(nix::unistd::Gid::from_raw(ancestor.gid)),
         )?;
-        nix::sys::stat::fchmod(&file, Mode::from_bits_truncate(ancestor.mode))?;
+        nix::sys::stat::fchmod(&file, io::mode(ancestor.mode)?)?;
         super::migration_metadata::restore(&file, &ancestor.attributes)?;
         file.sync_all()?;
         let info = file.metadata()?;
@@ -1081,6 +1085,7 @@ fn reconcile(state_path: &Path, state: &File, manifest: &mut Manifest) -> Result
 /// # Errors
 /// Namespace root, a protected state directory and reviewed deployment plan are mandatory.
 pub fn run(arguments: &[std::ffi::OsString], report: &mut dyn std::io::Write) -> Result<()> {
+    migration_tree::require_supported()?;
     if !nix::unistd::Uid::effective().is_root() {
         return Err(invalid("unsafe-storage: namespace-root migration required"));
     }

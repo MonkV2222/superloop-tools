@@ -8,9 +8,13 @@ use std::io;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
-use nix::fcntl::{Flock, FlockArg, RenameFlags, renameat2};
+use nix::fcntl::{Flock, FlockArg};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{RenameFlags, renameat2};
 use nix::sys::stat::{Mode, fchmod, mkdirat};
 use nix::unistd::{Gid, Uid, UnlinkatFlags, fchown, unlinkat};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{RenameFlags, renameat2};
 
 use super::acl::{self, NodeRootAcl};
 use super::io as mail_io;
@@ -91,6 +95,7 @@ fn child(parent: &File, name: &str) -> Result<File> {
 }
 
 fn owner_directory(parent: &File, name: &str, owner: Identity, mode: u32) -> Result<File> {
+    let mode = mail_io::mode(mode)?;
     mkdirat(parent, name, Mode::from_bits_truncate(0o700))?;
     let directory = child(parent, name)?;
     fchown(
@@ -98,7 +103,7 @@ fn owner_directory(parent: &File, name: &str, owner: Identity, mode: u32) -> Res
         Some(Uid::from_raw(owner.uid)),
         Some(Gid::from_raw(owner.gid)),
     )?;
-    fchmod(&directory, Mode::from_bits_truncate(mode))?;
+    fchmod(&directory, mode)?;
     directory.sync_all()?;
     parent.sync_all()?;
     Ok(directory)
@@ -178,6 +183,7 @@ fn inspect_opened_spool(path: &Path, root: &File, accounts: &File) -> Result<()>
 
 /// Read the shared search-only root and accounts directory without provisioning.
 pub(crate) fn inspect_spool(path: &Path) -> Result<()> {
+    acl::require_supported()?;
     let root = mail_io::search_directory(path)?;
     let accounts = mail_io::search_child(&root, Path::new("accounts"))?;
     inspect_opened_spool(path, &root, &accounts)
@@ -267,6 +273,7 @@ impl NodeProvisioner {
     /// # Errors
     /// Refuses nonadministrative callers, links and parents wider than search-only.
     pub fn open(path: &Path) -> Result<Self> {
+        acl::require_supported()?;
         if !nix::unistd::geteuid().is_root() {
             return Err(refuse("mailbox provisioning requires administrator uid 0"));
         }

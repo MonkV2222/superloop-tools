@@ -2,7 +2,9 @@
 use super::journal::{Journal, MailError, Result};
 use super::{acl, configuration_store::ConfigurationStore, io};
 use crate::allocations::Allocations;
-use nix::fcntl::{Flock, FlockArg, OFlag, OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
+use nix::fcntl::{Flock, FlockArg, OFlag};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
 use nix::sys::stat::{Mode, fchmod, mkdirat};
 use nix::unistd::{Gid, Uid, fchown};
 use std::ffi::OsString;
@@ -13,6 +15,8 @@ use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
 
 fn failure(error: impl std::fmt::Display) -> MailError {
     MailError::Io(std::io::Error::other(error.to_string()))
@@ -30,6 +34,7 @@ pub(super) fn directory(
     gid: u32,
     mode: u32,
 ) -> Result<(File, bool)> {
+    let permissions = io::mode(mode)?;
     let created = match mkdirat(parent, name, Mode::from_bits_truncate(0o700)) {
         Ok(()) => true,
         Err(nix::errno::Errno::EEXIST) => false,
@@ -38,7 +43,7 @@ pub(super) fn directory(
     let file = io::child(parent, Path::new(name), true)?;
     if created {
         fchown(&file, Some(Uid::from_raw(uid)), Some(Gid::from_raw(gid)))?;
-        fchmod(&file, Mode::from_bits_truncate(mode))?;
+        fchmod(&file, permissions)?;
         file.sync_all()?;
         parent.sync_all()?;
     }
@@ -84,7 +89,7 @@ pub(super) fn staged_directory(
             {
                 acl::transport(&file)?;
                 fchown(&file, Some(Uid::from_raw(uid)), Some(Gid::from_raw(gid)))?;
-                fchmod(&file, Mode::from_bits_truncate(mode))?;
+                fchmod(&file, io::mode(mode)?)?;
                 file.sync_all()?;
                 parent.sync_all()?;
                 return Ok((file, true));
@@ -309,6 +314,7 @@ fn tree_with(
     group: u32,
     verify_only: bool,
 ) -> Result<File> {
+    acl::require_supported()?;
     let staged = !verify_only && name == ".mail-provisioning";
     let ensure_directory = if verify_only {
         verified_directory
@@ -369,6 +375,7 @@ fn tree_with(
     Ok(mail)
 }
 pub(super) fn provision(home: &Path, name: &str) -> Result<()> {
+    acl::require_supported()?;
     if Uid::effective().as_raw() != 0 {
         return Err(MailError::Invalid(
             "unsafe-storage: namespace-root provisioning required",
@@ -424,6 +431,7 @@ pub(super) fn provision(home: &Path, name: &str) -> Result<()> {
     Ok(())
 }
 fn run(arguments: &[OsString]) -> Result<()> {
+    acl::require_supported()?;
     let [mode, path, value] = arguments else {
         return Err(MailError::Invalid(
             "usage: private mail provisioning MODE PATH VALUE",

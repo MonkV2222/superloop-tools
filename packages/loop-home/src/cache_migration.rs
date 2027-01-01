@@ -7,10 +7,16 @@ use std::io;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::OFlagExt as _;
 
 use nix::errno::Errno;
-use nix::fcntl::{OFlag, OpenHow, RenameFlags, ResolveFlag, open, openat2, renameat2};
+use nix::fcntl::{OFlag, open};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
 use nix::sys::stat::{Mode, fchmod, fstat, mkdirat};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
 
 use crate::ensure::{StandardRoot, check_no_acl, require_root, standard_roots};
 use crate::mail::worker_provision::count_uid_processes;
@@ -124,7 +130,10 @@ fn required<'a>(fd: Option<&'a OwnedFd>, path: &Path) -> Result<&'a OwnedFd, Mig
 
 fn owner_mode(fd: &OwnedFd, path: &Path, uid: u32, mode: u32) -> Result<(), MigrationFailure> {
     let stat = fstat(fd).map_err(|error| refused(path, error.to_string()))?;
-    if stat.st_uid != uid || stat.st_gid != uid || stat.st_mode & 0o7777 != mode {
+    if stat.st_uid != uid
+        || stat.st_gid != uid
+        || crate::ensure::mode_bits(stat.st_mode) & 0o7777 != mode
+    {
         return Err(refused(
             path,
             format!(
@@ -1415,7 +1424,14 @@ pub(crate) mod tests {
         let held = fs::File::open(&junction).expect("junction");
         // SAFETY: the fixed NUL-terminated attribute is removed from this held fixture directory.
         assert_eq!(
-            unsafe { libc::fremovexattr(held.as_raw_fd(), c"system.posix_acl_access".as_ptr()) },
+            unsafe {
+                libc::fremovexattr(
+                    held.as_raw_fd(),
+                    c"system.posix_acl_access".as_ptr(),
+                    #[cfg(target_os = "macos")]
+                    0,
+                )
+            },
             0,
             "remove fixture grant"
         );

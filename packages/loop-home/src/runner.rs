@@ -15,20 +15,33 @@ pub const DOOR_AGENT_PROGRAM: &str = concat!(
 
 use std::io;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
+#[cfg(not(target_os = "macos"))]
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use crate::{CommandSpec, IoMode};
 
+#[cfg(not(target_os = "macos"))]
 mod signals;
 
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn watched_literal() -> String {
     // Planning and arming run synchronously in the single-threaded entry.
     // A failed disposition query must reach the relay's named refusal.
     signals::watched_bits().map_or_else(|_| "unavailable".to_owned(), |bits| bits.to_string())
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn watched_literal() -> String {
+    "unavailable".to_owned()
+}
+
 pub(crate) fn validate_watched(value: Option<&str>) -> Result<(), crate::LoopError> {
+    #[cfg(target_os = "macos")]
+    if value == Some("unavailable") {
+        return Err(crate::LoopError::refusal(SIGNAL_REFUSAL));
+    }
     let valid = value.is_some_and(|value| {
         !value.is_empty()
             && value.bytes().all(|byte| byte.is_ascii_digit())
@@ -99,6 +112,7 @@ impl CommandDescriptors {
     /// if its caller accidentally left it inheritable. The parent flags stay intact.
     /// # Errors
     /// Refuses failure to duplicate the retained input; child setup failures surface at spawn.
+    #[cfg(not(target_os = "macos"))]
     #[allow(unsafe_code)]
     pub fn configure(&self, command: &mut Command) -> io::Result<()> {
         use std::os::fd::AsRawFd as _;
@@ -124,7 +138,26 @@ impl CommandDescriptors {
         }
         Ok(())
     }
+
+    /// Require child-only close-on-exec for every unlisted descriptor.
+    ///
+    /// # Errors
+    /// macOS has no `close_range` operation for this command setup. Scanning
+    /// to the current file limit misses descriptors opened before a reduction.
+    #[cfg(target_os = "macos")]
+    pub fn configure(&self, _command: &mut Command) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            DESCRIPTOR_REFUSAL,
+        ))
+    }
 }
+
+#[cfg(target_os = "macos")]
+const DESCRIPTOR_REFUSAL: &str = "anchor-missing: operation=runner purpose=descriptors: child descriptor allowlist requires Linux close_range";
+#[cfg(target_os = "macos")]
+const SIGNAL_REFUSAL: &str =
+    "relay-signals: inherited command supervision requires Linux signalfd and waitid";
 
 /// Captured status, streams, and monotonic command wall.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -180,6 +213,7 @@ pub trait Runner {
 #[derive(Default)]
 pub struct ProcessRunner;
 
+#[cfg(not(target_os = "macos"))]
 fn status_code(status: std::process::ExitStatus) -> i32 {
     status.code().unwrap_or(1)
 }
@@ -195,7 +229,25 @@ impl Runner for ProcessRunner {
 }
 
 impl ProcessRunner {
+    // Refuse before creating the owner's stop report or spawning a child.
+    #[cfg(target_os = "macos")]
+    fn run_command(
+        request: &CommandSpec,
+        _owner_report: Option<&Path>,
+    ) -> Result<CommandOutput, RunError> {
+        let started = Instant::now();
+        let detail = match request.io {
+            IoMode::Capture => DESCRIPTOR_REFUSAL,
+            IoMode::Inherit => SIGNAL_REFUSAL,
+        };
+        Err(RunError {
+            detail: detail.to_owned(),
+            wall: started.elapsed(),
+        })
+    }
+
     // Keep signal relay and the spawned command in one operation.
+    #[cfg(not(target_os = "macos"))]
     #[allow(clippy::too_many_lines)]
     fn run_command(
         request: &CommandSpec,
@@ -326,15 +378,42 @@ pub(crate) fn publication_error(error: &io::Error) -> crate::LoopError {
 #[cfg(test)]
 mod descriptor_tests {
     use super::*;
+    #[cfg(not(target_os = "macos"))]
     use nix::fcntl::{FcntlArg, FdFlag, fcntl};
+    #[cfg(not(target_os = "macos"))]
     use std::io::{Read as _, Write as _};
-    use std::os::fd::{AsFd as _, AsRawFd as _, OwnedFd};
+    use std::os::fd::AsFd as _;
+    #[cfg(not(target_os = "macos"))]
+    use std::os::fd::{AsRawFd as _, OwnedFd};
     use std::os::unix::net::UnixStream;
+
+    /// ´test:unit:darwin-runner-refuses-before-creating-stop-report´
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn darwin_runner_refuses_before_creating_stop_report() {
+        let root = crate::tests::TestDir::new("unsupported-runner");
+        let report = root.path.join("private/stop");
+        for (mode, required) in [
+            (IoMode::Inherit, "signalfd"),
+            (IoMode::Capture, "close_range"),
+        ] {
+            let request = CommandSpec::new("fixture", vec!["/usr/bin/true".into()], mode);
+            let refusal = ProcessRunner::run_command(&request, Some(&report))
+                .expect_err("no unguarded child");
+            assert!(refusal.detail.contains(required));
+            assert!(!root.path.join("private").exists());
+        }
+        let error = CommandDescriptors::default()
+            .configure(&mut Command::new("/usr/bin/true"))
+            .expect_err("no partial descriptor fence");
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    }
 
     /// # Panics
     /// Panics if ordinary entry loses the private socket carried as stdin.
     /// ´claim:loophome:ordinary-entry-carries-private-socket´
     /// ´test:unit:ordinary-entry-carries-private-socket-on-stdin´
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn ordinary_entry_carries_private_socket_on_stdin() {
         let record = crate::LoopRecord {
@@ -390,6 +469,7 @@ mod descriptor_tests {
     /// Panics if the descriptor fixture or its custody assertions fail.
     /// ´claim:loophome:command-descriptors-confine-child-inheritance´
     /// ´test:unit:command-descriptors-confine-child-inheritance´
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn command_descriptors_confine_child_inheritance() {
         let (held, mut writer) = UnixStream::pair().expect("held socket");

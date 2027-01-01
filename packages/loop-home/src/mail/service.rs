@@ -13,6 +13,7 @@ use super::{
     instant::Instant,
     io, publication, refusal, retry,
 };
+#[cfg(not(target_os = "macos"))]
 use nix::fcntl::{RenameFlags, renameat2};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::{OsStr, OsString};
@@ -20,6 +21,8 @@ use std::io::Write as _;
 use std::os::unix::{ffi::OsStrExt as _, fs::MetadataExt as _};
 use std::path::Path;
 use std::time::{Duration, Instant as Monotonic};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{RenameFlags, renameat2};
 
 #[cfg(test)]
 thread_local! {
@@ -53,13 +56,13 @@ pub(super) enum Wake {
 /// Source changes that a restoring rename does not alter (ctime deliberately excluded).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct SourceObservation {
-    device: u64,
+    device: libc::dev_t,
     inode: u64,
     size: u64,
-    links: u64,
+    links: libc::nlink_t,
     owner: u32,
     group: u32,
-    mode: u32,
+    mode: libc::mode_t,
     modified: i64,
     modified_ns: i64,
 }
@@ -1184,7 +1187,7 @@ fn observe_file(actor: &Actor, name: &OsStr) -> Result<(std::fs::File, (u64, Str
         return Err(MailError::Invalid("unsafe-storage: submitted source owner"));
     }
     let info = file.metadata()?;
-    if info.dev() != observed.st_dev || info.ino() != observed.st_ino {
+    if info.dev() != io::device(observed.st_dev) || info.ino() != observed.st_ino {
         return Err(MailError::Invalid(
             "changed-source: outbox entry replaced during inspection",
         ));
@@ -1232,6 +1235,6 @@ fn schedule(mut queues: BTreeMap<String, VecDeque<OsString>>) -> Vec<(String, Os
 #[path = "service_tests.rs"]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 #[path = "service_runtime_tests.rs"]
 mod runtime_tests;

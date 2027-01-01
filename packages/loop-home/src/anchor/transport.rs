@@ -1,17 +1,24 @@
 //! One bounded rights frame followed by EOF; every received descriptor is owned.
 
-use std::io::Read as _;
 use std::net::Shutdown;
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(target_os = "macos"))]
+use {
+    super::MAX_ANCHORS,
+    std::io::Read as _,
+    std::os::fd::{AsFd, AsRawFd, FromRawFd},
+    std::time::Instant,
+};
 
-use super::{Error, MAX_ANCHORS, Result};
+use super::{Error, Result};
 
 fn refusal(check: &str) -> Error {
     Error::new("anchor-transport", "entry", "rights").because(check, "rights handoff refused")
 }
 
+#[cfg(not(target_os = "macos"))]
 fn storage(count: usize) -> Result<Vec<usize>> {
     if count > MAX_ANCHORS {
         return Err(refusal("ancillary-size"));
@@ -35,6 +42,12 @@ pub fn send(socket: &UnixStream, descriptors: &[OwnedFd]) -> Result<()> {
         .map_err(|cause| refusal("send-eof").because("shutdown", cause))
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn send_frame(_socket: &UnixStream, _descriptors: &[OwnedFd]) -> Result<()> {
+    Err(refusal("MSG_CMSG_CLOEXEC unavailable on macOS"))
+}
+
+#[cfg(not(target_os = "macos"))]
 #[allow(unsafe_code, clippy::borrow_as_ptr)]
 pub(super) fn send_frame(socket: &UnixStream, descriptors: &[OwnedFd]) -> Result<()> {
     let raw: Vec<_> = descriptors.iter().map(AsRawFd::as_raw_fd).collect();
@@ -77,6 +90,7 @@ pub(super) fn send_frame(socket: &UnixStream, descriptors: &[OwnedFd]) -> Result
 /// The sender must end its write direction; additional bytes or messages refuse.
 /// # Errors
 /// Refuses absent, truncated or extra control data and a missing bounded EOF.
+#[cfg(not(target_os = "macos"))]
 #[allow(unsafe_code, clippy::borrow_as_ptr)]
 pub fn receive(socket: &UnixStream, count: usize, deadline: Duration) -> Result<Vec<OwnedFd>> {
     let mut control = storage(count)?;
@@ -161,6 +175,14 @@ pub fn receive(socket: &UnixStream, count: usize, deadline: Duration) -> Result<
         Ok(_) => Err(refusal("extra-frame")),
         Err(cause) => Err(refusal("receive-eof").because("eof-read", cause)),
     }
+}
+
+/// # Errors
+/// Refuse before consuming any socket bytes. Setting close-on-exec after
+/// recvmsg would allow an intervening exec to inherit the descriptors.
+#[cfg(target_os = "macos")]
+pub fn receive(_socket: &UnixStream, _count: usize, _deadline: Duration) -> Result<Vec<OwnedFd>> {
+    Err(refusal("MSG_CMSG_CLOEXEC unavailable on macOS"))
 }
 
 /// Replace consumed transport stdin without leaving descriptor zero available to later opens.

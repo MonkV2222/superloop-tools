@@ -8,10 +8,16 @@ use std::io::{self, Read as _, Write as _};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::time::{Duration, Instant as MonotonicInstant};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::OFlagExt as _;
 
-use nix::fcntl::{AtFlags, OFlag, OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
+use nix::fcntl::{AtFlags, OFlag};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
 use nix::sys::stat::{Mode, SFlag, fchmod, fstatat};
 use nix::unistd::{Gid, Uid, UnlinkatFlags, fchown, unlinkat};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
 
 use super::acl::{self, NodeRootAcl};
 use super::instant::Instant;
@@ -289,7 +295,7 @@ pub(super) fn create(
                     | OFlag::O_EXCL
                     | OFlag::O_NOFOLLOW,
             )
-            .mode(Mode::from_bits_truncate(mode))
+            .mode(mail_io::mode(mode)?)
             .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS),
     )?);
     point(place);
@@ -343,6 +349,16 @@ pub(super) fn move_recipient_obstruction(
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn reserve(_file: &File, _size: u64) -> Fallible<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "node delivery requires Linux fallocate",
+    )
+    .into())
+}
+
+#[cfg(not(target_os = "macos"))]
 #[allow(unsafe_code)]
 fn reserve(file: &File, size: u64) -> Fallible<()> {
     if size == 0 {
@@ -363,7 +379,7 @@ fn same_source(outbox: &File, name: &str, source: &File, size: u64) -> Fallible<
     if !pinned.is_file()
         || pinned.nlink() != 1
         || SFlag::from_bits_truncate(named.st_mode) & SFlag::S_IFMT != SFlag::S_IFREG
-        || (pinned.dev(), pinned.ino()) != (named.st_dev as u64, named.st_ino as u64)
+        || (pinned.dev(), pinned.ino()) != (mail_io::device(named.st_dev), named.st_ino)
     {
         return Err(io::Error::other("source identity, kind or links changed").into());
     }
@@ -922,7 +938,7 @@ pub(super) fn checked_recovery_file(parent: &File, name: &str, owner: u32) -> Fa
     let held = mail_io::child(parent, Path::new(name), false)?;
     let actual = held.metadata()?;
     if (actual.dev(), actual.ino(), actual.uid())
-        != (before.st_dev as u64, before.st_ino as u64, owner)
+        != (mail_io::device(before.st_dev), before.st_ino, owner)
     {
         return Err(io::Error::other(format!("{name}: work identity changed")).into());
     }
@@ -937,12 +953,37 @@ pub use recovery::recover;
 pub(super) use recovery::recover_one;
 pub(super) use recovery::recover_without_retry;
 
+fn source_lease(source: &File) -> Result<WriteLease<'_>, SendOutcome> {
+    match try_acquire(source) {
+        Ok(LeaseAttempt::Waiting) => Err(SendOutcome::at(
+            Disposition::Waiting,
+            Place::Source,
+            "source remains open",
+        )),
+        Ok(LeaseAttempt::Acquired(value)) => Ok(value),
+        Err(error) => Err(SendOutcome::at(
+            Disposition::Returned,
+            Place::Source,
+            format!(
+                "service could not acquire the exclusive lease: {error}; ask the administrator to repair its lease access"
+            ),
+        )),
+    }
+}
+
 /// Send one closed submission through the ten exclusive transitions.
 ///
 /// # Errors
 /// Errors are returned as a typed disposition with the last reached place.
 #[must_use]
 pub fn send(spool: &Path, parties: &Parties) -> SendOutcome {
+    if cfg!(target_os = "macos") {
+        return SendOutcome::at(
+            Disposition::Returned,
+            Place::Admission,
+            "node delivery requires Linux write leases, fallocate and POSIX ACLs",
+        );
+    }
     let endpoints = match endpoints(spool, parties) {
         Ok(value) => value,
         Err(error) => return SendOutcome::at(Disposition::Returned, Place::Admission, error),
@@ -957,20 +998,9 @@ pub fn send(spool: &Path, parties: &Parties) -> SendOutcome {
             hook();
         }
     });
-    let lease = match try_acquire(&source) {
-        Ok(LeaseAttempt::Waiting) => {
-            return SendOutcome::at(Disposition::Waiting, Place::Source, "source remains open");
-        }
-        Ok(LeaseAttempt::Acquired(value)) => value,
-        Err(error) => {
-            return SendOutcome::at(
-                Disposition::Returned,
-                Place::Source,
-                format!(
-                    "service could not acquire the exclusive lease: {error}; ask the administrator to repair its lease access"
-                ),
-            );
-        }
+    let lease = match source_lease(&source) {
+        Ok(lease) => lease,
+        Err(outcome) => return outcome,
     };
     match same_source(&endpoints.outbox, &parties.source_name, &source, size) {
         Ok(true) => {}

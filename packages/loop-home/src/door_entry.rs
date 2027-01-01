@@ -1,17 +1,22 @@
 //! Dedicated door receiver. No door caller selects this route until D3.
-use crate::anchor::{self, Anchor, Manifest, Owner, Receiver, Transport};
-use crate::door_frame::{self, Operation};
-use crate::{CommandDescriptors, LoopError};
-use nix::sys::stat::fstat;
+use crate::LoopError;
 use std::ffi::OsString;
-use std::fs::File;
-use std::os::fd::{AsFd as _, AsRawFd as _, OwnedFd};
-use std::os::unix::net::UnixStream;
-use std::os::unix::process::CommandExt as _;
-use std::path::Path;
-use std::process::Command;
-use std::time::Duration;
+#[cfg(not(target_os = "macos"))]
+use {
+    crate::CommandDescriptors,
+    crate::anchor::{self, Anchor, Manifest, Owner, Receiver, Transport},
+    crate::door_frame::{self, Operation},
+    nix::sys::stat::fstat,
+    std::fs::File,
+    std::os::fd::{AsFd as _, AsRawFd as _, OwnedFd},
+    std::os::unix::net::UnixStream,
+    std::os::unix::process::CommandExt as _,
+    std::path::Path,
+    std::process::Command,
+    std::time::Duration,
+};
 
+#[cfg(not(target_os = "macos"))]
 mod identity;
 
 /// Host-authored consumer code and input, carried only in the sealed invocation.
@@ -26,23 +31,27 @@ pub struct Invocation {
     pub input: String,
 }
 
+#[cfg(not(target_os = "macos"))]
 fn refusal(operation: Operation, purpose: &str, check: &str) -> LoopError {
     LoopError::refusal(format!(
         "anchor-declaration: operation={} purpose={purpose} check={check}",
         operation.name()
     ))
 }
+#[cfg(not(target_os = "macos"))]
 fn failure(operation: Operation, purpose: &str, error: impl std::fmt::Display) -> LoopError {
     LoopError::refusal(format!(
         "anchor-io: operation={} purpose={purpose}: {error}",
         operation.name()
     ))
 }
+#[cfg(not(target_os = "macos"))]
 fn anchored(operation: Operation, error: anchor::Error) -> LoopError {
     let purpose = error.purpose().to_owned();
     LoopError::refusal(error.context(operation.name(), &purpose).to_string())
 }
 
+#[cfg(not(target_os = "macos"))]
 struct Entered {
     operation: Operation,
     name: String,
@@ -50,6 +59,7 @@ struct Entered {
     anchors: Vec<Anchor>,
 }
 
+#[cfg(not(target_os = "macos"))]
 fn receive(arguments: &[OsString]) -> Result<Entered, LoopError> {
     // Dispatcher word, override, socket, receive, frame, configuration-derived
     // requirements, anchor receipt, then the sole invocation reader, in that order.
@@ -135,6 +145,7 @@ fn receive(arguments: &[OsString]) -> Result<Entered, LoopError> {
     })
 }
 
+#[cfg(not(target_os = "macos"))]
 fn validate(
     receiver: &Receiver,
     manifest: &Manifest,
@@ -180,6 +191,7 @@ fn validate(
     ))
 }
 
+#[cfg(not(target_os = "macos"))]
 fn parse_invocation(operation: Operation, bytes: &[u8]) -> Result<Invocation, LoopError> {
     let invocation: Invocation = serde_json::from_slice(bytes)
         .map_err(|_| refusal(operation, "invocation", "consumer-document"))?;
@@ -196,6 +208,7 @@ fn parse_invocation(operation: Operation, bytes: &[u8]) -> Result<Invocation, Lo
     Ok(invocation)
 }
 
+#[cfg(not(target_os = "macos"))]
 fn launch(entered: Entered) -> Result<(), LoopError> {
     let Entered {
         operation,
@@ -259,6 +272,7 @@ fn launch(entered: Entered) -> Result<(), LoopError> {
     Err(failure(operation, "identity-executable", command.exec()))
 }
 
+#[cfg(not(target_os = "macos"))]
 #[allow(unsafe_code)]
 fn consume(arguments: &[OsString]) -> Result<(), LoopError> {
     let [_, operation, name, uid, descriptor, parent] = arguments else {
@@ -310,6 +324,27 @@ fn consume(arguments: &[OsString]) -> Result<(), LoopError> {
 /// Dispatch only the dedicated private door words; existing callers remain on ordinary entry.
 #[must_use]
 pub fn entry(arguments: &[OsString], error: &mut impl std::io::Write) -> u8 {
+    #[cfg(target_os = "macos")]
+    let result = {
+        let operation = arguments
+            .first()
+            .and_then(|word| word.to_str())
+            .unwrap_or("");
+        let refusal = match operation {
+            "_door-consumer" => LoopError::refusal(
+                "anchor-io: operation=door-consumer purpose=parent-watch requires Linux parent-death signals and a subreaper",
+            ),
+            _ => match crate::door_frame::Operation::from_private(operation) {
+                Err(error) => error,
+                Ok(operation) => LoopError::refusal(format!(
+                    "anchor-io: operation={} purpose=door-entry requires Linux mount namespaces and sealed invocations",
+                    operation.name()
+                )),
+            },
+        };
+        Err(refusal)
+    };
+    #[cfg(not(target_os = "macos"))]
     let result = if arguments.first().is_some_and(|w| w == "_door-consumer") {
         consume(arguments)
     } else {

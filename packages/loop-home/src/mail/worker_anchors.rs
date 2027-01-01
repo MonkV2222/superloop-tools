@@ -154,6 +154,7 @@ pub fn command(
     entry: &Path,
     namespace: &[String],
 ) -> Result<CommandSpec> {
+    super::acl::require_supported()?;
     let operation = operation(mode, phase)?;
     let home_word = path_word(home, &operation, "home")?;
     let entry_word = path_word(entry, &operation, "entry-executable")?;

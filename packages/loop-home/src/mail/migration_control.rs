@@ -6,6 +6,8 @@ use super::{
     io,
     journal::{MailError, Result, digest},
 };
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl as platform;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::Write as _;
@@ -13,6 +15,8 @@ use std::os::fd::AsRawFd as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin as platform;
 
 /// Implementation bound for deployment plans and controller evidence.
 pub(super) const MAX_BYTES: u64 = 16 * 1024 * 1024;
@@ -183,10 +187,10 @@ fn output(root: &File, label: &str, stream: &str) -> Result<(String, File)> {
     loop {
         let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let name = format!("action-{label}-{}-{number}.{stream}", std::process::id());
-        match nix::fcntl::openat2(
+        match platform::openat2(
             root,
             name.as_str(),
-            nix::fcntl::OpenHow::new()
+            platform::OpenHow::new()
                 .flags(
                     nix::fcntl::OFlag::O_RDWR
                         | nix::fcntl::OFlag::O_CREAT
@@ -195,8 +199,8 @@ fn output(root: &File, label: &str, stream: &str) -> Result<(String, File)> {
                 )
                 .mode(nix::sys::stat::Mode::from_bits_truncate(0o600))
                 .resolve(
-                    nix::fcntl::ResolveFlag::RESOLVE_BENEATH
-                        | nix::fcntl::ResolveFlag::RESOLVE_NO_SYMLINKS,
+                    platform::ResolveFlag::RESOLVE_BENEATH
+                        | platform::ResolveFlag::RESOLVE_NO_SYMLINKS,
                 ),
         ) {
             Ok(file) => return Ok((name, File::from(file))),
@@ -224,6 +228,7 @@ pub(super) fn invoke(
     state: &Path,
     label: &str,
 ) -> Result<Vec<u8>> {
+    super::migration_tree::require_supported()?;
     let image = artifact.open()?;
     if image.metadata()?.mode() & 0o111 == 0 {
         return Err(invalid(

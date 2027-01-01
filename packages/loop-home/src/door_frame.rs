@@ -4,13 +4,17 @@ use crate::anchor::{
     HostPin, HostVerifier, Kind, Manifest, ModePolicy, Owner, Policy, Requirement, Transport,
 };
 use crate::error::LoopError;
-use nix::fcntl::{FcntlArg, OFlag, SealFlag, fcntl};
-use nix::sys::memfd::{MFdFlags, memfd_create};
-use nix::sys::stat::{Mode, fchmod, fstat};
-use std::fs::File;
-use std::io::Write as _;
-use std::os::fd::{AsFd, AsRawFd as _, OwnedFd};
-use std::os::unix::fs::FileExt as _;
+use std::os::fd::{AsFd, OwnedFd};
+#[cfg(not(target_os = "macos"))]
+use {
+    nix::fcntl::{FcntlArg, OFlag, SealFlag, fcntl},
+    nix::sys::memfd::{MFdFlags, memfd_create},
+    nix::sys::stat::{Mode, fchmod, fstat},
+    std::fs::File,
+    std::io::Write as _,
+    std::os::fd::AsRawFd as _,
+    std::os::unix::fs::FileExt as _,
+};
 
 /// Maximum invocation bytes, independently enforced by sender and receiver.
 pub const INVOCATION_LIMIT: usize = 262_144;
@@ -161,6 +165,7 @@ impl Operation {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn seals() -> SealFlag {
     SealFlag::F_SEAL_SEAL | SealFlag::F_SEAL_WRITE | SealFlag::F_SEAL_GROW | SealFlag::F_SEAL_SHRINK
 }
@@ -175,6 +180,7 @@ fn invocation_error(operation: Operation, check: &str, error: impl std::fmt::Dis
 /// The composer retains normal anchor identity/owner declarations for this descriptor.
 /// # Errors
 /// Refuses an oversized invocation or inability to establish every seal and mode.
+#[cfg(not(target_os = "macos"))]
 pub fn invocation(operation: Operation, bytes: &[u8]) -> Result<OwnedFd, LoopError> {
     if bytes.len() > INVOCATION_LIMIT {
         return Err(operation.refuse("invocation", "byte-bound"));
@@ -200,6 +206,31 @@ pub fn invocation(operation: Operation, bytes: &[u8]) -> Result<OwnedFd, LoopErr
         .map_err(|error| invocation_error(operation, "readonly", error))
 }
 
+/// # Errors
+/// A host file cannot provide the immutable Linux memfd contract.
+#[cfg(target_os = "macos")]
+pub fn invocation(operation: Operation, bytes: &[u8]) -> Result<OwnedFd, LoopError> {
+    if bytes.len() > INVOCATION_LIMIT {
+        return Err(operation.refuse("invocation", "byte-bound"));
+    }
+    Err(invocation_error(
+        operation,
+        "seal",
+        "Linux memfd seals unavailable on macOS",
+    ))
+}
+
+/// # Errors
+/// Darwin cannot verify Linux file seals on a received descriptor.
+#[cfg(target_os = "macos")]
+pub fn read_invocation(operation: Operation, _fd: &impl AsFd) -> Result<Vec<u8>, LoopError> {
+    Err(invocation_error(
+        operation,
+        "seals",
+        "Linux memfd seals unavailable on macOS",
+    ))
+}
+
 /// Pin a newly sealed invocation under the host verifier's existing owner/map proof.
 ///
 /// # Errors
@@ -221,6 +252,7 @@ pub fn pin_invocation(
 /// and descriptor identity. This adds seal, access-mode and byte-bound admission at receipt.
 /// # Errors
 /// Refuses writable descriptors, unsealed or oversized files and a mode other than 0400.
+#[cfg(not(target_os = "macos"))]
 pub fn read_invocation(operation: Operation, fd: &impl AsFd) -> Result<Vec<u8>, LoopError> {
     // Seals first: once all four are present, the size and bytes stat and read observe are final.
     let observed = fcntl(fd, FcntlArg::F_GET_SEALS)

@@ -717,21 +717,24 @@ fn inventory_case(home: &Path, case: &str) {
         .open(home.join("held-private/.config/mail/loop.toml"))
         .expect("fixture writer");
     let mailbox = File::open(held.join("workers/worker/mail")).expect("fixture mailbox");
-    let mut groups = vec![64001, 64020, 64021, 64022];
-    if case == "other-private" {
-        groups.push(64100);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut groups = vec![64001, 64020, 64021, 64022];
+        if case == "other-private" {
+            groups.push(64100);
+        }
+        nix::unistd::setgroups(
+            &groups
+                .into_iter()
+                .map(nix::unistd::Gid::from_raw)
+                .collect::<Vec<_>>(),
+        )
+        .expect("mail groups");
+        let gid = nix::unistd::Gid::from_raw(64001);
+        nix::unistd::setresgid(gid, gid, gid).expect("service group");
+        let uid = nix::unistd::Uid::from_raw(64001);
+        nix::unistd::setresuid(uid, uid, uid).expect("service owner");
     }
-    nix::unistd::setgroups(
-        &groups
-            .into_iter()
-            .map(nix::unistd::Gid::from_raw)
-            .collect::<Vec<_>>(),
-    )
-    .expect("mail groups");
-    let gid = nix::unistd::Gid::from_raw(64001);
-    nix::unistd::setresgid(gid, gid, gid).expect("service group");
-    let uid = nix::unistd::Uid::from_raw(64001);
-    nix::unistd::setresuid(uid, uid, uid).expect("service owner");
     let subscriber = tracing_subscriber::fmt()
         .with_max_level(tracing::Level::DEBUG)
         .with_test_writer()
@@ -1076,7 +1079,12 @@ fn inventory_parent(case: &str) {
 /// ´claim:loophome:binding-inventory-retains-received-custody´
 /// ´test:unit:binding-inventory-retains-storage´
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "requires Linux user namespaces and setresuid"
+)]
 fn binding_inventory_retains_storage() {
+    acl::require_supported().expect("requires Linux identity switching");
     if let Ok(phase) = std::env::var(INVENTORY_PHASE) {
         let home = inventory_home();
         match phase.as_str() {

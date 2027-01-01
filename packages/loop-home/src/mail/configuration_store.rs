@@ -2,12 +2,16 @@
 use super::directory::MAX_CONFIGURATION_BYTES;
 use super::journal::{MailError, Result};
 use super::{acl, configuration::Configuration, io};
-use nix::fcntl::{Flock, FlockArg, OFlag, OpenHow, ResolveFlag, openat2, renameat};
+use nix::fcntl::{Flock, FlockArg, OFlag, renameat};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, ResolveFlag, openat2};
 use nix::sys::stat::{Mode, mkdirat};
 use std::fs::File;
 use std::io::Write as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
 
 pub struct ConfigurationStore {
     directory: File,

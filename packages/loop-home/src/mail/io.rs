@@ -1,11 +1,30 @@
 //! Opened-object operations shared by service resolution and provisioning.
 use super::journal::{MailError, Result};
-use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
+use nix::fcntl::OFlag;
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, ResolveFlag, openat2};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::Read as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::OFlagExt as _;
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
+
+pub(super) fn mode(bits: u32) -> nix::Result<nix::sys::stat::Mode> {
+    #[cfg(target_os = "macos")]
+    let bits = libc::mode_t::try_from(bits).map_err(|_| nix::errno::Errno::EINVAL)?;
+    Ok(nix::sys::stat::Mode::from_bits_truncate(bits))
+}
+
+// Match the unsigned device representation returned by MetadataExt::dev.
+pub(super) fn device(raw: libc::dev_t) -> u64 {
+    #[cfg(target_os = "macos")]
+    let raw = i64::from(raw).cast_unsigned();
+    raw
+}
 
 pub(super) fn child(parent: &File, name: &Path, directory: bool) -> Result<File> {
     Ok(File::from(openat2(

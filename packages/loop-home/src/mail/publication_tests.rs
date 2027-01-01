@@ -76,11 +76,27 @@ fn now() -> Instant {
 fn group() -> u32 {
     nix::unistd::getegid().as_raw()
 }
+#[cfg(not(target_os = "macos"))]
 fn other_group() -> u32 {
     nix::unistd::getgroups()
         .expect("fixture groups")
         .into_iter()
         .map(Gid::as_raw)
+        .find(|gid| *gid != group())
+        .expect("publication copy fixture requires a second mapped supplementary group")
+}
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn other_group() -> u32 {
+    // SAFETY: a zero count requests only the buffer length.
+    let size = unsafe { libc::getgroups(0, std::ptr::null_mut()) };
+    let mut groups = vec![0; usize::try_from(size).expect("fixture group count")];
+    // SAFETY: the writable gid buffer has the indicated number of entries.
+    let count = unsafe { libc::getgroups(size, groups.as_mut_ptr()) };
+    let count = usize::try_from(count).expect("fixture groups");
+    groups[..count]
+        .iter()
+        .copied()
         .find(|gid| *gid != group())
         .expect("publication copy fixture requires a second mapped supplementary group")
 }

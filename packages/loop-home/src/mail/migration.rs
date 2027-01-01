@@ -3,7 +3,9 @@ use super::{
     io,
     journal::{MailError, Result, digest},
 };
-use nix::fcntl::{Flock, FlockArg, OFlag, OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
+use nix::fcntl::{Flock, FlockArg, OFlag};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
 use nix::sys::stat::{Mode, mkdirat};
 use nix::unistd::UnlinkatFlags;
 use nix::unistd::{Gid, Uid, fchown, unlinkat};
@@ -14,6 +16,8 @@ use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
 
 const MANIFEST: &str = "manifest.json";
 
@@ -245,6 +249,7 @@ fn name(item: &Item) -> Result<std::ffi::OsString> {
     Ok(std::ffi::OsString::from_vec(item.name.clone()))
 }
 fn custody(root: &File) -> Result<Flock<File>> {
+    super::migration_tree::require_supported()?;
     let info = root.metadata()?;
     if !info.is_dir() || info.uid() != Uid::effective().as_raw() || info.mode() & 0o7777 != 0o700 {
         return Err(refuse("unsafe-storage: migration state custody"));
@@ -762,7 +767,7 @@ fn rollback_with(root: &File, mut stop: impl FnMut(&str) -> Result<()>) -> Resul
                         Some(Uid::from_raw(item.source.uid)),
                         Some(Gid::from_raw(item.source.gid)),
                     )?;
-                    nix::sys::stat::fchmod(&staged, Mode::from_bits_truncate(item.source.mode))?;
+                    nix::sys::stat::fchmod(&staged, io::mode(item.source.mode)?)?;
                     super::migration_metadata::restore(&staged, &item.source.attributes)?;
                     staged.sync_all()?;
                     renameat2(

@@ -474,6 +474,9 @@ impl Directory {
                 "unsafe-storage: mail credential collides with actor identity",
             ));
         }
+        #[cfg(target_os = "macos")]
+        acl::require_supported()?;
+        #[cfg(not(target_os = "macos"))]
         if nix::unistd::getgroups()?
             .iter()
             .any(|group| private.contains(&group.as_raw()))
@@ -871,5 +874,5 @@ pub(super) fn verify_outbox(outbox: &File, uid: u32, service: u32, active: bool)
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 pub(super) use tests::bounded;

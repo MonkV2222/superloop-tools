@@ -1,6 +1,8 @@
 use super::*;
 use crate::anchor::Record;
-use std::io::{Read as _, Seek as _};
+use std::io::Read as _;
+#[cfg(not(target_os = "macos"))]
+use std::io::Seek as _;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -149,6 +151,7 @@ fn door_operation_comes_from_private_word() {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn raw(bytes: &[u8], mode: u32, wanted: SealFlag, readonly: bool) -> OwnedFd {
     let fd = memfd_create(
         "door-frame-test",
@@ -171,6 +174,7 @@ fn raw(bytes: &[u8], mode: u32, wanted: SealFlag, readonly: bool) -> OwnedFd {
 /// ´claim:loophome:door-invocation-requires-sealed-readonly-memfd´
 /// ´test:unit:door-invocation-requires-sealed-readonly-memfd´
 #[test]
+#[cfg(not(target_os = "macos"))]
 fn door_invocation_requires_sealed_readonly_memfd() {
     let operation = Operation::Agent;
     let bytes = b"{\"request\":\"opaque invocation, not a rubric snapshot\"}";
@@ -242,6 +246,22 @@ fn door_invocation_requires_sealed_readonly_memfd() {
     );
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn door_refuses_unsealable_invocations_before_entry() {
+    let operation = Operation::Agent;
+    let refusal = invocation(operation, b"{}").expect_err("no unsealed fallback");
+    assert!(refusal.message().contains("memfd seals"));
+    let fd = std::fs::File::open("/dev/null").expect("descriptor");
+    let refusal = read_invocation(operation, &fd).expect_err("no unverifiable input");
+    assert!(refusal.message().contains("memfd seals"));
+    for word in ["_door-agent", "_door-consumer"] {
+        let mut error = Vec::new();
+        assert_ne!(crate::door_entry::entry(&[word.into()], &mut error), 0);
+        assert!(String::from_utf8_lossy(&error).contains("requires Linux"));
+    }
+}
+
 /// ´claim:loophome:door-frame-refuses-registry-override´
 /// ´test:unit:door-frame-refuses-registry-override´
 #[test]
@@ -269,8 +289,10 @@ fn door_frame_refuses_registry_override() {
 }
 
 fn override_child(value: &str) -> (std::process::ExitStatus, String) {
+    #[cfg(not(target_os = "macos"))]
     let mut output = File::from(memfd_create("door-frame-output", MFdFlags::MFD_CLOEXEC).unwrap());
-    let mut child = Command::new(std::env::current_exe().expect("door frame test executable"))
+    let mut command = Command::new(std::env::current_exe().expect("door frame test executable"));
+    command
         .args([
             "--exact",
             "door_frame::tests::door_frame_refuses_registry_override",
@@ -278,11 +300,14 @@ fn override_child(value: &str) -> (std::process::ExitStatus, String) {
         ])
         .env("LOOP_HOME_DOOR_OVERRIDE_CHILD", "1")
         .env("ENTER_LOOP_REGISTRY", value)
-        .stdin(Stdio::null())
+        .stdin(Stdio::null());
+    #[cfg(not(target_os = "macos"))]
+    command
         .stdout(output.try_clone().unwrap())
-        .stderr(output.try_clone().unwrap())
-        .spawn()
-        .unwrap();
+        .stderr(output.try_clone().unwrap());
+    #[cfg(target_os = "macos")]
+    command.stdout(Stdio::piped());
+    let mut child = command.spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
@@ -295,7 +320,10 @@ fn override_child(value: &str) -> (std::process::ExitStatus, String) {
         }
         std::thread::sleep(Duration::from_millis(10));
     };
+    #[cfg(not(target_os = "macos"))]
     output.rewind().unwrap();
+    #[cfg(target_os = "macos")]
+    let output = child.stdout.take().unwrap();
     let mut text = String::new();
     output.take(65_536).read_to_string(&mut text).unwrap();
     (status, text)

@@ -2,12 +2,32 @@
 
 use super::journal::{MailError, Result};
 use std::fs::File;
+#[cfg(not(target_os = "macos"))]
 use std::io;
+#[cfg(not(target_os = "macos"))]
 use std::os::fd::AsRawFd as _;
 
 const XATTR: &[u8] = b"system.posix_acl_access\0";
 const UNDEFINED: u32 = u32::MAX;
 
+// A similarly named Darwin extended attribute would not enforce a POSIX ACL.
+pub(super) const fn require_supported() -> Result<()> {
+    if cfg!(target_os = "macos") {
+        return Err(MailError::Invalid(
+            "unsafe-storage: mail requires Linux POSIX ACL enforcement",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+const fn read_attribute(_file: &impl std::os::fd::AsRawFd, _attribute: &[u8]) -> Result<Vec<u8>> {
+    Err(MailError::Invalid(
+        "unsafe-storage: Linux POSIX ACL inspection unavailable on macOS",
+    ))
+}
+
+#[cfg(not(target_os = "macos"))]
 #[allow(unsafe_code)]
 fn read_attribute(file: &impl std::os::fd::AsRawFd, attribute: &[u8]) -> Result<Vec<u8>> {
     let mut bytes = vec![0_u8; 4096];
@@ -39,6 +59,12 @@ fn read_attribute(file: &impl std::os::fd::AsRawFd, attribute: &[u8]) -> Result<
     Ok(bytes)
 }
 
+#[cfg(target_os = "macos")]
+const fn read(file: &impl std::os::fd::AsRawFd) -> Result<Vec<u8>> {
+    read_attribute(file, XATTR)
+}
+
+#[cfg(not(target_os = "macos"))]
 fn read(file: &impl std::os::fd::AsRawFd) -> Result<Vec<u8>> {
     read_attribute(file, XATTR)
 }
@@ -239,27 +265,13 @@ pub(super) fn submission_grant_present(file: &File, service: u32) -> Result<bool
 ///
 /// # Errors
 /// Refuses an unsupported filesystem or insufficient ownership privileges.
-#[allow(unsafe_code)]
 pub fn install(file: &File, service: u32, directory: bool) -> Result<()> {
     let bytes = entries(
         if directory { 7 } else { 6 },
         service,
         if directory { 1 } else { 4 },
     );
-    // The file descriptor and both buffers remain live for the syscall.
-    if unsafe {
-        libc::fsetxattr(
-            file.as_raw_fd(),
-            XATTR.as_ptr().cast(),
-            bytes.as_ptr().cast(),
-            bytes.len(),
-            0,
-        )
-    } != 0
-    {
-        return Err(io::Error::last_os_error().into());
-    }
-    file.sync_all()?;
+    write_acl(file, XATTR, &bytes)?;
     verify(file, service, directory)
 }
 
@@ -365,6 +377,12 @@ pub fn copy_private_read(previous: &File, replacement: &File) -> Result<()> {
     }
 }
 
+#[cfg(target_os = "macos")]
+const fn write_acl(_file: &File, _attribute: &[u8], _bytes: &[u8]) -> Result<()> {
+    require_supported()
+}
+
+#[cfg(not(target_os = "macos"))]
 #[allow(unsafe_code)]
 fn write_acl(file: &File, attribute: &[u8], bytes: &[u8]) -> Result<()> {
     // Both buffers are live and attribute is a NUL-terminated constant.
@@ -500,7 +518,13 @@ pub(super) fn base_mode(file: &File) -> Result<u32> {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(super) const fn remove_grants(_file: &File) -> Result<()> {
+    require_supported()
+}
+
 /// Remove inherited and named grants before terminal service custody.
+#[cfg(not(target_os = "macos"))]
 #[allow(unsafe_code)]
 pub(super) fn remove_grants(file: &File) -> Result<()> {
     for attribute in [XATTR, b"system.posix_acl_default\0".as_slice()] {
@@ -518,10 +542,13 @@ pub(super) fn remove_grants(file: &File) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    use std::os::unix::fs::MetadataExt as _;
+    #[cfg(not(target_os = "macos"))]
+    use std::os::unix::fs::PermissionsExt as _;
 
     /// ´claim:loophome:mail-ancestor-verification-never-repairs-drift´
     /// ´test:unit:mail-ancestor-verification-never-repairs-drift´
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn mail_ancestor_verification_never_repairs_drift() {
         let path = std::env::temp_dir().join(format!("mail-ancestor-{}", std::process::id()));
@@ -550,6 +577,24 @@ mod tests {
             (before.ctime(), before.ctime_nsec(), before.mode()),
             (after.ctime(), after.ctime_nsec(), after.mode())
         );
+        std::fs::remove_dir(path).expect("cleanup");
+    }
+
+    /// ´test:unit:darwin-refuses-linux-acl-provisioning´
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn darwin_refuses_linux_acl_provisioning() {
+        let path = std::env::temp_dir().join(format!("mail-ancestor-{}", std::process::id()));
+        std::fs::create_dir(&path).expect("fixture");
+        let parent = File::open(&path).expect("fixture parent");
+        let before = parent.metadata().expect("metadata").mode();
+        assert!(verify(&parent, 1234, true).is_err());
+        assert!(node_no_acl(&parent).is_err());
+        assert!(install(&parent, 1234, true).is_err());
+        assert!(remove_grants(&parent).is_err());
+        assert!(super::super::provision::tree(&parent, "mail", 1234, 2345, 3456).is_err());
+        assert!(!path.join("mail").exists());
+        assert_eq!(parent.metadata().expect("unchanged").mode(), before);
         std::fs::remove_dir(path).expect("cleanup");
     }
 }

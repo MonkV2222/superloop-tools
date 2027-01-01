@@ -1,11 +1,14 @@
 //! Observation command routing and metadata publication.
+#[cfg(not(target_os = "macos"))]
 use crate::{Envelope, identity, launch::entry, observe, process, receipt, record};
 
 use clap::{Parser, Subcommand};
+#[cfg(not(target_os = "macos"))]
 use record::Result;
 use std::io::{self, IsTerminal as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
+#[cfg(not(target_os = "macos"))]
 use std::time::Instant;
 use superloop_machine_output::{ControlPlaneRecord, ExitClass, emit_control_plane_record};
 
@@ -84,6 +87,9 @@ pub fn main() -> ExitCode {
 }
 
 fn diagnostic(class: &'static str, exit: ExitClass) -> ExitCode {
+    #[cfg(target_os = "macos")]
+    let _ignored = emit_control_plane_record(&ControlPlaneRecord::diagnostic(PROGRAM, class));
+    #[cfg(not(target_os = "macos"))]
     let _ignored = emit_control_plane_record(&ControlPlaneRecord::diagnostic(
         PROGRAM,
         &entry::failure_message(class),
@@ -92,9 +98,11 @@ fn diagnostic(class: &'static str, exit: ExitClass) -> ExitCode {
 }
 
 fn run() -> ExitCode {
+    #[cfg(not(target_os = "macos"))]
     if let Err(class) = process::initialize() {
         return diagnostic(class, ExitClass::Failure);
     }
+    #[cfg(not(target_os = "macos"))]
     let start = Instant::now();
     let cli = match superloop_machine_output::parse_args_from::<Cli, _, _>(std::env::args_os()) {
         Ok(cli) => cli,
@@ -110,12 +118,21 @@ fn run() -> ExitCode {
         let _ignored = emit_control_plane_record(&ControlPlaneRecord::tty_refusal(PROGRAM));
         return ExitClass::Usage.exit_code();
     }
-    match execute(&cli.command, start) {
-        Ok(()) => ExitClass::Success.exit_code(),
-        Err(class) => diagnostic(class, ExitClass::Failure),
+    #[cfg(target_os = "macos")]
+    {
+        drop(cli);
+        crate::unsupported(PROGRAM)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        match execute(&cli.command, start) {
+            Ok(()) => ExitClass::Success.exit_code(),
+            Err(class) => diagnostic(class, ExitClass::Failure),
+        }
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn launcher(command: &Command) -> Option<(entry::Command, &std::path::Path, &str)> {
     match command {
         Command::CalibrationRun {
@@ -135,6 +152,7 @@ fn launcher(command: &Command) -> Option<(entry::Command, &std::path::Path, &str
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn execute(command: &Command, start: Instant) -> Result<()> {
     let launch = launcher(command);
     if let Some((operation, parameters, case)) = launch {
@@ -155,6 +173,7 @@ fn execute(command: &Command, start: Instant) -> Result<()> {
     }
     execute_observation(command, start)
 }
+#[cfg(not(target_os = "macos"))]
 fn execute_observation(command: &Command, start: Instant) -> Result<()> {
     let (Command::LengthObserve {
         parameters,
@@ -228,6 +247,7 @@ fn execute_observation(command: &Command, start: Instant) -> Result<()> {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn publish(
     label: &'static str,
     outcome: &'static str,
@@ -252,6 +272,7 @@ fn publish(
     superloop_machine_output::emit_result(&envelope).map_err(|_| "output-write")
 }
 
+#[cfg(not(target_os = "macos"))]
 #[cfg(test)]
 mod launch_routing_tests {
     use super::*;
