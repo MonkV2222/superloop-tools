@@ -829,6 +829,8 @@ fn identity_and_launch_records_are_byte_stable() {
     }
 }
 
+/// The shell runs the configured hook with just the pre-tool-use argument even when its path contains quotes and a dollar sign, and launch refuses a relative path before starting a command.
+///
 /// ´claim:worker:configured-hook-registration-quotes-path-and-refuses-relative-path´
 /// ´test:crate:configured-hook-registration-quotes-path-and-refuses-relative-path´
 #[test]
@@ -1037,6 +1039,8 @@ fn the_row_records_the_runners_rev_parse_not_the_argument() {
     assert_ne!(rows[0].commit, "c0ffee");
 }
 
+/// An empty run table does not free a UID that another harness still holds in the mail records.
+///
 /// ´claim:runworker:mail-uid-history-outlives-the-run-table´
 /// ´test:crate:prepare-retains-mail-uid-history-after-the-run-table-is-empty´
 #[test]
@@ -1091,6 +1095,8 @@ fn prepare_retains_mail_uid_history_after_the_run_table_is_empty() {
     assert!(receipt.exists());
 }
 
+/// When the mail reservation fails, it is the only command the runner sees and one row remains for the operator to close.
+///
 /// ´claim:runworker:birth-reservation-precedes-worker-home-effects´
 /// ´test:crate:failed-mail-reservation-does-not-create-or-remove-a-worker-home´
 #[test]
@@ -2053,6 +2059,8 @@ fn mail_address_boundaries_are_unambiguous() {
     }
 }
 
+/// A failed home transfer keeps the UID out of the next lane, and failed mail retirement keeps the original row for another close.
+///
 /// ´claim:runworker:close-releases-the-row-only-after-mail-retirement´
 /// ´test:crate:close-releases-the-row-only-after-mail-retirement´
 #[test]
@@ -2068,6 +2076,40 @@ fn close_releases_the_row_only_after_mail_retirement() {
     )
     .expect("prepared");
     let close = parse_invocation(["close", "alpha", "rw1"]).expect("close grammar");
+    let prepared = table::read_rows(&fixture.table()).expect("prepared row");
+    assert_eq!(prepared.len(), 1);
+    runner.statuses.push_back(2);
+    let error = execute(&close, &fixture.environment(), &mut runner, &mut Vec::new())
+        .expect_err("home transfer failed");
+    assert_eq!(error.message(), "mail-birth-retire-home exited 2");
+    assert_eq!(table::read_rows(&fixture.table()).expect("held"), prepared);
+
+    let mut other = fixture.prepare_arguments();
+    other[2] = String::from("rw2");
+    let next = parse_invocation(other).expect("second lane");
+    let mut second = FakeNamespace::head("abc123\n");
+    execute(&next, &fixture.environment(), &mut second, &mut Vec::new()).expect("second lane");
+    let rows = table::read_rows(&fixture.table()).expect("both lanes");
+    assert_eq!(rows.len(), 2);
+    assert_ne!(rows[1].uid, prepared[0].uid);
+    let cleanup = parse_invocation(["close", "alpha", "rw2"]).expect("second close");
+    execute(
+        &cleanup,
+        &fixture.environment(),
+        &mut second,
+        &mut Vec::new(),
+    )
+    .expect("close rw2");
+
+    runner.statuses.extend([0, 2]);
+    let error = execute(&close, &fixture.environment(), &mut runner, &mut Vec::new())
+        .expect_err("mail retirement failed");
+    assert_eq!(error.message(), "mail-birth-retire exited 2");
+    assert_eq!(
+        table::read_rows(&fixture.table()).expect("retained"),
+        prepared
+    );
+
     let mut output = Vec::new();
     execute(&close, &fixture.environment(), &mut runner, &mut output).expect("retired");
     assert_eq!(
@@ -2085,6 +2127,8 @@ fn close_releases_the_row_only_after_mail_retirement() {
     );
 }
 
+/// Preparing the same lane again can reuse its UID, but it gets a new claim and a new mail reservation.
+///
 /// ´claim:runworker:close-and-reprepare-reserve-distinct-worker-birth-names´
 /// ´test:crate:close-and-reprepare-reserve-distinct-worker-birth-names´
 #[test]
@@ -2133,6 +2177,8 @@ fn close_and_reprepare_reserve_distinct_worker_birth_names() {
     assert_eq!(retired.argv[retired.argv.len() - 3], names[0]);
 }
 
+/// With the lifetime lock held by the fixture, close reports the lane as busy and keeps its row.
+///
 /// ´claim:runworker:close-serializes-with-the-whole-launch-lifetime´
 /// ´test:crate:close-serializes-with-the-whole-launch-lifetime´
 #[test]
@@ -2160,6 +2206,8 @@ fn close_serializes_with_the_whole_launch_lifetime() {
     );
 }
 
+/// Launch and watch both direct the operator to migrate an old worker home before either starts a command.
+///
 /// ´claim:runworker:launch-and-watch-refuse-legacy-execution-homes´
 /// ´test:crate:launch-and-watch-refuse-legacy-execution-homes´
 #[test]

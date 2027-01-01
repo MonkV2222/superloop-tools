@@ -337,7 +337,7 @@ impl Store {
 
 fn rubric_ancestor(
     uid: u32,
-    mode: u32,
+    mode: libc::mode_t,
     owner: &loop_home::ancestor::Owners,
     loop_owner: &loop_home::ancestor::Owners,
 ) -> Result<(), LaneError> {
@@ -371,12 +371,7 @@ fn rubric_file(path: &Path, owner: u32, loop_uid: u32) -> Result<OwnedFd, LaneEr
     .map_err(|error| problem("door-rubric-unavailable", error.to_string()))?;
     let root =
         fstat(&parent).map_err(|error| problem("door-rubric-unavailable", error.to_string()))?;
-    rubric_ancestor(
-        root.st_uid,
-        crate::mode_bits(root.st_mode),
-        &owners,
-        &loop_owners,
-    )?;
+    rubric_ancestor(root.st_uid, root.st_mode, &owners, &loop_owners)?;
     let relative = path
         .strip_prefix("/")
         .map_err(|error| problem("door-rubric-unavailable", error.to_string()))?;
@@ -406,12 +401,7 @@ fn rubric_file(path: &Path, owner: u32, loop_uid: u32) -> Result<OwnedFd, LaneEr
         }
         let stat =
             fstat(&fd).map_err(|error| problem("door-rubric-unavailable", error.to_string()))?;
-        rubric_ancestor(
-            stat.st_uid,
-            crate::mode_bits(stat.st_mode),
-            &owners,
-            &loop_owners,
-        )?;
+        rubric_ancestor(stat.st_uid, stat.st_mode, &owners, &loop_owners)?;
         parent = fd;
     }
     Err(problem("door-rubric-unavailable", "rubric file is absent"))

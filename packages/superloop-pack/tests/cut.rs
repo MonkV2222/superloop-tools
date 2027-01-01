@@ -208,10 +208,17 @@ publish = false
 license-file = "LICENSE-CODE"
 
 [workspace.dependencies]
+# Keep tracing.
 tracing = "0.1"
+# Keep tempfile.
 tempfile = { version = "3" }
-beta_workspace = { path = "packages/beta", package = "beta" }
+# Omit this reason too.
 unused = { path = "packages/unrelated" }
+
+# Keep beta.
+beta_workspace = { path = "packages/beta", package = "beta", features = [
+] }
+# Omit this trailer.
 
 [workspace.lints.rust]
 warnings = "deny"
@@ -470,8 +477,11 @@ fn assert_shared_cargo(first: &Path) {
         .as_table()
         .expect("retained dependencies");
     assert_eq!(dependencies.len(), 3);
-    assert!(cargo.contains("beta_workspace = { path = \"packages/beta\", package = \"beta\" }\n"));
-    assert!(cargo.contains("tempfile = { version = \"3\" }\n"));
+    assert!(cargo.contains("\n\n# Keep beta.\nbeta_workspace = { path = \"packages/beta\", package = \"beta\", features = [\n] }\n"));
+    assert!(!cargo.contains("# Omit this trailer."));
+    assert!(cargo.contains("# Keep tempfile.\ntempfile = { version = \"3\" }\n"));
+    assert!(cargo.contains("# Keep tracing.\ntracing = \"0.1\"\n"));
+    assert!(!cargo.contains("# Omit this reason too."));
     for name in ["tracing", "tempfile", "beta_workspace"] {
         assert!(dependencies.contains_key(name), "missing {name}");
     }
@@ -489,7 +499,7 @@ fn assert_shared_provenance(source: &Path, first: &Path, second: &Path) {
     let provenance = fs::read_to_string(first.join("docs/shared-library-provenance.toml"))
         .expect("generated provenance");
     let expected = format!(
-        "# This records the source of this tree; it is not a signature. Verify that the signed tools tag named by `tools_tag` resolves to `source_commit`.\ntools_tag = \"v0.18.0\"\nsource_commit = \"{}\"\nsource_tree = \"{}\"\nsource_manifest_path = \"public-set.shared.toml\"\nsource_manifest_blob = \"{}\"\nprojection_definition = \"superloop-pack/shared-projection/1\"\n",
+        "# This records the source of this tree; it is not a signature. Verify that the signed tools tag named by `tools_tag` resolves to `source_commit`.\ntools_tag = \"v0.18.0\"\nsource_commit = \"{}\"\nsource_tree = \"{}\"\nsource_manifest_path = \"public-set.shared.toml\"\nsource_manifest_blob = \"{}\"\nprojection_definition = \"superloop-pack/shared-projection/2\"\n",
         git(source, &["rev-parse", "HEAD"]),
         git(source, &["rev-parse", "HEAD^{tree}"]),
         git(source, &["rev-parse", "HEAD:public-set.shared.toml"]),

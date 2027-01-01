@@ -1270,6 +1270,8 @@ fn entered_state(
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A preview leaves the receipts directory absent if missing and preserves ownership, permissions and change time if it finds drift.
+    ///
     /// ´claim:loophome:birth-preview-never-ensures-missing-or-drifted-receipts´
     /// ´test:unit:birth-preview-never-ensures-missing-or-drifted-receipts´
     #[test]
@@ -1304,23 +1306,37 @@ mod tests {
         std::fs::remove_dir_all(root).expect("cleanup");
     }
 
+    /// Refusal leaves the evidence in place. Sealing moves it to private custody while the receipt still reserves the UID.
+    ///
     /// ´claim:loophome:closed-execution-home-is-sealed-before-uid-release´
     /// ´test:unit:closed-execution-home-is-sealed-before-uid-release´
     #[test]
     fn closed_execution_home_is_sealed_before_uid_release() {
-        let root =
-            std::env::temp_dir().join(format!("execution-retirement-{}", std::process::id()));
-        std::fs::create_dir(&root).expect("fixture");
-        let parent = File::open(&root).expect("parent");
+        let fixture = Fixture::new();
+        let root = &fixture.loop_home;
+        let parent = File::open(root).expect("parent");
         let owner = Uid::effective().as_raw();
         let group = Gid::effective().as_raw();
         let (homes, _) =
             provision::directory(&parent, "worker-homes", owner, group, 0o710).expect("homes");
-        let (lane, _) = provision::directory(&homes, "lane", owner, group, 0o750).expect("lane");
+        let (lane, _) = provision::directory(&homes, "lane", owner, group, 0o755).expect("lane");
         std::fs::write(root.join("worker-homes/lane/evidence"), [0, 255]).expect("retained bytes");
+        let identity = Identity::for_reservation(3000, "worker-run:lane:3000:1".into());
+        receipt(&fixture.receipts(), &identity).expect("live reservation");
+        archive_execution(&parent, "lane", &identity, owner).expect_err("unsafe home");
+        assert_eq!(
+            fs::read(root.join("worker-homes/lane/evidence")).expect("evidence after refusal"),
+            [0, 255]
+        );
+        lane.set_permissions(fs::Permissions::from_mode(0o750))
+            .expect("restore home mode");
         drop(lane);
-        let identity = Identity::for_reservation(owner, "worker-run:lane:1:1".into());
         archive_execution(&parent, "lane", &identity, owner).expect("retirement");
+        assert!(
+            reserved_uids(&fixture.root, "alpha")
+                .expect("reservation after sealing")
+                .contains(&identity.uid)
+        );
         archive_execution(&parent, "lane", &identity, owner).expect("retry");
         let retained = root.join(".worker-history").join(&identity.name);
         assert_eq!(
@@ -1334,9 +1350,10 @@ mod tests {
         assert!(!root.join("worker-homes/lane").exists());
         provision::directory(&homes, "lane", owner, group, 0o750).expect("next preparation");
         assert!(archive_execution(&parent, "lane", &identity, owner).is_err());
-        std::fs::remove_dir_all(root).expect("cleanup");
     }
 
+    /// A second retirement succeeds, but a new reservation for that retired identity tells the operator the worker has already retired.
+    ///
     /// ´claim:loophome:retired-birth-collision-names-the-refusal´
     /// ´test:unit:retired-birth-collision-names-the-refusal´
     #[test]
@@ -1399,6 +1416,8 @@ mod tests {
         }
     }
 
+    /// Before a loop gets a storage directory, its worker history holds no UID in reserve.
+    ///
     /// # Panics
     /// Panics if host preflight requires loop storage before any lifetime exists.
     /// ´claim:loophome:worker-uid-history-admits-unprovisioned-storage´
@@ -1414,6 +1433,8 @@ mod tests {
         );
     }
 
+    /// A receipt alone reserves a worker UID before a run table or worker directory exists.
+    ///
     /// ´claim:loophome:worker-uid-history-survives-before-any-run-table-or-worker-home´
     /// ´test:unit:worker-uid-history-survives-before-any-run-table-or-worker-home´
     #[test]
@@ -1439,6 +1460,8 @@ mod tests {
         assert!(!fixture.loop_home.join("workers").exists());
     }
 
+    /// Once a loop has worker history, a missing or empty receipt store stops allocation instead of freeing the recorded identities.
+    ///
     /// ´claim:loophome:worker-history-loss-never-releases-a-provisioned-identity´
     /// ´test:unit:worker-history-loss-never-releases-a-provisioned-identity´
     #[test]
@@ -1456,6 +1479,8 @@ mod tests {
         assert!(reserved_uids(&fixture.root, "alpha").is_err());
     }
 
+    /// A receipt readable by others stops UID lookup, and the same name cannot take a second UID even after its permissions are restored.
+    ///
     /// ´claim:loophome:worker-history-rejects-widened-and-duplicate-bindings´
     /// ´test:unit:worker-history-rejects-widened-and-duplicate-bindings´
     #[test]
@@ -1494,6 +1519,8 @@ mod tests {
         )
         .expect_err("name receipt cannot be replaced");
     }
+    /// Retirement frees the number for a new lifetime while keeping the old name and receipt alongside the new one.
+    ///
     /// ´claim:loophome:retirement-releases-only-terminal-receipts-and-retains-names´
     /// ´test:unit:retirement-releases-only-terminal-receipts-and-retains-names´
     #[test]
@@ -1530,6 +1557,8 @@ mod tests {
         );
     }
 
+    /// The service can take custody twice and leave the directory private with no outbox grant for the next worker.
+    ///
     /// ´claim:loophome:terminal-custody-revokes-reusable-group-and-actor-grants´
     /// ´test:unit:terminal-custody-revokes-reusable-group-and-actor-grants´
     #[test]
@@ -1545,6 +1574,8 @@ mod tests {
         take_custody(&folder, service).expect("interruption retry");
     }
 
+    /// A worker’s real, effective, saved or filesystem UID alone blocks retirement until the process gives it up or disappears.
+    ///
     /// ´claim:loophome:retirement-refuses-processes-retaining-any-worker-uid´
     /// ´test:unit:retirement-refuses-processes-retaining-any-worker-uid´
     #[test]
@@ -1552,8 +1583,16 @@ mod tests {
         let fixture = Fixture::new();
         let process = fixture.root.join("123");
         fs::create_dir(&process).expect("process");
-        fs::write(process.join("status"), "Uid:\t1000\t3000\t1000\t1000\n").expect("status");
-        assert!(worker_quiet(&fixture.root, 3000).is_err());
+        for slot in 0..4 {
+            let mut ids = ["1000"; 4];
+            ids[slot] = "3000";
+            let status = format!("Uid:\t{}\n", ids.join("\t"));
+            fs::write(process.join("status"), status).expect("status");
+            assert!(
+                worker_quiet(&fixture.root, 3000).is_err(),
+                "worker UID in slot {slot} must block retirement"
+            );
+        }
         fs::write(process.join("status"), "Uid:\t1000\t1000\t1000\t1000\n").expect("released");
         worker_quiet(&fixture.root, 3000).expect("quiet UID");
         std::os::unix::fs::symlink(fixture.root.join("gone"), fixture.root.join("124"))
@@ -1561,6 +1600,8 @@ mod tests {
         worker_quiet(&fixture.root, 3000).expect("vanished process is absent from census");
     }
 
+    /// A receipt at the size limit remains readable and one more space produces an oversize error.
+    ///
     /// ´claim:loophome:receipt-reads-stop-at-the-implementation-bound´
     /// ´test:unit:receipt-reads-stop-at-the-implementation-bound´
     #[test]
@@ -1591,6 +1632,8 @@ mod tests {
         );
     }
 
+    /// An old execution home under workers prompts the operator to move it to worker-homes.
+    ///
     /// ´claim:loophome:legacy-worker-layout-names-its-required-relocation´
     /// ´test:unit:legacy-worker-layout-names-its-required-relocation´
     #[test]
@@ -1604,6 +1647,8 @@ mod tests {
         ));
     }
 
+    /// A valid account name too long for a mailbox component produces an unavailable endpoint error and remains a valid registry name.
+    ///
     /// ´claim:loophome:unrepresentable-worker-endpoints-do-not-change-name-grammar´
     /// ´test:unit:unrepresentable-worker-endpoints-do-not-change-name-grammar´
     #[test]

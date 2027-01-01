@@ -28,6 +28,8 @@ fn refused(action: &str, loop_name: &str, input: &Value, rule: &str) {
     assert_eq!(refusal["rule"], rule, "{refusal}");
 }
 
+/// A status request with schema 2 for the fixture loop gets a format error before any custody error.
+///
 /// ´claim:command:direct-command-unknown-envelope-refuses-before-identity-lookup´
 /// ´test:integration:direct-command-unknown-envelope-refuses-before-identity-lookup´
 #[test]
@@ -40,6 +42,8 @@ fn direct_command_unknown_envelope_refuses_before_identity_lookup() {
     );
 }
 
+/// With a caller-supplied home, a valid status request for a loop named differently from the caller’s account draws a custody refusal.
+///
 /// ´claim:command:direct-command-caller-environment-cannot-select-loop-identity´
 /// ´test:integration:direct-command-caller-environment-cannot-select-loop-identity´
 #[test]

@@ -604,6 +604,8 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::{PermissionsExt as _, symlink};
+    /// After any interrupted move or reversal, a retry restores the worker’s bytes and the matching run table, and a started rollback rules out another forward move.
+    ///
     /// ´claim:loophome:legacy-worker-relocation-restarts-every-closure-boundary´
     /// ´test:unit:legacy-worker-relocation-restarts-every-closure-boundary´
     #[test]
@@ -696,6 +698,8 @@ mod tests {
             fs::remove_dir_all(root).expect("cleanup");
         }
     }
+    /// Undoing two moves in reverse order twice brings back the original run table exactly and leaves no new homes directory.
+    ///
     /// ´claim:loophome:legacy-relocation-reverse-order-retry-preserves-all-table-bindings´
     /// ´test:unit:legacy-relocation-reverse-order-retry-preserves-all-table-bindings´
     #[test]

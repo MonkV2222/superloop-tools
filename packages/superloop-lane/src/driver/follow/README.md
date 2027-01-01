@@ -41,6 +41,8 @@ An unreadable mtime fails open and serves the delta. An mtime in the future has 
 
 The first record of every successful document has these fields in this order. It is sampled once immediately before publication, so a reader can decide whether the driver is present, how fresh the event source is, how far the step has progressed, and whether the report has settled without inferring state from an empty round.
 
+`lane-lifecycle` writes the monitor sidecar for `superloop-lane`. The lane saves the feed offset after consumption. On resume, `lane-lifecycle` archives the offset with the previous step.
+
 |Field|Meaning and reason|
 |-----|------------------|
 |`kind`|Always `state`, identifying the first record.|

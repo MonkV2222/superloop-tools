@@ -108,7 +108,7 @@ fn staged_writer_does_not_block_published_executable() {
 #[test]
 fn publication_checks_bytes_mode_and_rewrite_identity() {
     let directory = tempfile::tempdir().expect("fixture directory");
-    let destination = directory.path().join("fixture = target");
+    let destination = directory.path().join("fixture name=example");
     publish_new(&destination, b"first", 0o700).expect("fresh publication");
     assert_eq!(fs::read(&destination).expect("fresh bytes"), b"first");
     assert_eq!(
@@ -146,6 +146,12 @@ fn publication_checks_bytes_mode_and_rewrite_identity() {
             & 0o777,
         0o500
     );
+
+    modify_existing(&destination, b"short", 0o500).expect("shorten owner read-only executable");
+    assert_eq!(fs::read(&destination).expect("shortened bytes"), b"short");
+    let rewritten = regular_metadata(&destination).expect("rewritten fixture");
+    assert_eq!(identity(&rewritten), before);
+    assert_eq!(rewritten.permissions().mode() & 0o7777, 0o500);
 
     // A shorter rewrite must truncate the previous contents, even after
     // the previous publication removed the owner's write permission.

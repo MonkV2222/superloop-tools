@@ -6,6 +6,8 @@ This directory contains workstation-prepared, owner-installed artifacts for the 
 
 `steward-spool-append` accepts only `from=user` events and writes one tab-delimited line to the root-owned spool: stable case identifier, absolute source folder, relative file, event SHA, classification, and first-seen UTC timestamp. The identifier is the full SHA-256 of the source folder, relative file, event SHA, and classification; replaying an unchanged event is therefore a locked no-op. The spool is appended and synchronized before success is returned.
 
+`steward-spool-append` appends cases to the pending spool. `steward-runner` reads it and subtracts cases with durable dispositions before assembling the next batch.
+
 `steward-runner` runs only as the dedicated non-root, non-owner `superloop-steward` identity. It locks against overlap, subtracts the steward-owned disposition ledger, checks pending source visibility, and gives the visible batch plus the installed charter to `claude --print`. Tests replace only the executable through `STEWARD_CLAUDE_COMMAND`. For every case the CLI installs the exact case-named administrative disposition requested in the batch and emits a tab-delimited `STEWARD-DISPOSITION` marker carrying the case id, absolute path, and full digest.
 
 The disposition digest must be classified by its trust boundary under (`rule:digests:full-digest-justification`): a marker and file supplied by the same agent do not independently authenticate its action. The existing marker reader requires the full representation; changing it is protocol work.

@@ -206,6 +206,8 @@ pub fn plan(owner: &Path, client: &Path, work: &Path, run: &Path) -> Result<View
 
 #[cfg(test)]
 mod tests {
+    /// A worker can use its own lane and retained work, while requests for another loop’s lane, shared cache or keys are refused.
+    ///
     /// # Panics
     /// Panics if a broad grant succeeds or a registered checkout fails.
     /// ´claim:loophome:worker-view-rejects-overlapping-grants´

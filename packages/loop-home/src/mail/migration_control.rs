@@ -271,6 +271,8 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::PermissionsExt as _;
+    /// The operator gets the reviewed controller’s reply and an action record, while changed bytes at the same path stop a new action before recording it.
+    ///
     /// ´claim:loophome:migration-controller-executes-only-the-reviewed-inode-and-retains-output´
     /// ´test:unit:migration-controller-executes-only-the-reviewed-inode-and-retains-output´
     #[test]

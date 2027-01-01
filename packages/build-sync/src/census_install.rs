@@ -1,7 +1,8 @@
-//! Compare migration maps and configured native destinations with the ledger.
+//! Check staged destinations and retain the map comparison for document repositories.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -175,17 +176,24 @@ fn documents(
     root: &Path,
     documents: &[String],
     installed: &[Value],
+    native_only: bool,
     findings: &mut Vec<String>,
 ) -> Result<()> {
+    let manifest = root.join("public-set.toml");
+    let source = if manifest.exists() {
+        Some(fs::read_to_string(manifest).map_err(|error| error.to_string())?)
+    } else {
+        None
+    };
+    let profile = source
+        .as_deref()
+        .map(superloop_publication_profile::Manifest::parse)
+        .transpose()?;
     for document in documents {
         let document = document.as_str();
-        let public = root.join("public-set.toml").exists()
-            && superloop_publication_profile::Manifest::parse(
-                &fs::read_to_string(root.join("public-set.toml"))
-                    .map_err(|error| error.to_string())?,
-            )?
-            .classify_one(document)
-                == Some(true);
+        let public = profile
+            .as_ref()
+            .map_or(native_only, |set| set.classify_one(document) == Some(true));
         if !installed.iter().any(|row| {
             row["route"] == "map"
                 && row["target"]["kind"] == "copy"
@@ -219,7 +227,34 @@ fn enabled(row: &Value, options: &Value) -> Result<bool> {
         .ok_or_else(|| format!("installation requires Boolean Meson option: {name}"))
 }
 
-pub fn inventory(
+fn native_inventory(
+    root: &Path,
+    build: &Path,
+    installed: &Value,
+    measured: &mut Vec<Value>,
+    findings: &mut Vec<String>,
+) -> Result<()> {
+    for (source, destination) in installed
+        .as_object()
+        .ok_or("Meson installed object missing")?
+    {
+        let path = Path::new(source);
+        let source = if let Ok(relative) = path.strip_prefix(build) {
+            format!("build:{}", relative.display())
+        } else if let Ok(relative) = path.strip_prefix(root) {
+            format!("source:{}", relative.display())
+        } else {
+            findings.push(format!(
+                "native install source outside source and build roots: {source}"
+            ));
+            continue;
+        };
+        measured.push(json!({"route":"native","source":source,"destination":destination}));
+    }
+    Ok(())
+}
+
+pub(crate) fn inventory(
     root: &Path,
     configured_ledger: &Path,
     ledger: &[Value],
@@ -240,26 +275,10 @@ pub fn inventory(
     let declared_documents = document_paths(&build, &roots)?;
     let installed = read_json(&build.join("meson-info/intro-installed.json"))?;
     let options = read_json(&build.join("meson-info/intro-buildoptions.json"))?;
-    for (source, destination) in installed
-        .as_object()
-        .ok_or("Meson installed object missing")?
-    {
-        let path = Path::new(source);
-        let source = if let Ok(relative) = path.strip_prefix(&build) {
-            format!("build:{}", relative.display())
-        } else if let Ok(relative) = path.strip_prefix(root) {
-            format!("source:{}", relative.display())
-        } else {
-            findings.push(format!(
-                "native install source outside source and build roots: {source}"
-            ));
-            continue;
-        };
-        measured.push(json!({"route":"native","source":source,"destination":destination}));
-    }
+    native_inventory(root, &build, &installed, &mut measured, findings)?;
     let home = std::env::var_os("HOME");
     destination_collisions(&measured, home.as_deref().map(Path::new), findings)?;
-    documents(root, &declared_documents, &measured, findings)?;
+    documents(root, &declared_documents, &measured, false, findings)?;
     let mut expected = BTreeMap::new();
     for row in ledger.iter().filter(|row| row["kind"] == "installation") {
         if !enabled(row, &options)? {
@@ -316,44 +335,350 @@ pub fn inventory(
     Ok(measured)
 }
 
-pub fn programs(programs: &[Value], installed: &[Value], findings: &mut Vec<String>) {
-    for program in programs {
-        let class = program["installation_class"].as_str().unwrap_or_default();
-        if class == "build" || class == "infra" {
-            continue;
+type Destinations = BTreeSet<String>;
+
+fn insert_destination(paths: &mut Destinations, name: String) -> Result<()> {
+    if paths.contains(&name) {
+        return Err(format!("duplicate installation destination: {name}"));
+    }
+    paths.insert(name);
+    Ok(())
+}
+
+fn collect_files(root: &Path, directory: &Path, files: &mut Destinations) -> Result<()> {
+    for entry in fs::read_dir(directory).map_err(|error| error.to_string())? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let path = entry.path();
+        if entry
+            .file_type()
+            .map_err(|error| error.to_string())?
+            .is_dir()
+        {
+            collect_files(root, &path, files)?;
+        } else {
+            let path = path.strip_prefix(root).map_err(|error| error.to_string())?;
+            insert_destination(files, format!("/{}", path.display()))?;
         }
-        let output = format!("build:{}", program["output"].as_str().unwrap_or_default());
-        let present = installed.iter().any(|row| {
-            (row["route"] == "native" && row["source"] == output)
-                || (row["route"] == "map"
-                    && row["target"]["kind"] == "build"
-                    && row["target"]["output"] == program["output"])
-                || (row["route"] == "map"
-                    && row["target"]["kind"] == "copy"
-                    && !program["source"].is_null()
-                    && row["target"]["source"] == program["source"])
-        });
-        let pending =
-            program["identity"] == "bin/superloop-lane" && program["pending_install_bite"] == 4;
-        if !present && !pending {
-            findings.push(format!(
-                "program has no installation destination: {}",
-                program["identity"]
-            ));
-        }
-        if present && program.get("pending_install_bite").is_some() {
-            findings.push(format!(
-                "stale pending installation: {}",
-                program["identity"]
-            ));
-        }
+    }
+    Ok(())
+}
+
+fn compare(expected: &Destinations, actual: &Destinations) -> Result<()> {
+    let mut differences = Vec::new();
+    for path in expected.difference(actual) {
+        differences.push(format!("missing installed file: {path}"));
+    }
+    for path in actual.difference(expected) {
+        differences.push(format!("unexpected installed file: {path}"));
+    }
+    if differences.is_empty() {
+        Ok(())
+    } else {
+        Err(differences.join("\n"))
     }
 }
 
+fn reviewed(source: &str, options: &Value, kits: bool) -> Result<Destinations> {
+    let mut expected = Destinations::new();
+    let mut optional = Destinations::new();
+    for line in source.lines() {
+        let (conditional, destination) = line
+            .strip_prefix("server_kits ")
+            .map_or((false, line), |path| (true, path));
+        let path = configured_destination(destination, options)?;
+        if !Path::new(&path).is_absolute()
+            || path
+                .split('/')
+                .skip(1)
+                .any(|part| matches!(part, "" | "." | ".."))
+        {
+            return Err(format!("invalid installed path: {line}"));
+        }
+        let paths = if conditional {
+            &mut optional
+        } else {
+            &mut expected
+        };
+        if !paths.insert(path) {
+            return Err(format!("duplicate installation destination: {line}"));
+        }
+    }
+    for path in optional {
+        if expected.contains(&path) {
+            let name = portable(&path, options)?;
+            return Err(format!("duplicate installation destination: {name}"));
+        }
+        if kits {
+            expected.insert(path);
+        }
+    }
+    Ok(expected)
+}
+
+fn has_option(options: &Value, name: &str) -> bool {
+    options
+        .as_array()
+        .is_some_and(|rows| rows.iter().any(|row| row["name"] == name))
+}
+
+fn portable(path: &str, options: &Value) -> Result<String> {
+    let mut best = (0, path.to_owned());
+    for option in [
+        "bindir",
+        "libexecdir",
+        "datadir",
+        "sysconfdir",
+        "system_unitdir",
+        "prefix",
+    ] {
+        let marker = format!("@{option}@");
+        if !has_option(options, option) {
+            continue;
+        }
+        let directory = configured_destination(&marker, options)?;
+        if let Ok(relative) = Path::new(path).strip_prefix(&directory)
+            && directory.len() > best.0
+        {
+            best = (directory.len(), format!("{marker}/{}", relative.display()));
+        }
+    }
+    Ok(best.1)
+}
+
+fn write_list(
+    build: &Path,
+    list: &Path,
+    actual: &Destinations,
+    options: &Value,
+    kits: bool,
+) -> Result<()> {
+    let plan = read_json(&build.join("meson-info/intro-install_plan.json"))?;
+    let mut lines = Destinations::new();
+    if !kits && list.exists() {
+        let previous = fs::read_to_string(list).map_err(|error| error.to_string())?;
+        lines.extend(
+            previous
+                .lines()
+                .filter(|line| line.starts_with("server_kits "))
+                .map(str::to_owned),
+        );
+    }
+    let mut optional = Destinations::new();
+    for section in plan
+        .as_object()
+        .ok_or("installation plan missing")?
+        .values()
+    {
+        for row in section
+            .as_object()
+            .ok_or("installation group missing")?
+            .values()
+        {
+            if row["tag"]
+                .as_str()
+                .is_some_and(|tag| tag.starts_with("server-"))
+            {
+                let template = text(row, "destination")?.replace(['{', '}'], "@");
+                optional.insert(configured_destination(&template, options)?);
+            }
+        }
+    }
+    for path in actual {
+        let marker = if optional.contains(path) {
+            "server_kits "
+        } else {
+            ""
+        };
+        insert_destination(&mut lines, format!("{marker}{}", portable(path, options)?))?;
+    }
+    let mut contents = lines.into_iter().collect::<Vec<_>>().join("\n");
+    contents.push('\n');
+    compare(&reviewed(&contents, options, kits)?, actual)?;
+    fs::write(list, contents).map_err(|error| error.to_string())
+}
+
+fn staged_files(build: &Path, meson: &Path, options: &Value) -> Result<Destinations> {
+    let stage = tempfile::tempdir_in(build).map_err(|error| error.to_string())?;
+    // Meson opens the uninstall log for writing even with --destdir.
+    let log = build.join("meson-logs/install-log.txt");
+    let saved = stage.path().join("install-log.txt");
+    let had_log = log.try_exists().map_err(|error| error.to_string())?;
+    if had_log {
+        fs::rename(&log, &saved).map_err(|error| error.to_string())?;
+    }
+    let destination = stage.path().join("root");
+    let status = std::process::Command::new(meson)
+        .args(["install", "--no-rebuild", "--quiet", "-C"])
+        .arg(build)
+        .arg("--destdir")
+        .arg(&destination)
+        .status();
+    if had_log {
+        if let Err(error) = fs::rename(&saved, &log) {
+            return Err(format!(
+                "restore install log from {}: {error}",
+                stage.keep().display()
+            ));
+        }
+    } else if log.exists() {
+        fs::remove_file(log).map_err(|error| error.to_string())?;
+    }
+    let status = status.map_err(|error| format!("stage installation: {error}"))?;
+    if !status.success() {
+        return Err(format!("stage installation: {status}"));
+    }
+    let mut actual = Destinations::new();
+    collect_files(&destination, &destination, &mut actual)?;
+    for directory in ["bindir", "libexecdir"] {
+        let marker = format!("@{directory}@");
+        if !has_option(options, directory) {
+            continue;
+        }
+        let base = configured_destination(&marker, options)?;
+        let base = Path::new(&base);
+        let programs = if directory == "bindir" {
+            base.to_owned()
+        } else {
+            base.join("superloop")
+        };
+        for path in &actual {
+            if let Ok(relative) = Path::new(path).strip_prefix(&programs)
+                && fs::metadata(destination.join(path.trim_start_matches('/')))
+                    .map_err(|error| error.to_string())?
+                    .permissions()
+                    .mode()
+                    & 0o111
+                    == 0
+            {
+                return Err(format!(
+                    "installed program lacks execute permission: {marker}/{}",
+                    Path::new(path)
+                        .strip_prefix(base)
+                        .unwrap_or(relative)
+                        .display()
+                ));
+            }
+        }
+    }
+    Ok(actual)
+}
+
+/// Compare a fresh Meson installation with the repository's destination list.
+///
+/// # Errors
+/// Returns an error on an unreadable input, an install failure or a coverage difference.
+pub fn stage(
+    root: &Path,
+    build: &Path,
+    list: &Path,
+    meson: &Path,
+    roots: &[String],
+    write: bool,
+) -> Result<()> {
+    let root = root.canonicalize().map_err(|error| error.to_string())?;
+    let build = build.canonicalize().map_err(|error| error.to_string())?;
+    let root = root.as_path();
+    let build = build.as_path();
+    let options = read_json(&build.join("meson-info/intro-buildoptions.json"))?;
+    let mut kits = false;
+    for option in options.as_array().ok_or("Meson options missing")? {
+        if option["name"] == "loop_registry" && option["value"] != "" {
+            return Err("compare installations with an empty loop_registry".into());
+        }
+        if option["name"] == "server_kits" {
+            kits = option["value"]
+                .as_bool()
+                .ok_or("invalid server_kits option")?;
+        }
+    }
+    let actual = staged_files(build, meson, &options)?;
+    let installed = read_json(&build.join("meson-info/intro-installed.json"))?;
+    let mut findings = Vec::new();
+    let mut measured = Vec::new();
+    native_inventory(root, build, &installed, &mut measured, &mut findings)?;
+    destination_collisions(&measured, None, &mut findings)?;
+    if !roots.is_empty() {
+        let selected = document_paths(build, roots)?;
+        for directory in roots {
+            if !selected
+                .iter()
+                .any(|path| Path::new(path).starts_with(directory))
+            {
+                return Err(format!(
+                    "--documents {directory} selects no document in declared-paths.txt"
+                ));
+            }
+        }
+        documents(root, &selected, &measured, true, &mut findings)?;
+    }
+    if !findings.is_empty() {
+        return Err(findings.join("\n"));
+    }
+    if write {
+        return write_list(build, list, &actual, &options, kits);
+    }
+    let source =
+        fs::read_to_string(list).map_err(|error| format!("{}: {error}", list.display()))?;
+    let names = |paths: &Destinations| {
+        paths
+            .iter()
+            .map(|path| portable(path, &options))
+            .collect::<Result<Destinations>>()
+    };
+    reviewed(&source, &options, kits)
+        .and_then(|expected| compare(&names(&expected)?, &names(&actual)?))
+        .map_err(|error| format!("{error}\nIf this is intended, repeat this command with --write (in superloop-tools: meson compile -C BUILD update-installed) and review the diff."))
+}
+
 #[cfg(test)]
-mod tests {
-    use super::enabled;
+mod coverage_tests {
     use serde_json::json;
+
+    use super::{Destinations, compare, enabled, reviewed};
+
+    /// A documents-only project must cover declared prose even if both copies omit it.
+    ///
+    /// # Panics
+    /// Panics only if the fixture or comparison fails.
+    /// ´test:unit:documents-need-an-installation-even-when-the-lists-agree´
+    #[test]
+    fn documents_need_an_installation_even_when_the_lists_agree() {
+        let root = tempfile::tempdir().expect("documents");
+        let documents = ["docs/guide.md".to_owned()];
+        let mut findings = Vec::new();
+        super::documents(root.path(), &documents, &[], true, &mut findings).expect("coverage");
+        assert_eq!(findings.len(), 1);
+        let installed = json!({"route":"native","source":"source:docs/guide.md"});
+        findings.clear();
+        super::documents(root.path(), &documents, &[installed], true, &mut findings)
+            .expect("coverage");
+        assert_eq!(findings, Vec::<String>::new());
+    }
+
+    /// Missing, additional and repeated destinations each refuse.
+    ///
+    /// # Panics
+    /// Panics only if the fixture list fails to resolve or the comparison changes.
+    /// ´test:unit:staged-destinations-are-exact´
+    #[test]
+    fn staged_destinations_are_exact() {
+        let configured = json!([
+            {"name":"sysconfdir","value":"/etc"},
+            {"name":"system_unitdir","value":"/etc/systemd/system"}
+        ]);
+        assert_eq!(
+            super::portable("/etc/systemd/system/tool.service", &configured),
+            Ok("@system_unitdir@/tool.service".into())
+        );
+        let options = json!([]);
+        let files = Destinations::from(["/docs/index.md".into()]);
+        let source = "/docs/index.md\nserver_kits /units/watch.timer\n";
+        assert_eq!(reviewed(source, &options, false), Ok(files.clone()));
+        let kits = reviewed(source, &options, true).expect("kit inventory");
+        assert!(compare(&kits, &files).is_err());
+        assert!(compare(&files, &kits).is_err());
+        assert!(reviewed("/bin/tool\n/bin/tool\n", &options, false).is_err());
+    }
 
     /// A map and native install cannot both own one configured destination.
     ///

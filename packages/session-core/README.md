@@ -5,3 +5,5 @@ Internal tier 1 session decisions and persistence. The heartbeat and rulebook gr
 The heartbeat and orchestrator entry points use this same core. A selected harness labels its toggle output and chooses the Claude root or Antigravity child state directory. Explicit and default status read existing state without establishing its directory. On and off establish only the selected directory before changing a project or global flag. The project-root resolver preserves the exclusive home boundary and nearest plausible repository marker behavior.
 
 The library has no internal source dependencies. Registry lookup and entry execution remain in its callers; it does not import the other tier 1 libraries. Its Rust API is internal and is not part of the consumable product-library set.
+
+`session-core` writes heartbeat and orchestrator session state for `superloop`, `superloop-claude-hook` and `superloop-antigravity-hook`.

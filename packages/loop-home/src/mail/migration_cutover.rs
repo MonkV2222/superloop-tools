@@ -1201,6 +1201,8 @@ mod tests {
             mapping_history: Vec::new(),
         }
     }
+    /// An optional directory that appears after inventory prevents backup from advancing until the recorded absence holds again.
+    ///
     /// ´claim:loophome:migration-backup-freezes-optional-absence-before-any-mutation´
     /// ´test:unit:migration-backup-freezes-optional-absence-before-any-mutation´
     #[test]
@@ -1228,6 +1230,8 @@ mod tests {
         assert_eq!(record.phase, "backed-up");
         fs::remove_dir_all(root).expect("cleanup");
     }
+    /// An unprivileged caller gets status two and an explanation that migration requires root in the namespace.
+    ///
     /// ´claim:loophome:migration-production-entry-refuses-unprivileged-estate-mutation´
     /// ´test:unit:migration-production-entry-refuses-unprivileged-estate-mutation´
     #[test]

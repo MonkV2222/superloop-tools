@@ -20,7 +20,7 @@ use nix::unistd::Pid;
 use crate::{resolve_tag, run_git, validate_checkout, validate_repository, write_terminal_report};
 use superloop_publication_profile::{Manifest, safe_path};
 
-const SHARED_PROJECTION_DEFINITION: &str = "superloop-pack/shared-projection/1";
+const SHARED_PROJECTION_DEFINITION: &str = "superloop-pack/shared-projection/2";
 
 #[derive(Serialize)]
 struct SharedProvenance<'a> {
@@ -1200,6 +1200,7 @@ fn raw_inherited_dependencies(
     let mut declarations = BTreeMap::new();
     let mut current = None;
     let mut bytes = String::new();
+    let mut end = 0;
     for line in section.split_inclusive('\n').skip(1) {
         let trimmed = line.trim();
         if trimmed.starts_with('[') {
@@ -1212,15 +1213,19 @@ fn raw_inherited_dependencies(
             && let Some((key, _)) = line.split_once('=')
         {
             if let Some(name) = current.take() {
-                declarations.insert(name, std::mem::take(&mut bytes));
+                let leading = bytes.split_off(end);
+                declarations.insert(name, std::mem::replace(&mut bytes, leading));
             }
             current = Some(key.trim().trim_matches('"').to_owned());
         }
-        if current.is_some() {
-            bytes.push_str(line);
+        bytes.push_str(line);
+        // A block of comments before the next key explains that key.
+        if !trimmed.starts_with('#') && !trimmed.is_empty() {
+            end = bytes.len();
         }
     }
     if let Some(name) = current {
+        bytes.truncate(end);
         declarations.insert(name, bytes);
     }
     let mut result = String::new();

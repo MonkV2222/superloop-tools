@@ -595,6 +595,8 @@ mod tests {
         bytes
     }
 
+    /// Renaming a draft into the outbox immediately tells the watcher who sent it and under what name.
+    ///
     /// ´claim:loophome:mail-notifications-wake-for-rename-without-a-scan´
     /// ´test:unit:mail-notifications-wake-for-rename-without-a-scan´
     #[test]
@@ -617,6 +619,8 @@ mod tests {
         assert_eq!(notifications.watches.len(), 1);
         std::fs::remove_dir_all(root).expect("cleanup");
     }
+    /// Queue overflow and a cancelled watch both request a fresh scan, and cancellation also removes the old watch from both tables.
+    ///
     /// ´claim:loophome:mail-notification-overflow-and-invalidation-reconcile´
     /// ´test:unit:mail-notification-overflow-and-invalidation-reconcile´
     #[test]
@@ -651,6 +655,8 @@ mod tests {
         assert_eq!(notifications.watches.len(), 0);
         std::fs::remove_dir(root).expect("cleanup");
     }
+    /// If the directory at a watched path has already been replaced, registration prompts a fresh scan.
+    ///
     /// ´claim:loophome:mail-watch-registration-rechecks-replaced-inodes´
     /// ´test:unit:mail-watch-registration-rechecks-replaced-inodes´
     #[test]
@@ -679,6 +685,8 @@ mod tests {
         ));
         std::fs::remove_dir_all(root).expect("cleanup");
     }
+    /// A settings link is neither watched nor followed, and another mailbox still reports its new letter.
+    ///
     /// ´claim:loophome:mail-untrusted-hint-path-does-not-stop-other-mailboxes´
     /// ´test:unit:mail-untrusted-hint-path-does-not-stop-other-mailboxes´
     #[test]
@@ -723,6 +731,8 @@ mod tests {
         );
         std::fs::remove_dir_all(root).expect("cleanup");
     }
+    /// When a settings watch fails for lack of access, other watches keep working and the fallback ends once the path disappears.
+    ///
     /// ´claim:loophome:mail-hint-registration-errors-do-not-stop-other-watches´
     /// ´test:unit:mail-hint-registration-errors-do-not-stop-other-watches´
     #[test]
@@ -751,6 +761,8 @@ mod tests {
         assert!(!notifications.degraded());
         std::fs::remove_dir_all(root).expect("cleanup");
     }
+    /// Registering a replacement settings file under the old name wakes the service to reconsider its decisions.
+    ///
     /// ´claim:loophome:mail-reregistered-configuration-forces-reconciliation´
     /// ´test:unit:mail-reregistered-configuration-forces-reconciliation´
     #[test]
@@ -775,6 +787,8 @@ mod tests {
         ));
         std::fs::remove_dir_all(root).expect("cleanup");
     }
+    /// The warning distinguishes the watch limit from the instance limit and tells the operator who shares that allowance.
+    ///
     /// ´claim:loophome:mail-watch-quota-diagnostics-name-the-shared-budget´
     /// ´test:unit:mail-watch-quota-diagnostics-name-the-shared-budget´
     #[test]
@@ -789,6 +803,8 @@ mod tests {
         }
     }
 
+    /// Reminders stay a minute apart and stop when the uncovered path disappears or the next scan no longer asks for it.
+    ///
     /// ´claim:loophome:mail-fallback-drops-unrequested-paths-and-reports-bounded-reminders´
     /// ´test:unit:mail-fallback-drops-unrequested-paths-and-reports-bounded-reminders´
     #[test]
@@ -874,6 +890,8 @@ mod tests {
         std::fs::remove_dir_all(root).expect("cleanup");
     }
 
+    /// A letter arriving leaves the configuration generation alone, but edited settings, lost events and a recreated file each advance it.
+    ///
     /// ´claim:loophome:mail-configuration-generation-distinguishes-source-events´
     /// ´test:unit:mail-configuration-generation-distinguishes-source-events´
     #[test]

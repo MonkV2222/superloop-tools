@@ -874,6 +874,8 @@ pub(super) fn verified_payload(
 #[cfg(test)]
 mod selection_tests {
     use super::BindingSelection;
+    /// The verification flag turns an incoming binding into a read-only check, while the reply command accepts no such flag.
+    ///
     /// ´claim:loophome:binding-selection-binds-operation-direction-and-mode´
     /// ´test:unit:binding-selection-binds-operation-direction-and-mode´
     #[test]

@@ -1738,6 +1738,8 @@ mod refusal_tests {
     use crate::workers_settings::validate_workers_settings;
     use std::path::Path;
 
+    /// Even a newline in a key or value leaves the diagnostic on one line with the newline escaped.
+    ///
     /// ´claim:entry:entry-settings-refusals-escape-key-and-value-controls´
     /// ´test:unit:entry-settings-refusals-escape-key-and-value-controls´
     #[test]
@@ -1753,6 +1755,8 @@ mod refusal_tests {
         }
     }
 
+    /// Switching pool members requires the expected revision, and even a placement request cannot use a path as a member name.
+    ///
     /// # Panics
     /// Panics if the closed pool grammar accepts a missing revision or
     /// forwards a different selector than the entered provider expects.

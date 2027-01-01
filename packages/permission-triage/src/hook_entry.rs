@@ -12,7 +12,7 @@ use crate::{
 ///
 /// Only explicit library callers can reach it; installed `execute` still
 /// constructs `RoutedJournal` directly. Activation conditions are in
-/// (`[TOOLS-prob:permissiontriage:activate-addressed-hook]`).
+/// (´[TOOLS-prob:permissiontriage:activate-addressed-hook]´).
 #[must_use]
 pub fn execute_addressed_invocation<F>(
     mode: Mode,
@@ -39,7 +39,7 @@ where
 
 /// Run the bounded permission hook command with the current process streams.
 /// Changing its installed route requires
-/// (`[TOOLS-prob:permissiontriage:activate-addressed-hook]`).
+/// (´[TOOLS-prob:permissiontriage:activate-addressed-hook]´).
 #[must_use]
 pub fn execute() -> u8 {
     let started = Instant::now();

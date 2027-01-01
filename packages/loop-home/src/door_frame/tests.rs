@@ -32,6 +32,8 @@ fn frame(operation: Operation) -> Manifest {
     }
 }
 
+/// Each door request names one loop and seven distinct roles in order, and changing a role, slot or file kind invalidates the handoff.
+///
 /// ´claim:loophome:door-frame-fixes-local-entry-custody´
 /// ´test:unit:door-frame-fixes-roles-per-operation´
 #[test]
@@ -117,6 +119,8 @@ fn door_frame_fixes_roles_per_operation() {
     }
 }
 
+/// Only an exact private command word chooses a door operation, and a frame prepared for a different operation fails under the selected name.
+///
 /// ´claim:loophome:door-operation-comes-from-private-word´
 /// ´test:unit:door-operation-comes-from-private-word´
 #[test]
@@ -152,7 +156,7 @@ fn door_operation_comes_from_private_word() {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn raw(bytes: &[u8], mode: u32, wanted: SealFlag, readonly: bool) -> OwnedFd {
+fn raw(bytes: &[u8], mode: nix::libc::mode_t, wanted: SealFlag, readonly: bool) -> OwnedFd {
     let fd = memfd_create(
         "door-frame-test",
         MFdFlags::MFD_CLOEXEC | MFdFlags::MFD_ALLOW_SEALING,
@@ -171,6 +175,8 @@ fn raw(bytes: &[u8], mode: u32, wanted: SealFlag, readonly: bool) -> OwnedFd {
     }
 }
 
+/// A reader gets the same bytes twice regardless of the shared offset and refuses a writable, incompletely sealed or oversized invocation.
+///
 /// ´claim:loophome:door-invocation-requires-sealed-readonly-memfd´
 /// ´test:unit:door-invocation-requires-sealed-readonly-memfd´
 #[test]
@@ -262,6 +268,8 @@ fn door_refuses_unsealable_invocations_before_entry() {
     }
 }
 
+/// Even an empty registry override stops all three door operations before they accept a frame.
+///
 /// ´claim:loophome:door-frame-refuses-registry-override´
 /// ´test:unit:door-frame-refuses-registry-override´
 #[test]

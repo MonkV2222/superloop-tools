@@ -14,6 +14,8 @@ impl Drop for Fixture {
     }
 }
 
+/// A separately installed worker refuses the retired driver setting before creating launch state and tells the operator how to replace it.
+///
 /// ´claim:runworker:private-reader-keeps-unverified-driver-path-literal´
 /// ´test:integration:private-reader-keeps-unverified-driver-path-literal´
 #[test]

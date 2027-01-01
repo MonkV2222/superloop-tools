@@ -1263,7 +1263,7 @@ fn selected_round_model(record: &Value, letter: &[u8]) -> Result<super::LaunchMo
         record["model_selection"]["effort"].as_str(),
     )?
     .pinned(&record["model_selection"], record.get("model_request"));
-    // Enforce the protected run’s recorded model (`inv:superlooplane:recorded-model-selects-later-steps`).
+    // Enforce the protected run’s recorded model (´inv:superlooplane:recorded-model-selects-later-steps´).
     if selection.model != record["model_selection"]["model"]
         || selection.effort != record["model_selection"]["effort"]
     {

@@ -129,6 +129,8 @@ mod selector_tests {
         assert!(pin_run_directory(replacement, "one").is_err());
     }
 
+    /// Both launch routes reject a driver configured for agy even though the host can select it from a Codex configuration.
+    ///
     /// # Panics
     /// Panics if a configured Agy selector is accepted by boxed or host dispatch.
     /// ´claim:loophome:configured-agy-selector-refuses-on-both-driver-paths´

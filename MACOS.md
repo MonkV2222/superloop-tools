@@ -1,6 +1,6 @@
 # macOS host development branch
 
-This branch adapts the v0.37.0 host tools for Apple silicon. Keep the candidate binaries separate from any existing installation. A successful Cargo build does not qualify a machine to run a Linux guest service.
+This branch adapts the v0.38.1 host tools for Apple silicon. Keep the candidate binaries separate from any existing installation. A successful Cargo build does not qualify a machine to run a Linux guest service.
 
 ## Reproduce the host checks
 

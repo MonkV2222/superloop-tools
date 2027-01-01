@@ -356,6 +356,8 @@ pub fn verify_backup(state: &File) -> Result<Proof> {
 mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt as _, symlink};
+    /// A backup keeps hard links together and ignores changes beyond a symbolic link while detecting a change to the saved body.
+    ///
     /// ´claim:loophome:migration-tree-backup-preserves-links-and-refuses-changed-history´
     /// ´test:unit:migration-tree-backup-preserves-links-and-refuses-changed-history´
     #[test]

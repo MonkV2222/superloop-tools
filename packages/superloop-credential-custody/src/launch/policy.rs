@@ -10,7 +10,7 @@ pub(super) struct StandardStream {
     pub property: &'static str,
     pub manager_value: &'static str,
     pub access: u32,
-    pub kind: u32,
+    pub kind: nix::libc::mode_t,
     pub device: u64,
 }
 pub(super) const FIXTURE_STANDARD_STREAMS: [StandardStream; 3] = [

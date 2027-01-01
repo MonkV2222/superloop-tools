@@ -167,7 +167,7 @@ fn question_digest(bytes: &[u8]) -> String {
 ///
 /// The installed hook constructs `RoutedJournal` directly and never selects
 /// this wrapper. Activation conditions are in
-/// (`[TOOLS-prob:permissiontriage:activate-addressed-hook]`).
+/// (´[TOOLS-prob:permissiontriage:activate-addressed-hook]´).
 pub struct AddressedHookSink<F> {
     routed: RoutedJournal,
     transport: F,
@@ -491,7 +491,7 @@ fn refusal(error: Error) -> AddressedHookReply {
 /// The permission owner applies its existing addressed transitions. The
 /// installed helper argument router cannot reach this library entry.
 /// Activation conditions are in
-/// (`[TOOLS-prob:permissiontriage:activate-addressed-hook]`).
+/// (´[TOOLS-prob:permissiontriage:activate-addressed-hook]´).
 ///
 /// # Errors
 /// Every refusal is returned as a typed answer, including uncertain commit.

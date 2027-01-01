@@ -91,6 +91,8 @@ fn private(home: &Path) -> Command {
     command
 }
 
+/// With only part of the UID map visible, the mail service still reads the configuration it opened before a rename and reaches the identity check without creating state.
+///
 /// # Panics
 /// Panics on unavailable namespaces (unmeasured), or an unexpected production endpoint.
 /// ´claim:superloop:mail-entry-holds-configuration-across-a-partial-map´
@@ -225,6 +227,8 @@ fn substituted_entry(home: &Path) -> Command {
     })
 }
 
+/// The mail service refuses a missing or substituted directory, a changed owner or mode and any declaration that no longer describes the files it received.
+///
 /// # Panics
 /// Panics if a malformed private handoff acquires configuration authority.
 /// ´claim:superloop:mail-entry-refuses-missing-substituted-and-misdeclared-anchors´
@@ -321,6 +325,8 @@ fn mail_entry_refuses_missing_substituted_and_misdeclared_anchors() {
     refusal(command.output().expect("wrong mode"), "anchor-mode:");
 }
 
+/// Neither a parent-directory detour nor a settings link to an outside file can take the mail service beyond its configuration directory.
+///
 /// # Panics
 /// Panics if a relative escape or a settings link reaches service entry.
 /// ´claim:superloop:mail-entry-refuses-configuration-escapes´
@@ -344,6 +350,8 @@ fn mail_entry_refuses_configuration_escapes() {
     refusal(command.output().expect("linked settings"), "anchor-escape:");
 }
 
+/// A wrong declaration count takes precedence over a missing ledger, and one too many or too few descriptors makes the handoff fail.
+///
 /// # Panics
 /// Panics if an inexact mail bundle reaches configuration reads.
 /// ´claim:superloop:mail-entry-requires-exact-records-and-rights-before-configuration´

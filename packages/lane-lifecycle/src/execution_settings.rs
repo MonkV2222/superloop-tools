@@ -274,6 +274,8 @@ pub(crate) fn annotate(report: &mut Vec<u8>, evidence: &Value) {
 mod tests {
     use super::priority_words;
 
+    /// The portal command puts the priority target and its history in two environment arguments after the host switch, while the direct command keeps its original arguments.
+    ///
     /// ´claim:lanelifecycle:backend-priority-target-crosses-portal-with-marker´
     /// ´test:unit:backend-priority-target-crosses-portal-with-marker´
     #[test]

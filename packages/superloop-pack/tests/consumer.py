@@ -44,6 +44,11 @@ def run(argv, cwd, env=None):
     result = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True)
     print(json.dumps({'argv': argv, 'status': result.returncode,
                       'wall': time.monotonic() - started}), flush=True)
+    if (result.returncode and env and env.get('RUSTUP_TOOLCHAIN') == '1.90.0'
+            and 'requires rustc' in result.stderr):
+        raise SystemExit('A dependency in the shared lock requires a newer compiler than Rust 1.90.0.\n'
+                         'Hold that crate in Cargo.toml as CONTRIBUTING.md describes, or raise '
+                         'rust-version and this check together.\n' + result.stderr)
     assert result.returncode == 0, result.stdout + result.stderr
     return result.stdout
 
@@ -213,7 +218,7 @@ def assert_shared_fidelity(source, published):
         'source_manifest_path': args.shared_manifest,
         'source_manifest_blob': run(
             ['git', 'rev-parse', 'HEAD:' + args.shared_manifest], source).strip(),
-        'projection_definition': 'superloop-pack/shared-projection/1',
+        'projection_definition': 'superloop-pack/shared-projection/2',
     }, provenance
 
 
@@ -301,8 +306,45 @@ def record_toolchain(name, cwd, environment, channel=None):
                       'rustc': rustc, 'cargo': cargo}), flush=True)
 
 
-def toolchain_workspace(proof, published, toolchain):
-    workspace = proof / ('workspace-' + toolchain)
+def fresh_lock(project, fixture=None, *, minimum=False, floors=False):
+    environment = dict(os.environ, RUSTUP_TOOLCHAIN="nightly",
+                       CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS="fallback" if minimum else "allow",
+                       CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="7 days",
+                       CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE="deny")
+    version = run([args.cargo, '--version'], project, environment)
+    assert tuple(map(int, version.split()[1].split('.')[:2])) >= (1, 100), version
+    flags = ['-Z', 'direct-minimal-versions'] if floors else []
+    run([args.cargo, 'generate-lockfile', *flags], project, environment)
+    if floors:
+        direct = tomllib.loads((project / 'Cargo.toml').read_text())['workspace']['dependencies']
+        packages = tomllib.loads((project / 'Cargo.lock').read_text())['package']
+        for name, spec in sorted(direct.items()):
+            requirement = spec if isinstance(spec, str) else spec['version']
+            parts = requirement.removeprefix('=').split('.')
+            floor = '.'.join(parts + ['0'] * (3 - len(parts)))
+            versions = [p['version'] for p in packages if p['name'] == name]
+            print(f'{name} floor={floor} locked={versions}', flush=True)
+            if versions != [floor]:
+                raise SystemExit(f'{name}: expected floor {floor}, resolved {versions}')
+    checks = ['advisories', 'sources']
+    if fixture:
+        # cargo-deny cannot match file URLs in allow-git. Only the local cut
+        # and the default registry can supply these disposable consumers.
+        checks.remove('sources')
+        for package in tomllib.loads((project / 'Cargo.lock').read_text())['package']:
+            if 'source' in package:
+                assert package['source'] in (fixture, 'registry+https://github.com/rust-lang/crates.io-index'), package
+    audit = run([args.cargo, 'deny', '--locked', '--workspace',
+                 '--config', args.root / 'deny.toml', 'check', *checks], project, environment)
+    print(audit, flush=True)
+    run([args.cargo, 'fetch', '--locked'], project, environment)
+    lock = (project / 'Cargo.lock').read_bytes()
+    print(lock.decode(), flush=True)
+    return lock
+
+
+def toolchain_workspace(proof, published, toolchain, lock):
+    workspace = proof / ('workspace-' + (toolchain if lock is not None else 'floors'))
     run(['git', 'clone', '--no-hardlinks', '-q', published, workspace], proof)
     assert not (workspace / 'Cargo.lock').exists()
     environment = os.environ.copy()
@@ -311,8 +353,11 @@ def toolchain_workspace(proof, published, toolchain):
     record_toolchain(toolchain, workspace, environment)
     print(f'CARGO_SOURCE {toolchain} registry=local-cache mode=offline '
           'git=none', flush=True)
-    run([args.cargo, 'generate-lockfile', '--offline'], workspace, environment)
-    lock = (workspace / 'Cargo.lock').read_bytes()
+    if lock is None:
+        lock = fresh_lock(workspace, floors=True)
+    elif toolchain == '1.90.0':
+        lock = fresh_lock(workspace, minimum=True)
+    (workspace / 'Cargo.lock').write_bytes(lock)
     print(json.dumps({'toolchain': toolchain,
                       'resolution_sha256': hashlib.sha256(lock).hexdigest(),
                       'resolved_packages': len(tomllib.loads(lock.decode())['package'])}), flush=True)
@@ -343,15 +388,28 @@ def git_consumer(proof, published, name, dependency_kind, rust_source, toolchain
     record_toolchain(name + '-' + toolchain, project, environment)
     print(f'CARGO_SOURCE {name} registry=reachable-index mode=online '
           'git=file-url', flush=True)
-    run([args.cargo, 'generate-lockfile'], project, environment)
-    lock = (project / 'Cargo.lock').read_bytes()
+    fixture = f'git+{published.resolve().as_uri()}?rev={commit}#{commit}'
+    lock = fresh_lock(project, fixture, minimum=toolchain == '1.90.0')
     print(json.dumps({'consumer': name, 'rev': commit,
                       'resolution_sha256': hashlib.sha256(lock).hexdigest(),
                       'resolved_packages': len(tomllib.loads(lock.decode())['package'])}), flush=True)
-    run([args.cargo, 'test', '--locked', '--no-fail-fast'], project, environment)
+    run([args.cargo, 'test', '--locked', '--no-fail-fast', '--offline'], project, environment)
 
 
 def shared_acceptance(proof):
+    with battery('shared-compiler-refusal'):
+        probe = proof / 'newer'
+        (probe / 'src').mkdir(parents=True)
+        (probe / 'src/lib.rs').touch()
+        (probe / 'Cargo.toml').write_text(
+            '[package]\nname = "newer"\nversion = "0.1.0"\nedition = "2024"\n'
+            'rust-version = "1.91"\n[workspace]\n')
+        try:
+            run([args.cargo, 'build', '--offline'], probe, dict(os.environ, RUSTUP_TOOLCHAIN='1.90.0'))
+        except SystemExit as error:
+            assert 'newer compiler' in str(error) and 'requires rustc 1.91' in str(error), error
+        else:
+            raise AssertionError('Rust 1.90.0 accepted a package that needs 1.91')
     with battery('shared-cut-and-fidelity'):
         source, tag = shared_source(proof)
         first, second = proof / 'shared-first', proof / 'shared-second'
@@ -369,9 +427,10 @@ def shared_acceptance(proof):
         shared_refusals(proof, source, tag, first)
     with battery('shared-emitted-linter'):
         run([args.linter, 'check', '--root', first], first)
+    lock = fresh_lock(first)
     for toolchain in ('nightly', 'stable', '1.90.0'):
         with battery('shared-' + toolchain + '-workspace'):
-            toolchain_workspace(proof, first, toolchain)
+            toolchain_workspace(proof, first, toolchain, lock)
     consumers = (
         ('execwrap-consumer', 'dependencies',
          '#[test] fn published_api() { let _ = superloop_execwrap::Stream::Stdout; }\n'
@@ -453,6 +512,8 @@ fn main() {}
         for name, dependency_kind, rust_source in consumers:
             with battery('shared-' + name + '-' + toolchain):
                 git_consumer(proof, first, name, dependency_kind, rust_source, toolchain)
+    with battery('shared-nightly-floors'):
+        toolchain_workspace(proof, first, 'nightly', None)
 
 
 test_version_patterns()

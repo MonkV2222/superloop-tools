@@ -9,6 +9,60 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - On macOS, the executable fixture helper now writes through a separate `/bin/dd` process and checks that rewrites retain the original inode. The subprocess tests exercise capture loss with a broken pipe and generate binary test data in the C locale. Linux keeps the GNU copy command and `/dev/full` test.
+## [0.38.1] - 2027-01-01
+
+### Upgrading
+
+**Compatibility.** Apart from the shared cut of `superloop-pack`, installed programs behave as in 0.38.0. From 0.37.0, follow the 0.38.0 steps below with the 0.38.1 release. From 0.38.0, repeat its installation and door steps. Use `superloop-lint` v0.46.0 wherever those steps name v0.44.0.
+
+### Fixed
+
+- `superloop-pack cut` used to keep a comment with the dependency above it, so the shared ``Cargo.toml`` could lose the reason for a requirement. Each leading comment now stays above the requirement it explains. Projection `superloop-pack/shared-projection/2` can therefore produce a different manifest from an older source. To reproduce a previous cut, use the projection recorded in its provenance.
+- If you took `superloop-machine-output` from the 0.38.0 tools source, move to shared 0.38.1 and run `cargo check` without `--locked`. If Cargo reports a version conflict, run `cargo update` for the package it names, then repeat `cargo check`. The 0.38.0 note gave the wrong minimum. With `tracing-subscriber` 0.3.10 through 0.3.16 and a recent `regex` without Unicode support, `json_diagnostic_filter` can panic at startup. Shared 0.37.0 requires 0.3.23 and is unaffected.
+- `tracing-subscriber` 0.3.20 fixes terminal escape handling. Since 0.3.17 it also enables the Unicode support that the diagnostic filter needs.
+- `url` 2.5.9 bounds recursion on nested blob URLs. `serde_json` 1.0.157 fixes a stack overflow when parsing untrusted values and requires `serde` 1.0.220. The subscriber requires `tracing` 0.1.41. `clap` 4.4.6 allows `anstream` 0.6.8 or later, which fixes invalid UTF-8 when stripping escape sequences. If your lock still selects an older version, run `cargo update anstream`.
+
+### Changed
+
+- Nightly now audits and tests the shared crates at their direct dependency minimums. Meson builds need the signed `superloop-lint` v0.46.0 checker.
+
+### Backlog
+
+- Since 0.38.0, no items arrived or left. The backlog holds 320 items.
+
+## [0.38.0] - 2027-01-01
+
+### Upgrading from 0.37.0
+
+**Compatibility.** This release changes how the tools are built and checked. Apart from `build-sync` and the Antigravity driver’s cleanup messages, we changed no behaviour of the installed programs. `superloop-pack` is now built with the `superloop-lint` v0.44.0 library. If you install for a loop, wait for an idle boundary and pause dispatch. Stage the verified release, then install `superloop-lane`, `superloop-runtime` and the matching `superloop` entry together. Review the built digests for each door loop and run `superloop-lane install-door LOOP --dry-run`. If the preview shows changes, stop the door service, run `superloop-lane install-door LOOP`, repeat the preview until it shows no changes, reload the user units, start the service and repin each retained run the installer listed before resuming dispatch.
+
+### Building from source
+
+- For Meson, use a clean checkout, a new build directory and Meson 1.10 or later. Set `SUPERLOOP_LINTER_BINARY` to the checker from the signed `superloop-lint` v0.44.0 release. The version beside the two `superloop-lint` repository requirements in ``Cargo.toml`` is only a comment. Meson checks the lock and the running checker against the pinned commit.
+- A personal Cargo build needs neither Meson nor the checker. Remove the old lock, run `cargo generate-lockfile` with Cargo 1.100 or later, check the lock, then run `cargo build --locked`. Registry releases get seven days before selection. If your compiler is too old for a dependency, upgrade it or resolve with `CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback` before checking the lock.
+- For a release or installation for others, install cargo-deny and run ``python3 packages/build-sync/workspace.py resolve .`` before `meson setup`. It checks sources and advisories and fetches the selected packages. Keep that lock and its checksum through installation. A refused lock moves out of the build path. For urgent fixes pass all affected package and version pairs together and review the entire diff.
+- For the complete check, point `SUPERLOOP_LINTER_BINARY` at the pinned checker and run ``python3 packages/build-sync/gate.py RECORD`` with a new directory outside the checkout. Give it a clean checkout of its own because it replaces ``Cargo.lock``. The gate records the revision, limits the environment saved by Meson and reports missing coverage and unexpected failures. Use `--known FILE` only with a reviewed baseline.
+- Program outputs and build records move to `programs/` under the build directory. If your installation maps select built files, adjust each `output` to match. The `release` suite compares a staged installation with ``programs/installed.txt`` in the source tree. After an intended change run `meson compile -C BUILD update-installed` in a build without `loop_registry` and review the diff. Staging preserves the installation log.
+- If your repository runs the full `build-sync census`, it now reads only Cargo manifests and refuses `--ledger`. Give each direct external dependency a reason in `[workspace.metadata.admissions]` in the root ``Cargo.toml``. Put `tier` and `release-group` in each crate’s `[package.metadata.superloop]`. List allowed Git sources in ``deny.toml``. Tier 3 cannot depend on tier 2. Report schema 1 drops `programs`, `installations`, `calls`, `delegated_calls`, `meson_calls`, `payloads`, `data_edges`, `test_tools` and `pending_successors`.
+- If you call `build-sync`, `--probe` is unchanged. `--record` still accepts `--ledger` until the last caller moves to `--owner`, `--release-group`, `--program-version` and `--installed-name`. For documents alone run `build-sync census --root ROOT --report REPORT --installations-only --ledger PATH`. Supply the ledger path explicitly.
+
+### Shared crates
+
+- Nightly and stable test the same audited resolution. Rust 1.90.0 gets a separate resolution with compiler fallback, the same seven-day delay and the same advisory check. Git consumers also resolve separately for the oldest compiler. The test discards the builds. The minimum for per-layer filtering in `superloop-machine-output` is `tracing-subscriber` 0.3.10.
+
+### Fixed
+
+- When the Antigravity driver cleans an old pure home, it writes one line per removed entry to standard error, beginning `agy-lane: pure cleanup removed`. For a directory tree it names only the top directory. It escapes names and omits contents. Investigate any listing of ``AGENTS.md``, ``GEMINI.md`` or ``CLAUDE.md``. Run reports stay the same.
+- The Antigravity driver now prints a cleanup failure on one line with names escaped. Each cleanup reports only its first failure.
+- Thanks for the two outside reports (#14 and #15). Some file checks assumed a 32-bit mode type and failed to compile where the native type is narrower. More such sites remain (``prob:build:file-modes-cross-the-native-boundary-once``). Redirect tests generate raw bytes in the C locale. A failed descriptor check now reaps the fixture writer. The executable fixture checks for trailing bytes after a shorter rewrite. Installed users need no action.
+- The mail migration tests now detect an identical copy replacing the original and new mail left in the source. Home retirement tests check that refused evidence stays in place and the worker ID remains reserved after sealing.
+
+### Backlog
+
+- Since 0.37.0, six items arrived and four left. The backlog holds 320 items. The arrivals concern host options in boxes, store upgrades, scratch folders blocking mail, test claims, child cleanup and native file modes (``prob:lanes:client-offer-stays-with-host-launches``, ``prob:requeststore:engine-update-opens-existing-stores``, ``prob:homes:unknown-scratch-folder-blocks-loop-entry``, ``prob:gates:test-names-match-their-assertions``, ``prob:gates:failed-fixtures-reap-their-children``, ``prob:build:file-modes-cross-the-native-boundary-once``).
+- “My tests are green and the release check refuses a program call” (``prob:docs:a-changed-meson-call-re-pins-its-ledger-and-runs-the-dependency-census``) and “The build ledger names the wrong owner for a call” (``prob:build:request-core-self-execution-row-names-its-owner``) concerned call rows that the census no longer needs.
+- “One updated dependency reads like two faults” (``prob:gates:dependency-census-collapses-one-move``). The census no longer duplicates the versions in the lock.
+- “The same commit passes in one account and fails in another” (``prob:gates:release-pack-offline-resolution-differs-between-runs``). The shared check fetches the selected crates before switching to offline builds.
 
 ## [0.37.0] - 2026-12-31
 
@@ -1933,7 +1987,9 @@ If you are upgrading from 0.31.0, follow the 0.34.0 procedure below with tools 0
 - `superloop-claude-hook` and `permission-triage-hook` for handling harness events and command permissions.
 - GPL-3.0-or-later code and CC0-1.0 documents, with no backwards compatibility before 1.0.
 
-[Unreleased]: https://github.com/coraxloop/superloop-tools/compare/v0.37.0...HEAD
+[Unreleased]: https://github.com/coraxloop/superloop-tools/compare/v0.38.1...HEAD
+[0.38.1]: https://github.com/coraxloop/superloop-tools/compare/v0.38.0...v0.38.1
+[0.38.0]: https://github.com/coraxloop/superloop-tools/compare/v0.37.0...v0.38.0
 [0.37.0]: https://github.com/coraxloop/superloop-tools/compare/v0.36.0...v0.37.0
 [0.36.0]: https://github.com/coraxloop/superloop-tools/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/coraxloop/superloop-tools/compare/v0.34.1...v0.35.0

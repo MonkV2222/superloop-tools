@@ -4411,7 +4411,10 @@ mod addressed_tests {
     }
 
     fn real_helper_round(root: &Path, input: &[u8]) -> super::super::AddressedHookReply {
-        let reply_path = root.join("addressed-helper-reply.json");
+        let reply_path = root.join(format!(
+            "addressed-helper-reply-{}.json",
+            std::process::id()
+        ));
         let _cleanup = std::fs::remove_file(&reply_path);
         let mut child = Command::new(std::env::current_exe().expect("test helper executable"))
             .args([
@@ -4427,7 +4430,7 @@ mod addressed_tests {
             )
             .env("ADDRESSED_HOOK_HELPER_REPLY", &reply_path)
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .expect("real helper process");
@@ -4440,7 +4443,8 @@ mod addressed_tests {
         let result = child.wait_with_output().expect("helper completion");
         assert!(
             result.status.success(),
-            "{}",
+            "stdout: {} stderr: {}",
+            String::from_utf8_lossy(&result.stdout),
             String::from_utf8_lossy(&result.stderr)
         );
         serde_json::from_slice(&std::fs::read(reply_path).expect("helper answer bytes"))
@@ -4740,12 +4744,12 @@ mod addressed_tests {
         let root = directory.path();
         let extras = checkout.parent().expect("hook fixture parent");
         let first = real_hook_command(root, &checkout, &registry, &cli, "", "use-two")
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .expect("first hook process");
         let second = real_hook_command(root, &checkout, &registry, &cli, "", "use-three")
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .expect("competing hook process");
@@ -4753,12 +4757,14 @@ mod addressed_tests {
         let second_exit = second.wait_with_output().expect("second hook exit");
         assert!(
             first_exit.status.success(),
-            "{}",
+            "stdout: {} stderr: {}",
+            String::from_utf8_lossy(&first_exit.stdout),
             String::from_utf8_lossy(&first_exit.stderr)
         );
         assert!(
             second_exit.status.success(),
-            "{}",
+            "stdout: {} stderr: {}",
+            String::from_utf8_lossy(&second_exit.stdout),
             String::from_utf8_lossy(&second_exit.stderr)
         );
         let decisions = ["use-two", "use-three"].map(|id| {

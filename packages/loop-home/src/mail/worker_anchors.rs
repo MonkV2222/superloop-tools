@@ -501,6 +501,8 @@ pub(super) fn child(
 mod tests {
     use super::*;
 
+    /// An invalid inherited descriptor names the failed duplication and keeps the system error in the worker diagnostic.
+    ///
     /// # Panics
     /// Panics if a failed inherited-descriptor duplication loses its cause.
     /// ´claim:loophome:inherited-descriptor-system-failure-keeps-its-check´

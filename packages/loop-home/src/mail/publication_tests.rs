@@ -179,6 +179,8 @@ fn mail_publication_uses_selected_address_domain() {
     );
 }
 
+/// A letter sent to oneself has two names for one file, and cleanup releases all temporary space even at the size limit.
+///
 /// ´claim:loophome:mail-publication-links-only-readable-shared-inodes´
 /// ´test:unit:mail-publication-links-only-readable-shared-inodes´
 #[test]
@@ -301,6 +303,8 @@ fn mail_publication_copies_with_one_available_group() {
         .expect("recovery does not redeliver");
 }
 
+/// When the sender and recipient have different read groups, each gets identical bytes in a separate file readable by its own group.
+///
 /// ´claim:loophome:mail-publication-copies-for-distinct-actor-read-groups´
 /// ´test:unit:mail-publication-copies-for-distinct-actor-read-groups´
 #[test]
@@ -336,6 +340,8 @@ fn mail_publication_copies_for_distinct_actor_read_groups() {
     assert_eq!(read(&recipient, "inbox", &record.inbox_name), bytes);
 }
 
+/// A restart finishes an interrupted delivery even if the reader has already filed the letter, without putting another copy in the inbox.
+///
 /// ´claim:loophome:mail-publication-recovers-every-durable-boundary-without-redelivery´
 /// ´test:unit:mail-publication-recovers-every-durable-boundary-without-redelivery´
 #[test]
@@ -386,6 +392,8 @@ fn mail_publication_recovers_every_durable_boundary_without_redelivery() {
     }
 }
 
+/// Publication leaves an occupied destination untouched and stops if the temporary letter has changed since acceptance.
+///
 /// ´claim:loophome:mail-publication-refuses-collisions-and-changed-witnesses´
 /// ´test:unit:mail-publication-refuses-collisions-and-changed-witnesses´
 #[test]
@@ -433,6 +441,8 @@ fn sender_source(endpoint: &Endpoint, outgoing: &str) -> PathBuf {
     endpoint.staging_path.join(outgoing)
 }
 
+/// When the sender withdraws a restored letter during cleanup, the next pass clears the private copies and leaves that letter in drafts.
+///
 /// ´claim:loophome:mail-discard-restores-before-removing-private-payloads´
 /// ´test:unit:mail-discard-restores-before-removing-private-payloads´
 #[test]
@@ -493,6 +503,8 @@ fn mail_discard_restores_before_removing_private_payloads() {
     }
 }
 
+/// Staging refuses a letter that changes length, exceeds the limit or has a second link, and the mailbox requires both durable writes and crash-safe renames.
+///
 /// ´claim:loophome:mail-publication-refuses-unsafe-storage-and-source-mutation´
 /// ´test:unit:mail-publication-refuses-unsafe-storage-and-source-mutation´
 #[test]
@@ -541,6 +553,8 @@ fn mail_publication_refuses_unsafe_storage_and_source_mutation() {
     assert!(prepare(&journal, &endpoint, &endpoint, &outgoing).is_err());
 }
 
+/// A restart before acceptance returns every byte to the outbox and leaves no staged payload or accepted record.
+///
 /// ´claim:loophome:mail-unaccepted-snapshot-cleanup-preserves-the-source´
 /// ´test:unit:mail-unaccepted-snapshot-cleanup-preserves-the-source´
 #[test]
@@ -565,6 +579,8 @@ fn mail_unaccepted_snapshot_cleanup_preserves_the_source() {
     }
 }
 
+/// A pending restore blocks new reservations, and recovery honours a withdrawal made just after the original returned to the outbox.
+///
 /// ´claim:loophome:mail-unpublished-restoration-survives-withdrawal-after-rename´
 /// ´test:unit:mail-unpublished-restoration-survives-withdrawal-after-rename´
 #[test]
@@ -618,6 +634,8 @@ fn mail_unpublished_restoration_survives_withdrawal_after_rename() {
     }
 }
 
+/// When only a temporary acceptance record survives, reconciliation restores the outgoing bytes and clears both the unfinished record and staging.
+///
 /// ´claim:loophome:mail-uncommitted-record-reconciles-through-the-filesystem-adapter´
 /// ´test:unit:mail-uncommitted-record-reconciles-through-the-filesystem-adapter´
 #[test]
@@ -653,6 +671,8 @@ fn mail_uncommitted_record_reconciles_through_the_filesystem_adapter() {
     assert_eq!(staging_bytes(&[&endpoint]).expect("reaped snapshots"), 0);
 }
 
+/// A new letter under an old name survives a second cleanup of the first delivery and a recovery of its own.
+///
 /// ´claim:loophome:mail-terminal-cleanup-never-removes-a-reused-outgoing-name´
 /// ´test:unit:mail-terminal-cleanup-never-removes-a-reused-outgoing-name´
 #[test]
@@ -692,6 +712,8 @@ fn mail_terminal_cleanup_never_removes_a_reused_outgoing_name() {
     assert_eq!(read(&endpoint, "outbox", &outgoing), b"second");
 }
 
+/// The sender can reuse a filename after restart because a new letter gets its own temporary path and the old delivery still verifies.
+///
 /// ´claim:loophome:mail-retained-witness-names-are-not-reused-by-later-submissions´
 /// ´test:unit:mail-retained-witness-names-are-not-reused-by-later-submissions´
 #[test]
@@ -741,6 +763,8 @@ fn mail_retained_witness_names_are_not_reused_by_later_submissions() {
     );
 }
 
+/// The wrong device number stops delivery, and once the group can write to staging the reader cannot even trust an empty result.
+///
 /// ´claim:loophome:mail-publication-rechecks-custody-and-filesystem-identity´
 /// ´test:unit:mail-publication-rechecks-custody-and-filesystem-identity´
 #[test]
@@ -767,6 +791,8 @@ fn mail_publication_rechecks_custody_and_filesystem_identity() {
     );
 }
 
+/// Recovery recognizes an acceptance that reached disk before preparation finished and delivers it instead of returning it as unpublished.
+///
 /// ´claim:loophome:mail-preparation-intent-recovery-preserves-accepted-delivery´
 /// ´test:unit:mail-preparation-intent-recovery-preserves-accepted-delivery´
 #[test]
@@ -804,6 +830,8 @@ fn mail_preparation_intent_recovery_preserves_accepted_delivery() {
     );
 }
 
+/// A long account name and a 64-byte slug can share one public filename without private work files cutting into that allowance.
+///
 /// ´claim:loophome:mail-private-temporaries-do-not-narrow-public-name-capacity´
 /// ´test:unit:mail-private-temporaries-do-not-narrow-public-name-capacity´
 #[test]
@@ -825,6 +853,8 @@ fn mail_private_temporaries_do_not_narrow_public_name_capacity() {
     );
 }
 
+/// A worker can resume from its own loop’s original letter, but moving it or putting identical bytes back under its old name loses that proof.
+///
 /// ´claim:loophome:steering-binds-only-an-unchanged-own-loop-delivery´
 /// ´test:unit:steering-binds-only-an-unchanged-own-loop-delivery´
 #[test]
@@ -890,6 +920,8 @@ fn steering_binds_only_an_unchanged_own_loop_delivery() {
     );
 }
 
+/// An accepted letter can reach its destination after either party retires while the retired mailbox stays sealed.
+///
 /// ´claim:loophome:retired-custody-finishes-pending-publication-with-mailbox-sealed´
 /// ´test:unit:retired-custody-finishes-pending-publication-with-mailbox-sealed´
 #[test]
@@ -1030,6 +1062,8 @@ fn endpoint_freshness_refusals(endpoint: &Endpoint, mailbox: &Path, staging: &Pa
     endpoint.fresh().expect("restored endpoint");
 }
 
+/// After the loop directory moves, both the loop and its worker still stage mail in the original tree and detect a newly writable ancestor.
+///
 /// # Panics
 /// Panics if opening or freshness uses a replaced absolute path or loses custody checks.
 /// ´claim:loophome:endpoint-opening-and-freshness-retain-loop-storage´
@@ -1132,6 +1166,8 @@ fn endpoint_admission_refusals(row: &crate::registry::LoopRecord, root: &Path, n
     }
 }
 
+/// A second attempt to prepare an accepted source asks for recovery without reading the delivery history.
+///
 /// ´claim:loophome:mail-preparation-index-refuses-duplicate-without-history´
 /// ´test:unit:mail-preparation-index-refuses-duplicate-without-history´
 #[test]

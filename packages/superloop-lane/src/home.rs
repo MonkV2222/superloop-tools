@@ -1000,9 +1000,7 @@ pub fn bind_socket_directory(
     Ok(reopened)
 }
 
-fn make_dir(parent: &OwnedFd, path: &Path, mode: u32) -> Result<OwnedFd, LaneError> {
-    #[cfg(target_os = "macos")]
-    let mode = libc::mode_t::try_from(mode).map_err(|error| reason(path, error))?;
+fn make_dir(parent: &OwnedFd, path: &Path, mode: libc::mode_t) -> Result<OwnedFd, LaneError> {
     let name = path
         .file_name()
         .ok_or_else(|| reason(path, "missing name"))?;
@@ -1614,7 +1612,7 @@ fn make_home_pinned_with_sources(
     ] {
         let path = local_path.join(name);
         let fd = make_dir(&local, &path, mode)?;
-        report_dir(&mut reports, &fd, &path, uid, gid, mode)?;
+        report_dir(&mut reports, &fd, &path, uid, gid, crate::mode_bits(mode))?;
         if name == "sources" {
             *held_sources = Some(nix::unistd::dup(&fd).map_err(|error| reason(&path, error))?);
             make_declared_bares_with(

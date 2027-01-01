@@ -212,6 +212,8 @@ mod tests {
     use super::Owners;
     use std::os::unix::fs::MetadataExt as _;
 
+    /// The caller and both mapped roots can own an ancestor, but another mapped user or an unmapped owner cannot.
+    ///
     /// # Panics
     /// Panics if the fixture violates the ownership contract.
     /// ´claim:loophome:ancestor-map-binds-root-and-caller´
@@ -235,6 +237,8 @@ mod tests {
         assert!(map.check(65534).expect_err("unmapped").contains("unmapped"));
     }
 
+    /// With a partial map the overflow UID might hide an unmapped owner, so even a range that maps it to host root is insufficient proof.
+    ///
     /// # Panics
     /// Panics if the fixture violates the ownership contract.
     /// ´claim:loophome:ancestor-map-refuses-ambiguous-overflow´
@@ -252,6 +256,8 @@ mod tests {
         assert_eq!(map.check(0), Ok(()));
     }
 
+    /// A UID map must include the caller and give each ID a single place on both sides without empty or overflowing ranges.
+    ///
     /// # Panics
     /// Panics if the fixture violates the ownership contract.
     /// ´claim:loophome:ancestor-map-refuses-invalid-ranges´
@@ -296,6 +302,8 @@ mod tests {
             assert!(map.is_root(root));
         }
     }
+    /// The embedded Python reader accepts the caller and mapped roots and rejects the same ambiguous owners and overlapping ranges as the Rust reader.
+    ///
     /// # Panics
     /// Panics if the embedded rubric policy disagrees with the namespace contract.
     /// ´claim:loophome:ancestor-map-embedded-rubric-parity´
@@ -354,6 +362,8 @@ else:
         );
     }
 
+    /// A plausible UID map in an ordinary directory cannot stand in for the kernel’s account of ownership.
+    ///
     /// # Panics
     /// Panics if ordinary files can stand in for kernel metadata.
     /// ´claim:loophome:ancestor-kernel-metadata-requires-procfs´

@@ -281,7 +281,7 @@ fn endpoints(spool: &Path, parties: &Parties) -> Fallible<Endpoints> {
 pub(super) fn create(
     parent: &File,
     name: &str,
-    mode: u32,
+    mode: nix::libc::mode_t,
     place: &'static str,
 ) -> nix::Result<File> {
     let file = File::from(openat2(
@@ -295,7 +295,7 @@ pub(super) fn create(
                     | OFlag::O_EXCL
                     | OFlag::O_NOFOLLOW,
             )
-            .mode(mail_io::mode(mode)?)
+            .mode(Mode::from_bits_truncate(mode))
             .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS),
     )?);
     point(place);

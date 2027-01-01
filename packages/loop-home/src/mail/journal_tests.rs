@@ -122,6 +122,8 @@ impl crate::mail::AddressDomain for FixtureDomain {
     }
 }
 
+/// The journal accepts and reloads a record under the chosen address rules even when the host reader refuses those same names.
+///
 /// ´claim:loophome:journal-admission-uses-selected-address-domain´
 /// ´test:unit:journal-admission-uses-its-address-domain´
 #[test]
@@ -168,6 +170,8 @@ fn journal_admission_uses_its_address_domain() {
     );
 }
 
+/// An existing host delivery still encodes to the same bytes, down to the order of the fields and the final newline.
+///
 /// ´claim:loophome:host-record-encoding-remains-byte-identical´
 /// ´test:unit:host-record-encoding-remains-byte-identical´
 #[test]
@@ -213,6 +217,8 @@ fn complete(journal: &mut Journal, record: &Record) {
         .expect("complete");
 }
 
+/// Even after pruning and restarting, the writer waits for the clock to pass the last reserved millisecond before issuing another delivery.
+///
 /// ´claim:loophome:journal-clock-watermark-survives-restart-and-compaction´
 /// ´test:unit:journal-clock-watermark-survives-restart-and-compaction´
 #[test]
@@ -236,6 +242,8 @@ fn journal_clock_watermark_survives_restart_and_compaction() {
         .expect("actual later tick");
 }
 
+/// Mail time starts at year one, counts leap day in 2000 but not 1900 and requires a real UTC date with three digits of milliseconds.
+///
 /// ´claim:loophome:journal-calendar-checks-the-exact-mail-language´
 /// ´test:unit:journal-calendar-checks-the-exact-mail-language´
 #[test]
@@ -265,6 +273,8 @@ fn journal_calendar_checks_the_exact_mail_language() {
     );
 }
 
+/// Before the inbox update, a remaining temporary file calls for publication and its absence calls for completion, while a later contradiction stops recovery.
+///
 /// ´claim:loophome:journal-witness-states-do-not-use-inbox-survival´
 /// ´test:unit:journal-witness-states-do-not-use-inbox-survival´
 #[test]
@@ -296,6 +306,8 @@ fn journal_witness_states_do_not_use_inbox_survival() {
     assert!(recover(&record, &Witness::Invalid).is_err());
 }
 
+/// Once the journal records a discard, even losing the temporary file cannot restart delivery, and a collision keeps the record out of pruning.
+///
 /// ´claim:loophome:journal-discard-remains-discard-across-every-witness-state´
 /// ´test:unit:journal-discard-remains-discard-across-every-witness-state´
 #[test]
@@ -359,6 +371,8 @@ fn journal_discard_remains_discard_across_every_witness_state() {
     );
 }
 
+/// A matching name and digest prove delivery only for the recorded recipient, time and size after publication, and a compacted summary cannot prove an individual letter.
+///
 /// ´claim:loophome:journal-provenance-requires-exact-scoped-publication-evidence´
 /// ´test:unit:journal-provenance-requires-exact-scoped-publication-evidence´
 #[test]
@@ -461,6 +475,8 @@ fn complete_from_sent(journal: &mut Journal) {
         .expect("complete");
 }
 
+/// An active inbox or reservation keeps an old record alive, and turning the clock back after a later scan postpones pruning.
+///
 /// ´claim:loophome:journal-retention-preserves-live-pins-and-postpones-backward-time´
 /// ´test:unit:journal-retention-preserves-live-pins-and-postpones-backward-time´
 #[test]
@@ -500,6 +516,8 @@ fn journal_retention_preserves_live_pins_and_postpones_backward_time() {
     assert_eq!(journal.records().expect("records"), [] as [Record; 0]);
 }
 
+/// After a crash just past the checkpoint, reopening counts the delivery once whether or not its individual file still exists.
+///
 /// ´claim:loophome:journal-compaction-recovery-folds-each-record-once´
 /// ´test:unit:journal-compaction-recovery-folds-each-record-once´
 #[test]
@@ -546,6 +564,8 @@ fn journal_compaction_recovery_folds_each_record_once() {
     }
 }
 
+/// Admission leaves room for temporary copies and refuses even one byte over either limit while keeping the accepted record.
+///
 /// ´claim:loophome:journal-capacity-includes-scratch-and-never-evicts-pins´
 /// ´test:unit:journal-capacity-includes-scratch-and-never-evicts-pins´
 #[test]
@@ -591,6 +611,8 @@ fn journal_capacity_includes_scratch_and_never_evicts_pins() {
     );
 }
 
+/// A second writer cannot enter, and recovery refuses a substituted witness or a state file that is missing, linked, malformed or too widely readable.
+///
 /// ´claim:loophome:journal-refuses-corruption-unsafe-storage-and-concurrent-writers´
 /// ´test:unit:journal-refuses-corruption-unsafe-storage-and-concurrent-writers´
 #[test]
@@ -629,6 +651,8 @@ fn journal_refuses_corruption_unsafe_storage_and_concurrent_writers() {
     assert!(Journal::open(fixture.directory()).is_err());
 }
 
+/// After an interrupted update, reopening resumes publication or discard according to which decision reached disk and removes the temporary replacement.
+///
 /// ´claim:loophome:journal-metadata-interruption-preserves-committed-state´
 /// ´test:unit:journal-metadata-interruption-preserves-committed-state´
 #[test]
@@ -664,6 +688,8 @@ fn journal_metadata_interruption_preserves_committed_state() {
     }
 }
 
+/// A half-written acceptance blocks new reservations until the original letter matches its recorded name, length and digest.
+///
 /// ´claim:loophome:journal-uncommitted-acceptance-needs-source-reconciliation´
 /// ´test:unit:journal-uncommitted-acceptance-needs-source-reconciliation´
 #[test]
@@ -700,6 +726,8 @@ fn journal_uncommitted_acceptance_needs_source_reconciliation() {
         .expect("admission resumes after reconciliation");
 }
 
+/// A clock rollback cannot date completion before acceptance or shorten the retention period, and success clears the earlier publication error.
+///
 /// ´claim:loophome:journal-terminal-clock-rollback-postpones-uncertain-history´
 /// ´test:unit:journal-terminal-clock-rollback-postpones-uncertain-history´
 #[test]
@@ -741,6 +769,8 @@ fn journal_terminal_clock_rollback_postpones_uncertain_history() {
     );
 }
 
+/// The checkpoint incorporates each saved delivery in order and keeps the same digest when the journal reopens.
+///
 /// ´claim:loophome:journal-compaction-chain-commits-records-in-delivery-order´
 /// ´test:unit:journal-compaction-chain-commits-records-in-delivery-order´
 #[test]
@@ -777,6 +807,8 @@ fn journal_compaction_chain_commits_records_in_delivery_order() {
     assert_eq!(fixture.open().checkpoint.head, expected);
 }
 
+/// If the committed delivery is corrupt, reopening fails and leaves the interrupted replacement available for inspection.
+///
 /// ´claim:loophome:journal-corruption-does-not-destroy-replacement-evidence´
 /// ´test:unit:journal-corruption-does-not-destroy-replacement-evidence´
 #[test]
@@ -811,6 +843,8 @@ fn journal_corruption_does_not_destroy_replacement_evidence() {
     );
 }
 
+/// When space runs low, the journal refuses a replacement that would use the room it still needs to compact history.
+///
 /// ´claim:loophome:journal-record-growth-preserves-compaction-scratch´
 /// ´test:unit:journal-record-growth-preserves-compaction-scratch´
 #[test]
@@ -843,6 +877,8 @@ fn journal_record_growth_preserves_compaction_scratch() {
     assert!(store::size(&journal.root).expect("bounded journal") <= JOURNAL_MAX_BYTES);
 }
 
+/// A reservation protects its delivery across restarts until explicit release, and a caller cannot reserve a record already pruned.
+///
 /// ´claim:loophome:mail-reservation-pins-survive-service-restart-until-explicit-release´
 /// ´test:unit:mail-reservation-pins-survive-service-restart-until-explicit-release´
 #[test]
@@ -883,6 +919,8 @@ fn mail_reservation_pins_survive_service_restart_until_explicit_release() {
     );
 }
 
+/// If the reservation file disappears, reopening and retirement both stop because neither can tell which references are still live.
+///
 /// ´claim:loophome:missing-reservation-projection-never-means-no-live-references´
 /// ´test:unit:missing-reservation-projection-never-means-no-live-references´
 #[test]
@@ -897,6 +935,8 @@ fn missing_reservation_projection_never_means_no_live_references() {
     );
 }
 
+/// A reservation protects its delivery across a restart, and a competing prune waits for the reservation lock before keeping the letter.
+///
 /// ´claim:loophome:reservation-admission-pins-before-exposure-and-blocks-pruning´
 /// ´test:unit:reservation-admission-pins-before-exposure-and-blocks-pruning´
 #[test]
@@ -950,6 +990,8 @@ fn reservation_admission_pins_before_exposure_and_blocks_pruning() {
     assert_eq!(journal.prune(&later(), &Pins::default()).expect("prune"), 1);
 }
 
+/// Looking up a reservation preserves the file’s bytes, inode and modification time, and a missing key stays missing.
+///
 /// ´claim:loophome:reservation-verification-is-read-only´
 /// ´test:unit:reservation-verification-is-read-only´
 #[test]
@@ -979,6 +1021,8 @@ fn reservation_verification_is_read_only() {
     assert_eq!(bytes, fs::read(&path).expect("refusal leaves bytes"));
 }
 
+/// Retrying a reservation for the same delivery succeeds, but a second delivery cannot take its place under the same key.
+///
 /// ´claim:loophome:interrupted-binding-retries-the-same-pin-and-refuses-a-changed-delivery´
 /// ´test:unit:interrupted-binding-retries-the-same-pin-and-refuses-a-changed-delivery´
 #[test]
@@ -1017,6 +1061,8 @@ fn interrupted_binding_retries_the_same_pin_and_refuses_a_changed_delivery() {
     );
 }
 
+/// A full reservation file still accepts a repeat of an existing binding while refusing a new one.
+///
 /// ´claim:loophome:reservation-projection-bound-preserves-existing-bindings´
 /// ´test:unit:reservation-projection-bound-preserves-existing-bindings´
 #[test]
@@ -1134,6 +1180,8 @@ fn reservation_state(root: &std::path::Path) -> ReservationState {
     }
 }
 
+/// After a directory swap the original journal still receives the reservation, and verification neither creates a missing file nor accepts a less private directory.
+///
 /// # Panics
 /// Panics if binding follows a replacement path or verification changes durable state.
 /// ´claim:loophome:journal-reservation-binding-retains-custody´
@@ -1216,6 +1264,8 @@ fn journal_reservation_binding_retains_custody() {
     fs::set_permissions(&retained, fs::Permissions::from_mode(0o700)).expect("restore mode");
 }
 
+/// A reply lookup follows the held journal through a rename and returns only matching, undiscarded deliveries in order or reports that the list is too long.
+///
 /// ´claim:loophome:reply-designation-query-retains-custody´
 /// ´test:unit:journal-reply-designation-query-retains-custody´
 #[test]
@@ -1340,6 +1390,8 @@ fn journal_reply_designation_query_retains_custody() {
         .expect_err("corrupt record refuses");
 }
 
+/// The running byte count agrees with the files on disk after a write, compaction and restart without scanning history for each admission.
+///
 /// ´claim:loophome:journal-running-bytes-follow-writes-and-compaction´
 /// ´test:unit:journal-running-bytes-follow-writes-and-compaction´
 #[test]
@@ -1372,6 +1424,8 @@ fn journal_running_bytes_follow_writes_and_compaction() {
     );
 }
 
+/// Even if a replacement stops midway, the byte count matches the space in use both immediately and after reopening.
+///
 /// ´claim:loophome:journal-running-bytes-count-interrupted-replacements´
 /// ´test:unit:journal-running-bytes-count-interrupted-replacements´
 #[test]
@@ -1399,6 +1453,8 @@ fn journal_running_bytes_count_interrupted_replacements() {
     }
 }
 
+/// Adding or removing a reservation under the directory lock updates the service’s byte count without a walk through the journal.
+///
 /// ´claim:loophome:journal-running-bytes-observe-external-reservations-under-lock´
 /// ´test:unit:journal-running-bytes-observe-external-reservations-under-lock´
 #[test]
@@ -1444,6 +1500,8 @@ fn journal_running_bytes_observe_external_reservations_under_lock() {
     }
 }
 
+/// Completion frees the outgoing name but keeps the temporary path reserved until pruning, and a restart still picks the next unused serial.
+///
 /// ´claim:loophome:journal-preparation-index-follows-durable-lifecycle´
 /// ´test:unit:journal-preparation-index-follows-durable-lifecycle´
 #[test]
@@ -1503,6 +1561,8 @@ fn journal_preparation_index_follows_durable_lifecycle() {
     );
 }
 
+/// When a discard write stops midway, a pending query fails on unresolved scratch or reflects the committed result instead of showing an old answer.
+///
 /// ´claim:loophome:journal-preparation-index-invalidates-on-interrupted-write´
 /// ´test:unit:journal-preparation-index-invalidates-on-interrupted-write´
 #[test]
@@ -1540,6 +1600,8 @@ fn journal_preparation_index_invalidates_on_interrupted_write() {
     }
 }
 
+/// Pruning the first of two deliveries that share a temporary path leaves it reserved until the second record goes too.
+///
 /// ´claim:loophome:journal-preparation-index-retains-shared-paths´
 /// ´test:unit:journal-preparation-index-retains-shared-paths´
 #[test]

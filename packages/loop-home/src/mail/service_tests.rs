@@ -88,6 +88,8 @@ impl Drop for Fixture {
     }
 }
 
+/// Each sender gets one turn per round and its letters go in slug order, with the addressee breaking a tie.
+///
 /// ´claim:loophome:mail-core-orders-a-finite-scan-by-slug-and-sender-rounds´
 /// ´test:unit:mail-core-orders-a-finite-scan-by-slug-and-sender-rounds´
 #[test]
@@ -120,6 +122,8 @@ fn mail_core_orders_a_finite_scan_by_slug_and_sender_rounds() {
     );
 }
 
+/// A worker may write to its loop and to an expressly allowed peer, while the reverse direction, a retired sender and another loop each get a specific refusal.
+///
 /// ´claim:loophome:mail-configuration-validates-directed-estate-grants´
 /// ´test:unit:mail-configuration-validates-directed-estate-grants´
 #[test]
@@ -173,6 +177,8 @@ fn mail_configuration_validates_directed_estate_grants() {
     assert_eq!(config.other["other"].as_str(), Some("preserved"));
 }
 
+/// A retry after any interrupted refusal keeps the source intact and publishes the reason and size without copying the body into the notice.
+///
 /// ´claim:loophome:mail-refusal-restarts-each-publication-boundary-with-source-intact´
 /// ´test:unit:mail-refusal-restarts-each-publication-boundary-with-source-intact´
 #[test]
@@ -212,6 +218,8 @@ fn mail_refusal_restarts_each_publication_boundary_with_source_intact() {
     }
 }
 
+/// A reason suffix proves nothing on its own, and cleanup refuses to erase a sender’s replacement under the old notice name.
+///
 /// ´claim:loophome:mail-refusal-never-trusts-suffix-or-overwrites-actor-entries´
 /// ´test:unit:mail-refusal-never-trusts-suffix-or-overwrites-actor-entries´
 #[test]
@@ -255,6 +263,8 @@ fn mail_refusal_never_trusts_suffix_or_overwrites_actor_entries() {
     );
 }
 
+/// Even an undecodable or full-length filename gets a recognizable notice under a digest that disappears when the sender withdraws the source.
+///
 /// ´claim:loophome:mail-refusal-fallback-and-withdrawal-preserve-raw-names´
 /// ´test:unit:mail-refusal-fallback-and-withdrawal-preserve-raw-names´
 #[test]
@@ -293,6 +303,8 @@ fn mail_refusal_fallback_and_withdrawal_preserve_raw_names() {
     }
 }
 
+/// An empty or binary letter up to the exact limit gets a byte count and digest, while an extra byte or a second link stops admission.
+///
 /// ´claim:loophome:mail-core-inspects-opaque-bounds-and-file-kind-before-claim´
 /// ´test:unit:mail-core-inspects-opaque-bounds-and-file-kind-before-claim´
 #[test]
@@ -335,6 +347,8 @@ fn mail_core_inspects_opaque_bounds_and_file_kind_before_claim() {
     );
 }
 
+/// A repeated timestamp and a backwards jump each cost a wait before the service accepts the next millisecond and remembers it after restart.
+///
 /// ´claim:loophome:mail-core-sleeps-through-equal-and-backward-utc-before-admission´
 /// ´test:unit:mail-core-sleeps-through-equal-and-backward-utc-before-admission´
 #[test]
@@ -395,12 +409,16 @@ fn mail_core_sleeps_through_equal_and_backward_utc_before_admission() {
     ));
 }
 
+/// A registered recipient whose inbox cannot be checked keeps its delivery history until a trusted retirement releases it.
+///
 /// ´claim:loophome:unavailable-inbox-pins-until-trusted-retirement´
 /// ´test:unit:unavailable-inbox-pins-until-trusted-retirement´
 #[test]
 fn unavailable_inbox_pins_until_trusted_retirement() {
     unavailable_pin_transition(false);
 }
+/// Removing the loop from the registry lets the service prune an old delivery even though its inbox is unavailable.
+///
 /// ´claim:loophome:deregistered-loop-releases-unavailable-recipient-pins´
 /// ´test:unit:deregistered-loop-releases-unavailable-recipient-pins´
 #[test]
@@ -542,6 +560,8 @@ fn unavailable_pin_transition(deregistered: bool) {
     );
 }
 
+/// A sender can read the original mode failure in a recognized refusal notice even after the host registry changes.
+///
 /// # Panics
 /// Panics if a real anchored decision failure loses its named refusal in the sidecar.
 /// ´claim:loophome:mail-service-records-anchor-refusal-code´
@@ -636,6 +656,8 @@ fn copy_actor(fixture: &Fixture) -> Actor {
         active: true,
     }
 }
+/// Only an exact known check at the start of an entry error becomes the public reason code.
+///
 /// ´claim:loophome:mail-entry-refusal-code-uses-a-closed-allowlist´
 /// ´test:unit:mail-entry-refusal-code-uses-a-closed-allowlist´
 #[test]
@@ -808,6 +830,8 @@ fn mail_recovery_history_reads_do_not_multiply_by_mailboxes() {
     );
 }
 
+/// The first scan and a scan at the retention deadline each walk history once more than an intervening wake.
+///
 /// ´claim:loophome:mail-scan-prunes-at-startup-and-deadline-not-every-wakeup´
 /// ´test:unit:mail-scan-prunes-at-startup-and-deadline-not-every-wakeup´
 #[test]
@@ -850,6 +874,8 @@ fn mail_scan_prunes_at_startup_and_deadline_not_every_wakeup() {
     );
 }
 
+/// Removing the recorded inbox entry releases its hold on history even with other mail present and requires no directory listing.
+///
 /// ´claim:loophome:mail-retention-probes-recorded-names-without-listing-inboxes´
 /// ´test:unit:mail-retention-probes-recorded-names-without-listing-inboxes´
 #[test]
@@ -911,6 +937,8 @@ fn mail_retention_probes_recorded_names_without_listing_inboxes() {
     assert_eq!(io::NAME_SCANS.with(std::cell::Cell::get), 0);
 }
 
+/// A wake every millisecond starts four scans in the first second, and a last start one second in the past calls for no delay.
+///
 /// ´claim:loophome:mail-wake-scan-starts-have-a-minimum-gap´
 /// ´test:unit:mail-wake-scan-starts-have-a-minimum-gap´
 #[test]
@@ -935,6 +963,8 @@ fn mail_wake_scan_starts_have_a_minimum_gap() {
     );
 }
 
+/// Retries alternate senders and sort each sender’s letters by slug even when the deadlines arrive in another order.
+///
 /// ´claim:loophome:mail-retry-batches-keep-sender-and-slug-order´
 /// ´test:unit:mail-retry-batches-keep-sender-and-slug-order´
 #[test]
@@ -959,6 +989,8 @@ fn mail_retry_batches_keep_sender_and_slug_order() {
     );
 }
 
+/// A storage shortage or changing source gets a timed retry, while a bad name or a missing grant stays off the short retry clock.
+///
 /// ´claim:loophome:mail-retry-clock-holds-only-refusals-a-watched-change-cannot-repair´
 /// ´test:unit:mail-retry-clock-holds-only-refusals-a-watched-change-cannot-repair´
 #[test]

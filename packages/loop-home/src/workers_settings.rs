@@ -1091,6 +1091,8 @@ fn validate_workspace_policy(value: &toml::Value) -> Result<(), LoopError> {
 #[cfg(test)]
 mod workspace_policy_tests {
     use super::*;
+    /// A workspace policy with two full digests passes, while a shortened first digest or an unexpected field fails validation.
+    ///
     /// ´claim:loophome:workspace-policy-reader-requires-both-published-digests´
     /// ´test:unit:workspace-policy-reader-requires-both-published-digests´
     #[test]
@@ -1111,6 +1113,8 @@ mod workspace_policy_tests {
         }
     }
 
+    /// A host route for agy gives it no place in a boxed worker’s backend or vendor host table.
+    ///
     /// # Panics
     /// Panics if boxed workers settings admit an Agy backend or vendor host.
     /// ´claim:loophome:boxed-workers-settings-reject-agy-vendor´
@@ -1132,6 +1136,8 @@ mod workspace_policy_tests {
 mod codex_member_tests {
     use super::*;
 
+    /// A Codex member can omit the route list or name the host once, and any other route points back to the setting’s line.
+    ///
     /// # Panics
     /// Panics if a route list changes the default or accepts an unsafe route.
     /// ´claim:loophome:codex-routes-remain-host-only-until-other-routes-are-proven´
@@ -1173,6 +1179,8 @@ mod codex_member_tests {
         );
     }
 
+    /// Ordinary entry passes three settings strings byte for byte, and assigning a Codex member adds a hold on commands.
+    ///
     /// # Panics
     /// Panics if an unenrolled loop's entry transport gains a route-hold word.
     /// ´claim:loophome:unenrolled-entry-transport-keeps-its-environment´
@@ -1199,6 +1207,8 @@ mod codex_member_tests {
         );
     }
 
+    /// An assignment works only with the keeper’s grant for the same loop, and a rejected grant names the keeper and settings file.
+    ///
     /// ´claim:loophome:codex-member-grant-requires-assignment-and-allowance´
     /// ´test:unit:codex-assignment-and-grant-are-separate´
     #[test]
@@ -1243,6 +1253,8 @@ mod codex_member_tests {
         }
     }
 
+    /// A bad member name, misplaced key or broken list points to its source line and tells the operator how to fix it.
+    ///
     /// ´claim:loophome:codex-member-settings-name-source-and-repair´
     /// ´test:unit:codex-settings-refusals-name-source-line-and-remedy´
     #[test]

@@ -89,6 +89,8 @@ fn validate(
     )
 }
 
+/// The receiver refuses an oversized or ambiguous declaration and one prepared for a different operation.
+///
 /// # Panics
 /// Panics if the manifest admits an undeclared authority or malformed shape.
 /// ´claim:loophome:anchor-manifest-is-bounded-and-operation-bound´
@@ -133,6 +135,8 @@ fn anchor_manifest_is_bounded_and_operation_bound() {
     }
 }
 
+/// A receiver can tell a missing file from a substituted one and identify a mismatch in kind, owner or permissions.
+///
 /// # Panics
 /// Panics if a named custody refusal is lost.
 /// ´claim:loophome:anchor-bundle-refuses-missing-substituted-kind-owner-and-mode´
@@ -196,6 +200,8 @@ fn anchor_bundle_refuses_missing_substituted_kind_owner_and_mode() {
     );
 }
 
+/// An undeclared alias fails the handoff, while two authorized handles for the same file both close on the next exec.
+///
 /// # Panics
 /// Panics if inherited numbers or aliases grant undeclared authority.
 /// ´claim:loophome:anchor-inheritance-validates-identities-and-aliases´
@@ -238,6 +244,8 @@ fn anchor_inheritance_validates_identities_and_aliases() {
     }
 }
 
+/// A permitted mail access list still lets the reader open a child by name, but a link, a detour or wider write access stops it.
+///
 /// # Panics
 /// Panics if a path escape or ACL widening is admitted.
 /// ´claim:loophome:anchor-confined-opens-preserve-acl-custody´
@@ -311,6 +319,8 @@ fn extended_acl_refusal_follows_the_held_file() {
     assert!(!crate::custody::has_extended_acl(&replacement).expect("new file ACL"));
 }
 
+/// After a directory moves, the reader still checks its allocations against its registry and can dispense with the ledger only when the registry remains.
+///
 /// # Panics
 /// Panics if the anchored reader reopens the old path or omits registry validation.
 /// ´claim:loophome:anchor-ledger-and-registry-share-one-capability´
@@ -367,6 +377,8 @@ fn anchor_ledger_and_registry_share_one_capability() {
     );
 }
 
+/// Proof about a root-owned file covers that file alone, so the same overflow UID cannot authorize a child or directory.
+///
 /// # Panics
 /// Panics if an overflow representation alone authorizes a child or directory.
 /// ´claim:loophome:anchor-root-file-proof-does-not-authorize-overflow-walks´
@@ -423,6 +435,8 @@ fn anchor_root_file_proof_does_not_authorize_overflow_walks() {
     );
 }
 
+/// Even the largest allowed handoff delivers every descriptor for the intended file with close-on-exec set.
+///
 /// # Panics
 /// Panics if the rights control buffer truncates a valid 64-descriptor bundle.
 /// ´claim:loophome:anchor-rights-count-sizes-the-control-buffer´
@@ -453,6 +467,8 @@ fn anchor_rights_count_sizes_the_control_buffer() {
     }
 }
 
+/// The receiver reports a transport error for a bad frame, too many descriptors or a sender that closes before sending any.
+///
 /// # Panics
 /// Panics if truncation, count mismatch, extra data or an absent EOF is accepted.
 /// ´claim:loophome:anchor-rights-refuse-malformed-or-incomplete-frames´
@@ -488,6 +504,8 @@ fn anchor_rights_refuse_malformed_or_incomplete_frames() {
     );
 }
 
+/// Host verification rejects a partial map and even a full identity map split across two ranges.
+///
 /// # Panics
 /// Panics if a partial map can become a host verifier.
 /// ´claim:loophome:anchor-host-verifier-requires-one-identity-range´
@@ -509,6 +527,8 @@ fn anchor_host_verifier_requires_one_identity_range() {
     HostVerifier::current().expect("live host map");
 }
 
+/// After one transfer the sender must close promptly, and refusing extra bytes or descriptors must release every copy of the pipe writer.
+///
 /// # Panics
 /// Panics if trailing messages or an unclosed sender escape the receive deadline, or a refused frame leaves a descriptor open.
 /// ´claim:loophome:anchor-rights-require-bounded-eof´
@@ -569,6 +589,8 @@ fn anchor_rights_require_bounded_eof() {
     assert_eq!(reader.read(&mut byte).expect("refused copies closed"), 0);
 }
 
+/// Changing the declared owner to match the UID in the registry still leaves the receiver able to detect the wrong owner on the open file.
+///
 /// # Panics
 /// Panics if declaration-supplied owner claims can replace the configuration grant.
 /// ´claim:loophome:anchor-configuration-precedes-loop-owner-authorization´
@@ -637,6 +659,8 @@ fn anchor_configuration_precedes_loop_owner_authorization() {
     );
 }
 
+/// The host refuses to pin an input reached through a symbolic link or a directory others can write.
+///
 /// # Panics
 /// Panics if a link or writable host ancestor is pinned.
 /// ´claim:loophome:anchor-host-walk-refuses-links-and-writable-parents´
@@ -668,6 +692,8 @@ fn anchor_host_walk_refuses_links_and_writable_parents() {
     fs::set_permissions(&fixture.0, fs::Permissions::from_mode(0o700)).expect("restore parent");
 }
 
+/// The verifier holds a host executable by path descriptor and refuses to substitute a loop user for the host owner.
+///
 /// # Panics
 /// Panics if an executable is not pinned `O_PATH` or defers its ownership proof.
 /// ´claim:loophome:anchor-executable-pins-require-host-owner-proof´
@@ -717,6 +743,8 @@ fn anchor_executable_pins_require_host_owner_proof() {
     );
 }
 
+/// An operator can tell a writable ancestor, an overlong component and a missing descriptor apart from the operation and failed check in the error.
+///
 /// # Panics
 /// Panics if ownership, mode, syscall or transport failures lose their distinct cause.
 /// ´claim:loophome:anchor-refusals-retain-the-failed-check´
@@ -787,6 +815,8 @@ fn anchor_refusals_retain_the_failed_check() {
     );
 }
 
+/// Malformed configuration tells the operator whether the registry or the allocations ledger failed to parse.
+///
 /// # Panics
 /// Panics if registry and ledger schema failures lose their parser-specific cause.
 /// ´claim:loophome:anchor-configuration-refusals-retain-parser-causes´
@@ -822,6 +852,8 @@ fn anchor_configuration_refusals_retain_parser_causes() {
     );
 }
 
+/// An executable held open still runs after unlinking, while a script whose interpreter was never opened fails to start.
+///
 /// # Panics
 /// Panics if execution reopens a removed pathname or falls back for an unsupported script.
 /// ´claim:loophome:anchor-exec-retains-the-held-file´
@@ -894,6 +926,8 @@ fn null_input_reference() -> File {
     null
 }
 
+/// When a process runs out of descriptors, each error names the copy it failed to make and preserves the operating system’s reason.
+///
 /// # Panics
 /// Panics if descriptor exhaustion loses its named cause or consumed stdin can become a capability slot.
 /// ´claim:loophome:anchor-descriptor-system-failures-retain-their-cause´
@@ -1012,6 +1046,8 @@ fn anchor_descriptor_system_failures_retain_their_cause() {
     }
 }
 
+/// Replacing a private source by name leaves the reader holding the original bytes, and wider access to that open file makes a new request fail.
+///
 /// # Panics
 /// Panics if retaining a private source reopens its name or accepts a widened file.
 /// ´claim:loophome:retained-private-source-binds-the-open-inode´

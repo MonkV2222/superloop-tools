@@ -308,22 +308,32 @@ fn antigravity_pre_invocation_refusals_leave_state_absent() {
 /// ´test:integration:antigravity-pre-invocation-refuses-cli-and-subagent-artifact-path´
 #[test]
 fn antigravity_pre_invocation_refuses_cli_and_subagent_artifact_path() {
-    let fixture = Fixture::new();
-    let home = fixture.0.join("home");
-    let cwd = home.join("project");
-    std::fs::create_dir_all(&cwd).expect("project");
-    for part in ["subagents", "antigravity-cli"] {
-        let payload = serde_json::json!({"hookEventName":"PreInvocation","conversationId":"session","rootConversationId":"session","artifactDirectoryPath":cwd.join(part).join("artifacts"),"cwd":cwd,"invocationNum":0,"initialNumSteps":1});
-        let output = run_at(
-            &payload,
+    let (_fixture, home, cwd, state) = enabled_fixture();
+    let transcript = cwd.join("transcript.jsonl");
+    std::fs::write(&transcript, []).expect("empty transcript");
+    let rulebook = cwd.join("ORCHESTRATION.md");
+    std::fs::write(&rulebook, "Fictional orchestration rules.\n").expect("rulebook");
+    let env = [("ORCHESTRATION_FILE", rulebook.to_str().expect("rulebook"))];
+    let mut payload = serde_json::json!({"hookEventName":"PreInvocation","conversationId":"session","rootConversationId":"session","transcriptPath":transcript,"cwd":cwd,"invocationNum":0,"initialNumSteps":1});
+    let invoke = |prompt: &serde_json::Value| {
+        run_at_env(
+            prompt,
             "pre-invocation",
             home.to_str().expect("home"),
             cwd.to_str().expect("cwd"),
-        );
+            &env,
+        )
+    };
+    for part in ["subagents", "antigravity-cli"] {
+        payload["artifactDirectoryPath"] = serde_json::json!(cwd.join(part).join("artifacts"));
+        let output = invoke(&payload);
         assert_eq!(output.status.code(), Some(0));
         assert_eq!(output.stdout, b"{}\n");
+        assert_eq!(std::fs::read_dir(&state).expect("state").count(), 1);
     }
-    assert!(!session_core::Harness::Antigravity.state_dir(&home).exists());
+    payload["artifactDirectoryPath"] = serde_json::json!(cwd.join("artifacts"));
+    let accepted = invoke(&payload);
+    assert!(String::from_utf8_lossy(&accepted.stdout).contains("Fictional orchestration rules."));
 }
 
 /// Captured subagent server-restart notices clear armed timers while other causes and senders do not.
@@ -1661,6 +1671,7 @@ fn antigravity_violation_feedback_and_cap_notice() {
 
 /// The explicit registry and a search-path entry expose only an inbox-presence notice.
 /// ´claim:superloopantigravityhook:inbox-presence-notice´
+/// (´claim:superloopantigravityhook:pre-invocation-fail-open-audience´)
 /// (´claim:superloopantigravityhook:turn-start-mail-independent´)
 /// ´test:integration:antigravity-inbox-presence-notice´
 #[test]
@@ -1700,59 +1711,54 @@ fn antigravity_inbox_presence_notice() {
             .expect("reason")
             .contains("You've got mail.")
     );
-    std::fs::write(state.join("orchestrator-disabled-GLOBAL"), []).expect("disable orchestration");
-    std::fs::remove_file(&transcript).expect("remove transcript");
-    std::fs::create_dir(&transcript).expect("unreadable transcript path");
+    let rulebook = cwd.join("ORCHESTRATION.md");
+    std::fs::write(&rulebook, "Fictional orchestration rules.\n").expect("rulebook");
+    for step in [7, -1] {
+        append_row(
+            &transcript,
+            &serde_json::json!({"source":"SYSTEM","type":"CHECKPOINT","step_index":step}),
+        );
+    }
     let prompt = serde_json::json!({"hookEventName":"PreInvocation","conversationId":"session","rootConversationId":"session","transcriptPath":transcript,"cwd":cwd,"invocationNum":0,"initialNumSteps":5});
-    let disabled = run_at_env(
-        &prompt,
-        "pre-invocation",
-        home.to_str().expect("home"),
-        cwd.to_str().expect("cwd"),
-        &[
-            ("ENTER_LOOP_REGISTRY", registry.to_str().expect("registry")),
-            ("PATH", bin.to_str().expect("bin")),
-        ],
-    );
-    let disabled_json: serde_json::Value =
-        serde_json::from_slice(&disabled.stdout).expect("mail-only response");
-    assert_eq!(
-        disabled_json["injectSteps"][0]["systemMessage"]["systemMessage"],
-        "You've got mail."
-    );
-    assert!(!state.join("orchestrator-scope-session.json").exists());
+    let invoke = || {
+        run_at_env(
+            &prompt,
+            "pre-invocation",
+            home.to_str().expect("home"),
+            cwd.to_str().expect("cwd"),
+            &[
+                ("ENTER_LOOP_REGISTRY", registry.to_str().expect("registry")),
+                ("PATH", bin.to_str().expect("bin")),
+                ("ORCHESTRATION_FILE", rulebook.to_str().expect("rulebook")),
+            ],
+        )
+    };
+    let assert_mail_only = || {
+        let output = invoke();
+        assert_eq!(output.status.code(), Some(0));
+        let notice: serde_json::Value =
+            serde_json::from_slice(&output.stdout).expect("mail notice");
+        assert_eq!(
+            notice,
+            serde_json::json!({"injectSteps":[{"systemMessage":{"systemMessage":"You've got mail."}}]})
+        );
+        assert_no_scope_state(&state);
+    };
+    assert_mail_only();
+    std::fs::write(state.join("orchestrator-disabled-GLOBAL"), []).expect("disable orchestration");
+    std::fs::write(&transcript, []).expect("empty transcript");
+    assert_mail_only();
     std::fs::remove_file(state.join("orchestrator-disabled-GLOBAL")).expect("enable global scope");
     let (_, project_flag) =
         session_core::orchestrator_toggle::flags(&state, cwd.to_str().expect("cwd"));
     std::fs::write(&project_flag, []).expect("disable project scope");
-    let project_disabled = run_at_env(
-        &prompt,
-        "pre-invocation",
-        home.to_str().expect("home"),
-        cwd.to_str().expect("cwd"),
-        &[
-            ("ENTER_LOOP_REGISTRY", registry.to_str().expect("registry")),
-            ("PATH", bin.to_str().expect("bin")),
-        ],
-    );
-    let project_json: serde_json::Value =
-        serde_json::from_slice(&project_disabled.stdout).expect("project mail-only response");
-    assert_eq!(
-        project_json["injectSteps"][0]["systemMessage"]["systemMessage"],
-        "You've got mail."
-    );
-    assert_no_scope_state(&state);
+    assert_mail_only();
+    std::fs::remove_file(&project_flag).expect("enable project scope");
+    let enabled = invoke();
+    assert!(String::from_utf8_lossy(&enabled.stdout).contains("Fictional orchestration rules."));
+    std::fs::write(&project_flag, []).expect("disable project scope");
     std::fs::remove_dir_all(&inbox).expect("remove inbox");
-    let failed = run_at_env(
-        &prompt,
-        "pre-invocation",
-        home.to_str().expect("home"),
-        cwd.to_str().expect("cwd"),
-        &[
-            ("ENTER_LOOP_REGISTRY", registry.to_str().expect("registry")),
-            ("PATH", bin.to_str().expect("bin")),
-        ],
-    );
+    let failed = invoke();
     assert_eq!(failed.stdout, b"{}\n");
     let log = std::fs::read_to_string(state.join("orchestrator.log")).expect("listing failure log");
     assert!(log.contains("LettersListingFailed"));
