@@ -337,7 +337,7 @@ impl Store {
 
 fn rubric_ancestor(
     uid: u32,
-    mode: u32,
+    mode: libc::mode_t,
     owner: &loop_home::ancestor::Owners,
     loop_owner: &loop_home::ancestor::Owners,
 ) -> Result<(), LaneError> {

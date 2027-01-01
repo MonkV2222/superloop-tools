@@ -5,7 +5,7 @@
 //!
 //! | Test | Area | Claim |
 //! |------|------|-------|
-//! | [`the_repository_snapshot_loads_as_one_exact_surface`] | declarations | The repository exposes exactly the fixed and parameter declaration documents, while the imports directory belongs to the registry loader; every envelope parses independently, and the atomic loader accepts their joined snapshot with 41 partitions, 86 may-cite rows and three list rows. The declared environment relation is also the exact relation the imported generic snapshot publishes, with the generic title genres held as extensions. |
+//! | [`the_repository_snapshot_loads_as_one_exact_surface`] | declarations | The repository exposes exactly the fixed and parameter declaration documents, while the imports directory belongs to the registry loader; every envelope parses independently, and the atomic loader accepts their joined snapshot with 41 partitions, 86 may-cite rows and four list rows. The declared environment relation is also the exact relation the imported generic snapshot publishes, with the generic title genres held as extensions. |
 
 //! Repository declaration-loading integration tests.
 
@@ -61,7 +61,7 @@ fn relation_pairs(relation: &KindRelation, extensions: bool) -> BTreeSet<(String
 /// The repository exposes exactly the fixed and parameter declaration documents,
 /// while the imports directory belongs to the registry loader; every envelope
 /// parses independently, and the atomic loader accepts their joined snapshot
-/// with 41 partitions, 86 may-cite rows and three list rows.
+/// with 41 partitions, 86 may-cite rows and four list rows.
 /// The declared environment relation is also the exact relation the imported
 /// generic snapshot publishes, with the generic title genres held as extensions.
 ///
@@ -111,7 +111,7 @@ fn the_repository_snapshot_loads_as_one_exact_surface() {
         assert!(snapshot.policies().contains(&pair));
         assert!(list_keys.contains(&pair));
     }
-    assert_eq!(snapshot.lists().values().map(Rows::len).sum::<usize>(), 3);
+    assert_eq!(snapshot.lists().values().map(Rows::len).sum::<usize>(), 4);
 
     let imported_registry = &snapshot
         .normalized_imports()

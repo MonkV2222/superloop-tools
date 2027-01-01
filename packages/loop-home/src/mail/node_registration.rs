@@ -275,6 +275,8 @@ mod tests {
         }
     }
 
+    /// A directed grant permits mail only in the listed direction, and a name that leaves no room for its receiving group fails registration.
+    ///
     /// ´claim:loophome:node-registration-validates-complete-policy´
     /// ´test:unit:node-registration-validates-complete-policy´
     #[test]

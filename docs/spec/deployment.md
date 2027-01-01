@@ -32,9 +32,9 @@ This division fixes the maintained implementation and build layers. Package boun
 
 **Rule (Rust or Meson only)** · `rule:deployment:rust-or-meson-only`
 
-Maintained executable and library behavior shall be implemented in Rust. Meson shall be the only maintained build and install orchestration layer. The tools repository holds the one Cargo workspace and the root Meson graph that enumerates its packages; a package-level declaration owns each Rust target, scoped test set, and installable output. The generic and instance repositories hold documents-only Meson layers that run the deployed tools and build nothing. Shared behavior belongs in an explicit Rust library rather than being duplicated in wrappers (`rule:buildcontracts:repository-boundaries`).
+Maintained executable and library behavior shall be implemented in Rust. Meson shall be the only maintained build and install orchestration layer. The tools repository holds the one Cargo workspace and the root Meson graph that enumerates its packages; the root program table directs staging in ``programs/meson.build``. A package keeps a Meson file for the sources, tests or installation steps it adds. The generic and instance repositories hold documents-only Meson layers that run the deployed tools and build nothing. Shared behavior belongs in an explicit Rust library rather than being duplicated in wrappers (`rule:buildcontracts:repository-boundaries`). Uninstalled Python in the source tree may resolve dependencies and run, record and judge checks. It builds only through Cargo and Meson.
 
-Meson selects and orders Rust outputs and obtains every binary through the Rust sync primitive. The tools layer installs its native outputs and public specifications through Meson declarations. The generic and instance layers, which build nothing, invoke the deployed Rust install primitive with their own declared target maps. Meson shall not reimplement the primitive's content, backup, permission, and modification-time contract. Shared installation behavior stays in that primitive under the no-shell decision (`[ORCHESTRATION-dec:decisions:no-shell]`). A package split, merge, or port must leave the external contract unchanged unless a separate owner-ratified change applies (`[ORCHESTRATION-rule:architecture:external-contract-stability]`).
+Meson selects and orders Rust outputs and obtains every binary through the Rust sync primitive. The tools layer installs its native outputs and public specifications through Meson declarations. Meson installs the documents declared by the generic repository. The instance layer invokes the deployed Rust install primitive with its declared target maps. Meson shall not reimplement the primitive's content, backup, permission, and modification-time contract. Shared installation behavior stays in that primitive under the no-shell decision (`[ORCHESTRATION-dec:decisions:no-shell]`). A package split, merge, or port must leave the external contract unchanged unless a separate owner-ratified change applies (`[ORCHESTRATION-rule:architecture:external-contract-stability]`).
 
 **Rule (No shell helpers)** · `rule:deployment:no-shell-helpers`
 
@@ -66,7 +66,7 @@ For a tools installation, the milestone tag shall be a signed release tag reacha
 
 No later tag, branch name, working-tree cleanliness claim, or byte comparison may retroactively admit an earlier build. If the tag is missing, moves, or no longer matches the reviewed source, all derived build output is rejected and the release starts again from the corrected tag. This enforces tag-first milestone cadence (`[ORCHESTRATION-dec:decisions:release-cadence]`).
 
-The tools build neither builds nor installs `superloop-lint`. Operations installs the linter from its own signed release beside tools; the tools gate selects a source-built checker whose reported source commit equals the reviewed pin.
+The tools build neither builds nor installs `superloop-lint`. Operations installs the linter from its own signed release beside tools; the tools gate selects a source-built checker whose reported source commit equals the reviewed pin. At candidate opening, verify the newest signed linter release tag and the commit it names, including both signatures. Keep that commit throughout the candidate (`dec:contributing:linter-path-ownership`).
 
 **Rule (Cache intelligence)** · `rule:deployment:cache-intelligence`
 
@@ -78,7 +78,7 @@ Cache hits do not establish source provenance and cannot substitute for a requir
 
 Source work trees, Meson build directories, Rust target directories, package caches, compiler temporaries, link outputs, and generated test data shall use the domain's assigned disk-backed workspace surface. A memory-backed system temporary surface may hold only small bounded control data and shall never be the fallback for build or bulk-install staging.
 
-Before launch, the build controller resolves the registered workspace and temporary roots, verifies their declared storage class and ownership, and checks the current run-specific free-space margin. Missing placement, insufficient margin, or fallback prevents the build. The path and capacity are registry facts; disk-backed placement and preflight are durable constraints. Server builds additionally satisfy (`[ORCHESTRATION-rule:server:disk-backed-workspace]`).
+Before launch, the build controller resolves the registered workspace and temporary roots, verifies their declared storage class and ownership, and checks the current run-specific free-space margin. Missing placement, insufficient margin, or fallback prevents the build. The path and capacity are registry facts; disk-backed placement and preflight are durable constraints. Server builds also satisfy (`[ORCHESTRATION-rule:server:disk-backed-workspace]`) in their assigned node work area (`[ORCHESTRATION-def:oper:node-work-area]`).
 
 **Scenario (Host compile overrun)** · `scenario:deployment:host-compile-overrun`
 
@@ -90,11 +90,11 @@ A tagged installation build or qualifying vendored-checker build that crosses th
 
 ## Installation · `sec:deployment:installation`
 
-This division turns one admitted milestone tag into declared managed copies. Native tools destinations are declared in Meson and verified through staged inventories and build provenance. The target-map protocol and managed-copy requirements below govern the generic and instance installations performed by the Rust install primitive.
+Meson installs native tools outputs and generic documents at their declared destinations. Staged inventories and build provenance verify these copies. The target-map protocol and managed-copy requirements below apply to the instance layer.
 
 **Protocol (Meson install)** · `proto:deployment:meson-install`
 
-Installation from a milestone tag proceeds in repository order: tools, then generic, then instance. Each install runs only tools and shapes no older than the tree it installs, and each repository publishes to its own share folder (`rule:buildcontracts:repository-boundaries`). For target maps, the steps divide between Meson and the primitive as (`rule:buildcontracts:installation`) records:
+Installation from a milestone tag proceeds in repository order: tools, then generic, then instance. Each install runs only tools and shapes no older than the tree it installs, and each repository publishes to its own share folder (`rule:buildcontracts:repository-boundaries`). For instance target maps, the steps divide between Meson and the primitive as (`rule:buildcontracts:installation`) records:
 
 1. Meson resolves the reviewed tag to its fixed commit and verifies a clean tagged source tree as the first action of configuration; the primitive resolves both again before planning and binds the tagged target map to that identity.
 2. The host recipe resolves the trusted-host execution domain, toolchain, scheduling mechanism, disk-backed build, cache, temporary, staging, and harness configuration roots from their owned registries and passes all placement preflights; Meson and the records capture the selected values.
@@ -182,7 +182,7 @@ This division defines the evidence required before a tagged candidate may change
 
 **Verification (Install idempotence)** · `verif:deployment:install-idempotence`
 
-Install idempotence is verified against isolated harness-equivalent staging roots with the same target-map and filesystem semantics as the live roots. The verification checks these conditions:
+Install idempotence for instance target maps is verified against isolated harness-equivalent staging roots with the same target-map and filesystem semantics as the live roots. The verification checks these conditions:
 
 1. Seed each target class as absent, equal, and content-different; include a watched rulebook and an existing outgoing-byte backup.
 2. Install the fixed tagged candidate once. For every target, capture file type, exact bytes, mode, file identity, nanosecond modification stamp, backup bytes, and the install outcome.
@@ -198,9 +198,9 @@ Any unplanned write, unreported difference, extra change notice, missing backup,
 Tag provenance is verified by reconstructing one unbroken chain:
 
 1. The reviewed milestone tag resolves twice to the same reviewed commit, and the complete source diff admitted by the reviewer ends at that commit.
-2. The clean checkout tree, tagged Meson graph, selected packages, features, profile, and target map are recorded against that identity.
+2. The clean checkout tree, tagged Meson graph, selected packages, features, profile, and applicable target map are recorded against that identity.
 3. The registered toolchain and execution-domain observations, cache keys, priority evidence, build commands, test statuses, and output digests bind every binary to its in-domain build.
-4. Each copied rule or data target equals its tagged source bytes; each binary target equals the recorded tagged build output; and every installed path and mode equals the tagged target map.
+4. Each copied rule or data target equals its tagged source bytes; each binary target equals the recorded tagged build output; and every installed path and mode equals the tagged Meson declarations or the instance target map, as applicable.
 5. No server-built artifact enters a trusted-host install. Any server-returned source or evidence follows the quarantined review sequence (`[ORCHESTRATION-proto:architecture:returned-evidence-review]`) before the tag is selected.
 6. The final installed inventory names the same tag, commit, domain, mapping, and digests as the build and install records, with no intervening source or registry selection change.
 
@@ -210,11 +210,11 @@ A moved or unresolved tag, dirty checkout, unrecorded executable input, cross-do
 
 Live installation is blocked until the reviewing orchestrator proves all of the following over one exact candidate and target plan:
 
-1. The source is a fixed milestone tag whose complete change diff, Meson graph, package ownership, and target-map diff were reviewed, and whose clean commit identity is unchanged.
+1. The source is a fixed milestone tag whose complete change diff, Meson graph, package ownership, and instance target-map diff were reviewed, and whose clean commit identity is unchanged.
 2. All required package, integration, external-contract, and release checks passed over the recorded source and build outputs. Server-green evidence is retained but remains advisory as required by (`[ORCHESTRATION-rule:server:server-green-is-advisory]`).
 3. Every build was correctly classified as server development, tagged host installation, or the narrow vendored-checker exception; every executable was built in its execution domain; and no unreviewed returned artifact is an input.
 4. Minimum priority, disk-backed temporary and cache placement, current toolchain selection, free-space preflight, cache namespace, elapsed time, and any host-ceiling exception are present and satisfy the tool build contracts and the generic execution rules (`[ORCHESTRATION-rule:deployment:minimum-build-priority]`), (`[ORCHESTRATION-conv:deployment:routine-toolchain]`).
-5. A staging `meson install --destdir` used the exact live target maps and demonstrated independent copies, normalized destinations, exact content decisions, outgoing-byte backups, declared modes, unchanged mtimes for the files that (`inv:deployment:unchanged-mtime`) covers, and one detectable rulebook change event with no shell helper or symlink target.
+5. A staging `meson install --destdir` used the same Meson declarations and instance maps as the live install. It demonstrated independent copies, normalized destinations and declared modes. For mapped targets it also demonstrated exact content decisions, outgoing-byte backups, unchanged mtimes for the files that (`inv:deployment:unchanged-mtime`) covers, and one detectable rulebook change event with no shell helper or symlink target.
 6. Install-idempotence and tag-provenance verification passed, and the planned live add, change, unchanged, backup, and refusal sets match the reviewed staging report.
 7. The final trusted-host verdict covers the exact tagged state under (`[ORCHESTRATION-inv:architecture:trusted-final-gate]`), and no source, tag, toolchain, registry, build output, test result, or target observation changed after that verdict.
 

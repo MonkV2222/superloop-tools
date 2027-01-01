@@ -1,5 +1,6 @@
 """Build the release workspace once and publish Meson's declared artifacts."""
 
+import difflib
 import hashlib
 import json
 import os
@@ -13,19 +14,20 @@ import tomllib
 
 def binaries(root):
     workspace = tomllib.loads((root / "Cargo.toml").read_text())
-    names = set()
+    names = {}
     for member in workspace["workspace"]["members"]:
         directory = root / member
         package = tomllib.loads((directory / "Cargo.toml").read_text())
+        owner = package["package"]["name"]
         explicit = package.get("bin", [])
-        names.update(binary["name"] for binary in explicit)
+        names.update((binary["name"], owner) for binary in explicit)
         paths = {binary.get("path") for binary in explicit}
         if (directory / "src/main.rs").exists() and "src/main.rs" not in paths:
-            names.add(package["package"]["name"])
+            names[owner] = owner
         if package["package"].get("autobins", True):
-            names.update(path.stem for path in (directory / "src/bin").glob("*.rs")
+            names.update((path.stem, owner) for path in (directory / "src/bin").glob("*.rs")
                          if str(path.relative_to(directory)) not in paths)
-    return sorted(names)
+    return names
 
 
 def publish(source, destination):
@@ -109,7 +111,49 @@ def compiler_inputs(root, environment):
     return {"environment": values, "configurations": list(records.values())}, observed
 
 
-def build(root, output, cargo, commit, release_tag):
+def resolve(root, fix):
+    os.chdir(root)
+    version = subprocess.check_output(["cargo", "-V"], text=True)
+    if tuple(map(int, version.split()[1].split(".")[:2])) < (1, 100):
+        raise SystemExit("use Cargo 1.100 or later for the minimum publication age")
+    lock = Path("Cargo.lock")
+    if len(fix) % 2:
+        raise SystemExit("usage: resolve ROOT [PACKAGE FIXED_VERSION]...")
+    for key in os.environ:
+        if key.startswith("CARGO_") and key.endswith("_PUBLISH_AGE"):
+            raise SystemExit(f"unset {key} to use the workspace age policy")
+    if subprocess.run(["cargo", "deny", "--version"]).returncode:
+        raise SystemExit("install cargo-deny before resolving dependencies")
+    lock.unlink(missing_ok=True)
+    try:
+        subprocess.run(["cargo", "generate-lockfile"], check=True)
+        for name, precise in zip(fix[::2], fix[1::2]):
+            before = lock.read_text().splitlines()
+            subprocess.run(["cargo", "update", name, "--precise", precise], check=True,
+                           env=dict(os.environ, CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="0 days"))
+            print("\n".join(difflib.unified_diff(before, lock.read_text().splitlines(),
+                                                 "seven days", "urgent fix", lineterm="")), flush=True)
+        digest = file_digest(lock)
+        print("Cargo.lock sha256", digest, flush=True)
+        subprocess.run(["cargo", "deny", "--locked", "--workspace", "check",
+                        "advisories", "sources"], check=True)
+        subprocess.run(["cargo", "fetch", "--locked"], check=True)
+        if file_digest(lock) != digest:
+            raise SystemExit("Cargo.lock changed during the audit or fetch")
+    except BaseException:
+        if lock.is_file():
+            refused = Path("target/Cargo.lock.refused")
+            try:
+                refused.parent.mkdir(exist_ok=True)
+                lock.replace(refused)
+            except OSError:
+                lock.unlink(missing_ok=True)
+                raise
+            print(f"Refused lock saved as {refused}. See CONTRIBUTING.md.", file=sys.stderr)
+        raise
+
+
+def build(root, output, cargo, commit, release_tag, resolution):
     started = time.monotonic()
     environment = dict(os.environ)
     # Explicit public source is checked by the linter build owner against the
@@ -121,10 +165,12 @@ def build(root, output, cargo, commit, release_tag):
             ["git", "-C", str(root), "rev-parse", "HEAD"], text=True
         ).strip()
     environment["SUPERLOOP_TOOLS_COMMIT"] = commit
+    lock = root / "Cargo.lock"
+    if not lock.is_file() or file_digest(lock) != resolution:
+        raise SystemExit("Cargo.lock missing or changed: resolve again and reconfigure Meson")
     compiler, configurations = compiler_inputs(root.resolve(), environment)
-    locked = ["--locked"] if (root / "Cargo.lock").exists() else []
     process = subprocess.Popen(
-        [cargo, "build", "--release", *locked, "--workspace", "--manifest-path",
+        [cargo, "build", "--release", "--locked", "--workspace", "--manifest-path",
          str(root / "Cargo.toml"), "--message-format=json-render-diagnostics"],
         cwd=root, env=environment, stdout=subprocess.PIPE, text=True,
     )
@@ -141,13 +187,16 @@ def build(root, output, cargo, commit, release_tag):
         raise SystemExit("workspace release build failed")
     if compiler_inputs(root.resolve(), environment)[1] != configurations:
         raise SystemExit("Cargo configuration changed during release build")
+    if file_digest(lock) != resolution:
+        raise SystemExit("Cargo.lock changed during release build")
     published = {}
     for name in binaries(root):
         destination = output.parent / ("cargo-" + name)
         publish(Path(artifacts[name]), destination)
         published[destination.name] = {"bytes": destination.stat().st_size,
                                        "sha256": file_digest(destination)}
-    record = {"schema": 1, "profile": "release", "compiler_inputs": compiler,
+    record = {"schema": 1, "cargo_lock_sha256": resolution,
+              "profile": "release", "compiler_inputs": compiler,
               "artifacts": published, "source_commit": commit, "features": features,
               "build_wall_ms": int((time.monotonic() - started) * 1000)}
     temporary_record = output.with_suffix(".tmp")
@@ -156,6 +205,8 @@ def build(root, output, cargo, commit, release_tag):
     # Directory dependencies notice newly added or removed inputs, including untracked sources.
     # The build directory and Cargo target are excluded even for in-source configurations.
     target = Path(environment.get("CARGO_TARGET_DIR", root / "target")).resolve()
+    build_root = next((p for p in output.resolve().parents if (p / "meson-private").is_dir()),
+                      output.parent.resolve())
     dependencies = [path for path, value in configurations.items() if value is not None]
     for path in configurations:
         parent = path.parent
@@ -166,7 +217,7 @@ def build(root, output, cargo, commit, release_tag):
         path = Path(directory)
         children[:] = [child for child in children if child != ".git"
                        and not child.startswith(".lane")
-                       and (path / child).resolve() not in {target, output.parent.resolve()}]
+                       and (path / child).resolve() not in {target, build_root}]
         dependencies.append(path)
         dependencies.extend(path / name for name in files)
     git = root / ".git"
@@ -183,10 +234,20 @@ def build(root, output, cargo, commit, release_tag):
 if __name__ == "__main__":
     mode, source, *arguments = sys.argv[1:]
     root = Path(source)
-    if mode == "outputs":
-        print("\n".join("cargo-" + name for name in binaries(root)))
+    if mode == "resolve":
+        try:
+            resolve(root, arguments)
+        except subprocess.CalledProcessError as error:
+            raise SystemExit(error.returncode) from error
     elif mode == "build":
-        output, cargo, commit, release_tag = arguments
-        build(root, Path(output), cargo, commit, release_tag)
+        output, cargo, commit, release_tag, resolution, *programs = arguments
+        expected = {f"{package}/{name}" for name, package in binaries(root).items()}
+        declared = set(programs)
+        if declared != expected:
+            raise SystemExit(
+                f"check the program table in meson.build: missing {sorted(expected - declared)}, "
+                f"unknown {sorted(declared - expected)}"
+            )
+        build(root, Path(output), cargo, commit, release_tag, resolution)
     else:
         raise SystemExit("unknown workspace build operation")

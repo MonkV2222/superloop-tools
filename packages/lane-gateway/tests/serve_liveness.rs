@@ -4,10 +4,10 @@
 //!
 //! | Test | Area | Claim |
 //! |------|------|-------|
-//! | [`serve_error_exits_nonzero_with_crash_report`] |  | — |
-//! | [`serve_terminated_by_sigterm_records_a_stopped_heartbeat`] |  | — |
-//! | [`serve_terminated_by_sighup_records_a_stopped_heartbeat`] |  | — |
-//! | [`serve_terminated_by_sigint_records_a_stopped_heartbeat`] |  | — |
+//! | [`serve_error_exits_nonzero_with_crash_report`] |  | A serve-loop filesystem error exits the real CLI nonzero, leaves stdout empty, and publishes crash bytes for the same running heartbeat generation. |
+//! | [`serve_terminated_by_sigterm_records_a_stopped_heartbeat`] |  | A serve killed by its parent's SIGTERM records its own stop and names the signal, so a reader never has to guess why the heartbeat went quiet. |
+//! | [`serve_terminated_by_sighup_records_a_stopped_heartbeat`] |  | A serve whose session goes away takes SIGHUP, which is the delivery a detached terminal or a departing supervisor actually makes, and records it by name rather than dying with the default disposition. |
+//! | [`serve_terminated_by_sigint_records_a_stopped_heartbeat`] |  | An interactive interrupt stops the same way and is named apart from a supervisor's SIGTERM, so a reader can tell an operator from a service manager without another source. |
 
 use std::fs;
 mod support;

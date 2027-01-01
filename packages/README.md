@@ -1,6 +1,6 @@
 # Workspace packages · `guide:packages:workspace-packages`
 
-The manifest census checks this complete member table against the package rows in Meson and the resolved Cargo workspace. Versions come from each manifest; release groups identify the shared protocol authority.
+The census checks this table against the Cargo workspace.
 
 |Package|Tier|Release group|
 |-------|----|-------------|

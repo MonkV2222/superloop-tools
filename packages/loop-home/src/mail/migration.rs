@@ -852,6 +852,8 @@ mod tests {
         }
     }
 
+    /// The same unreadable filename can occur in both new and read mail, and two migrations and two rollbacks keep the bodies separate and the driver’s brief intact.
+    ///
     /// ´claim:loophome:migration-preserves-opaque-duplicate-basenames-and-driver-evidence´
     /// ´test:unit:migration-preserves-opaque-duplicate-basenames-and-driver-evidence´
     #[test]
@@ -894,6 +896,8 @@ mod tests {
             b"old envelope\n\nbody"
         );
     }
+    /// Even a letter named like a migration work file keeps its own contents on the way into history and back.
+    ///
     /// ´claim:loophome:migration-scratch-never-reserves-an-opaque-basename´
     /// ´test:unit:migration-scratch-never-reserves-an-opaque-basename´
     #[test]
@@ -936,6 +940,8 @@ mod tests {
             );
         }
     }
+    /// A new source file stops verification, and moving the original aside and leaving an identical copy in its place blocks migration, verification and rollback.
+    ///
     /// ´claim:loophome:migration-refuses-forged-destination-and-new-source-entries´
     /// ´test:unit:migration-refuses-forged-destination-and-new-source-entries´
     #[test]
@@ -945,18 +951,37 @@ mod tests {
         let state = fixture.state();
         prepare(&state, fixture.sources()).expect("backup");
         apply(&state).expect("move");
+        let late = fixture.root.join("new/late");
+        fs::write(&late, b"late").expect("new source after move");
+        assert_eq!(
+            verify(&state).expect_err("new source").to_string(),
+            "changed-source: migration source is not empty"
+        );
+        fs::remove_file(late).expect("restore empty source");
+
         let manifest = load(&state).expect("manifest");
         let path = fixture
             .root
             .join("read")
             .join(&manifest.stores[0].provenance)
             .join("a");
-        fs::rename(&path, path.with_extension("held")).expect("hold genuine inode");
+        fs::rename(&path, fixture.root.join("held")).expect("hold genuine inode");
         fs::write(&path, b"same").expect("forged same bytes");
-        assert!(apply(&state).is_err());
-        assert!(verify(&state).is_err());
-        assert!(rollback(&state).is_err());
+        assert_eq!(
+            apply(&state).expect_err("forged move").to_string(),
+            "unsafe-storage: unrelated migration destination"
+        );
+        assert_eq!(
+            verify(&state).expect_err("forged copy").to_string(),
+            "changed-source: migration destination witness differs"
+        );
+        assert_eq!(
+            rollback(&state).expect_err("forged rollback").to_string(),
+            "changed-source: rollback destination conflicts"
+        );
     }
+    /// Restarting at any publication boundary leaves one copy per source in history and rollback returns each copy to its own store.
+    ///
     /// ´claim:loophome:migration-restarts-every-publication-witness-without-duplicate-history´
     /// ´test:unit:migration-restarts-every-publication-witness-without-duplicate-history´
     #[test]
@@ -1008,6 +1033,8 @@ mod tests {
         }
     }
 
+    /// A second rollback after an interruption restores the original contents and permissions whichever side of the restore the interruption fell on.
+    ///
     /// ´claim:loophome:migration-rollback-restarts-before-and-after-source-restoration´
     /// ´test:unit:migration-rollback-restarts-before-and-after-source-restoration´
     #[test]
@@ -1052,6 +1079,8 @@ mod tests {
         }
     }
 
+    /// Rollback returns the original access list and binary extended attribute along with the file.
+    ///
     /// ´claim:loophome:migration-rollback-restores-source-extended-attributes´
     /// ´test:unit:migration-rollback-restores-source-extended-attributes´
     #[test]
@@ -1078,6 +1107,8 @@ mod tests {
         );
     }
 
+    /// A missing store is acceptable only when declared optional, and its later appearance invalidates the saved inventory.
+    ///
     /// ´claim:loophome:migration-distinguishes-optional-absence-from-missing-expected-store´
     /// ´test:unit:migration-distinguishes-optional-absence-from-missing-expected-store´
     #[test]

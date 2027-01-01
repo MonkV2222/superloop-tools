@@ -1,0 +1,7 @@
+[registry]
+global-min-publish-age = "7 days"
+
+[resolver]
+# Resolve for current compilers. Only the disposable Rust 1.90 check prefers compatible crates.
+incompatible-rust-versions = "allow"
+incompatible-publish-age = "deny"

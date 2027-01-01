@@ -661,6 +661,7 @@ allowances = []
 
 [TOOLS."references.file-paths-absent"]
 path_counts = [
+  { path = "CHANGELOG.md", maximum = 2 },
   { path = "infra/cargo-clean/README.md", maximum = 2 },
   { path = "infra/correspondence-watch/README.md", maximum = 2 },
   { path = "packages/README.md", maximum = 2 },

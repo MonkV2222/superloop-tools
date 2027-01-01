@@ -1,14 +1,8 @@
 #![doc = include_str!("../README.md")]
 
 pub mod census;
-mod census_calls;
-mod census_data;
-mod census_install;
-mod census_meson;
-mod census_payloads;
-mod census_programs;
+pub mod census_install;
 mod census_sources;
-mod census_test_tools;
 pub mod identity;
 
 use std::ffi::OsString;

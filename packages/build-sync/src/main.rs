@@ -11,8 +11,16 @@ const COMMAND: &str = "build-sync";
 #[derive(Parser)]
 #[command(name = COMMAND, version, about = "Sync a Cargo binary or record a generated output")]
 struct Args {
-    #[arg(long, required_unless_present = "probe", conflicts_with = "probe")]
+    #[arg(long, conflicts_with_all = ["probe", "owner"])]
     ledger: Option<PathBuf>,
+    #[arg(long, requires_all = ["record", "release_group", "program_version", "installed_name"])]
+    owner: Option<String>,
+    #[arg(long, requires = "owner")]
+    release_group: Option<String>,
+    #[arg(long, requires = "owner")]
+    program_version: Option<String>,
+    #[arg(long, requires = "owner")]
+    installed_name: Option<String>,
     #[arg(long, required_unless_present = "probe", conflicts_with = "probe")]
     source_root: Option<PathBuf>,
     #[arg(long, required_unless_present = "probe", conflicts_with = "probe")]
@@ -54,47 +62,81 @@ struct CensusArgs {
     report: PathBuf,
     #[arg(long, default_value = "cargo")]
     cargo: PathBuf,
-    #[arg(long)]
+    #[arg(long, requires = "installations_only")]
     ledger: Option<PathBuf>,
     /// Check only installation declarations in a documents-only repository.
     #[arg(long)]
     installations_only: bool,
 }
 
+#[derive(Parser)]
+#[command(
+    bin_name = "build-sync install-list",
+    about = "Compare a staged installation with its reviewed destinations"
+)]
+struct InstallList {
+    #[arg(long)]
+    root: PathBuf,
+    #[arg(long)]
+    build: PathBuf,
+    #[arg(long)]
+    list: PathBuf,
+    #[arg(long, default_value = "meson")]
+    meson: PathBuf,
+    #[arg(long)]
+    documents: Vec<String>,
+    #[arg(long)]
+    write: bool,
+}
+
+fn installation_list() -> ExitCode {
+    let args = match superloop_machine_output::parse_args_from::<InstallList, _, _>(
+        std::env::args_os().skip(1),
+    ) {
+        Ok(args) => args,
+        Err(exit) => {
+            let _ignored = emit_control_plane_record(&exit.record);
+            return exit.exit_code();
+        }
+    };
+    finish(build_sync::census_install::stage(
+        &args.root,
+        &args.build,
+        &args.list,
+        &args.meson,
+        &args.documents,
+        args.write,
+    ))
+}
+
+fn census() -> ExitCode {
+    let args = match superloop_machine_output::parse_args_from::<CensusArgs, _, _>(
+        std::env::args_os().skip(1),
+    ) {
+        Ok(args) => args,
+        Err(exit) => {
+            let _ignored = emit_control_plane_record(&exit.record);
+            return exit.exit_code();
+        }
+    };
+    finish(build_sync::census::run(
+        &args.root,
+        &args.cargo,
+        args.ledger.as_deref(),
+        &args.report,
+        args.installations_only,
+    ))
+}
+
 fn main() -> ExitCode {
     superloop_machine_output::install_json_panic_hook(COMMAND);
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|arg| arg == "census")
-    {
-        let args = match superloop_machine_output::parse_args_from::<CensusArgs, _, _>(
-            std::env::args_os().skip(1),
-        ) {
-            Ok(args) => args,
-            Err(exit) => {
-                let _ignored = emit_control_plane_record(&exit.record);
-                return exit.exit_code();
-            }
-        };
-        let ledger = args.ledger.or_else(|| {
-            std::env::current_exe()
-                .ok()?
-                .ancestors()
-                .map(|parent| parent.join("dependency-ledger.jsonl"))
-                .find(|candidate| candidate.is_file())
-        });
-        let Some(ledger) = ledger else {
-            return finish(Err(
-                "census requires --ledger or its Meson build's dependency-ledger.jsonl".into(),
-            ));
-        };
-        return finish(build_sync::census::run(
-            &args.root,
-            &args.cargo,
-            &ledger,
-            &args.report,
-            args.installations_only,
-        ));
+    if let Some(command) = std::env::args_os().nth(1) {
+        if command == "install-list" {
+            return installation_list();
+        }
+        if command == "census" {
+            return census();
+        }
     }
     let args = parse_args_or_exit::<Args>();
     if let Some(stamp) = args.probe {
@@ -106,7 +148,25 @@ fn main() -> ExitCode {
     }
 
     let identity = build_sync::identity::IdentityArgs {
-        ledger: args.ledger.as_deref().expect("clap requires ledger"),
+        ledger: args.ledger.as_deref(),
+        generated: args
+            .owner
+            .as_deref()
+            .map(|owner| build_sync::identity::Generated {
+                owner,
+                group: args
+                    .release_group
+                    .as_deref()
+                    .expect("group required with owner"),
+                version: args
+                    .program_version
+                    .as_deref()
+                    .expect("version required with owner"),
+                name: args
+                    .installed_name
+                    .as_deref()
+                    .expect("name required with owner"),
+            }),
         root: args
             .source_root
             .as_deref()

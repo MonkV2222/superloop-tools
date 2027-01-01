@@ -74,6 +74,8 @@ mod tests {
     use super::*;
     use crate::mail::HostAddressDomain;
 
+    /// Node mail preserves punctuation and non-ASCII letters in account names while rejecting unsafe components and filenames longer than 255 bytes.
+    ///
     /// ´claim:loophome:node-names-preserve-literal-accounts´
     /// ´test:unit:node-names-preserve-literal-accounts´
     #[test]

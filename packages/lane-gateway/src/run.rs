@@ -2,15 +2,15 @@
 //!
 //! | Test | Area | Claim |
 //! |------|------|-------|
-//! | [`target_root_hashes_the_canonical_checkout_path`] |  | — |
-//! | [`absent_target_root_uses_the_checkout_target_directory`] |  | — |
-//! | [`target_root_hashing_falls_back_when_checkout_canonicalization_fails`] |  | — |
-//! | [`runner_target_dir_overrides_an_existing_command_environment_value`] |  | — |
-//! | [`runner_receives_the_lane_mirror_remote_beside_the_commit`] |  | — |
-//! | [`runner_mirror_remote_with_spaces_and_a_colon_arrives_unaltered`] |  | — |
-//! | [`blank_mirror_remote_is_omitted_rather_than_exported_empty`] |  | — |
-//! | [`runner_group_kernel_probe_bounds_zombie_grace`] |  | — |
-//! | [`runner_group_keeps_leader_until_descendants_stop`] |  | — |
+//! | [`target_root_hashes_the_canonical_checkout_path`] |  | A configured cache root hashes the canonical checkout path with the same prefix and digest width as the runner contract. |
+//! | [`absent_target_root_uses_the_checkout_target_directory`] |  | Without a configured cache root, runner artifacts stay inside the checkout so removing it also removes the cache. |
+//! | [`target_root_hashing_falls_back_when_checkout_canonicalization_fails`] |  | An unavailable checkout path is hashed as supplied instead of turning target-directory selection into a runner failure. |
+//! | [`runner_target_dir_overrides_an_existing_command_environment_value`] |  | The gateway-authored target directory replaces a value already set on the command rather than allowing a shared inherited cache to survive. |
+//! | [`runner_receives_the_lane_mirror_remote_beside_the_commit`] |  | A runner sees the registration's mirror remote beside the mirror commit, so a runner deriving its host per lane can read the placement the lane was registered with instead of one alias fixed for the whole serve. |
+//! | [`runner_mirror_remote_with_spaces_and_a_colon_arrives_unaltered`] |  | A remote specification carrying spaces and a colon reaches the runner byte for byte, because only the runner and Git interpret it. |
+//! | [`blank_mirror_remote_is_omitted_rather_than_exported_empty`] |  | A blank remote configures no variable at all, so a runner keeps whatever placement defaults it was launched with rather than reading an empty override that names no host. |
+//! | [`runner_group_kernel_probe_bounds_zombie_grace`] |  | Kernel group existence includes a zombie until its parent reaps it. |
+//! | [`runner_group_keeps_leader_until_descendants_stop`] |  | A leader exiting on TERM must not prevent escalation to a resistant descendant. |
 
 use std::cmp;
 use std::ffi::OsStr;

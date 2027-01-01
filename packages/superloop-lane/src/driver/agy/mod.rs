@@ -4,7 +4,7 @@ mod home;
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::{Read as _, Write as _};
+use std::io::Read as _;
 use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -80,7 +80,7 @@ pub(super) fn ensure_subdir_0700(parent: &OwnedFd, name: &str) -> Result<OwnedFd
     Ok(fd)
 }
 
-fn remove_entry(parent: &OwnedFd, name: &Path, depth: usize) -> Result<(), String> {
+fn remove_entry(parent: &OwnedFd, name: &Path, depth: usize) -> Result<bool, String> {
     if depth > MAX_CLEANUP_DEPTH {
         return Err(format!(
             "cleanup depth exceeds {MAX_CLEANUP_DEPTH} at {}",
@@ -89,11 +89,12 @@ fn remove_entry(parent: &OwnedFd, name: &Path, depth: usize) -> Result<(), Strin
     }
     let stat = match fstatat(parent, name, AtFlags::AT_SYMLINK_NOFOLLOW) {
         Ok(stat) => stat,
-        Err(nix::errno::Errno::ENOENT) => return Ok(()),
+        Err(nix::errno::Errno::ENOENT) => return Ok(false),
         Err(error) => return Err(format!("{}: {error}", name.display())),
     };
     if SFlag::from_bits_truncate(stat.st_mode) != SFlag::S_IFDIR {
         return unlinkat(parent, name, UnlinkatFlags::NoRemoveDir)
+            .map(|()| true)
             .map_err(|error| format!("{}: {error}", name.display()));
     }
     let fd = openat2(
@@ -111,10 +112,15 @@ fn remove_entry(parent: &OwnedFd, name: &Path, depth: usize) -> Result<(), Strin
         remove_entry(&fd, Path::new(&entry.file_name()), depth + 1)?;
     }
     unlinkat(parent, name, UnlinkatFlags::RemoveDir)
+        .map(|()| true)
         .map_err(|error| format!("{}: {error}", name.display()))
 }
 
-fn remove_unlisted(parent: &OwnedFd, allowed: &[&str]) -> Result<(), String> {
+fn remove_unlisted(
+    parent: &OwnedFd,
+    allowed: &[&str],
+    stderr: &mut dyn std::io::Write,
+) -> Result<(), String> {
     let entries = fs::read_dir(format!("/proc/self/fd/{}", parent.as_raw_fd()))
         .map_err(|error| error.to_string())?;
     let mut first_error = None;
@@ -132,8 +138,21 @@ fn remove_unlisted(parent: &OwnedFd, allowed: &[&str]) -> Result<(), String> {
                     },
                     _ => false,
                 };
-                if !retained && let Err(error) = remove_entry(parent, Path::new(&name), 0) {
-                    first_error.get_or_insert(error);
+                if retained {
+                    continue;
+                }
+                match remove_entry(parent, Path::new(&name), 0) {
+                    Ok(true) => {
+                        let _ignored = writeln!(
+                            stderr,
+                            "agy-lane: pure cleanup removed {}",
+                            name.as_encoded_bytes().escape_ascii()
+                        );
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        first_error.get_or_insert(error);
+                    }
                 }
             }
             Err(error) => {
@@ -160,17 +179,20 @@ fn clean_pure_credentials_and_runtime(run_dir: &Path) -> Result<(), String> {
         }
     };
     if let Some(pure) = pure {
-        if let Err(error) = remove_unlisted(&pure, &[".gemini"]) {
+        let mut stderr = std::io::stderr();
+        if let Err(error) = remove_unlisted(&pure, &[".gemini"], &mut stderr) {
             first_error.get_or_insert(error);
         }
         match open_subdir(&pure, ".gemini") {
             Ok(gemini) => {
-                if let Err(error) = remove_unlisted(&gemini, &["antigravity-cli"]) {
+                if let Err(error) = remove_unlisted(&gemini, &["antigravity-cli"], &mut stderr) {
                     first_error.get_or_insert(error);
                 }
                 match open_subdir(&gemini, "antigravity-cli") {
                     Ok(cli) => {
-                        if let Err(error) = remove_unlisted(&cli, &["conversations", "brain"]) {
+                        if let Err(error) =
+                            remove_unlisted(&cli, &["conversations", "brain"], &mut stderr)
+                        {
                             first_error.get_or_insert(error);
                         }
                     }
@@ -456,13 +478,22 @@ fn auth_status(selected: &Path, cwd: &Path, run_dir: &Path) -> Result<(), String
     }
 }
 
+fn clean_before_launch(run_dir: &Path) -> Result<(), String> {
+    clean_pure_credentials_and_runtime(run_dir)
+        .map_err(|error| format!("agy-pure-custody-incomplete: {}", error.escape_debug()))
+}
+
+fn report_cleanup_error(stderr: &mut dyn std::io::Write, error: &str) {
+    let _ignored = writeln!(stderr, "agy-lane: pure cleanup: {}", error.escape_debug());
+}
+
 impl Backend for AgyBackend {
     fn step_released(&self, run_dir: &Path) {
         if let Ok(mut paths) = self.pure_cwds.lock() {
             paths.retain(|path| path.parent() != Some(run_dir));
         }
         if let Err(error) = clean_pure_credentials_and_runtime(run_dir) {
-            let _ignored = writeln!(std::io::stderr().lock(), "agy-lane: pure cleanup: {error}");
+            report_cleanup_error(&mut std::io::stderr().lock(), &error);
         }
         if let Ok(mut cleanup) = self.cleanup.lock() {
             cleanup.retain(|path| path != run_dir);
@@ -528,8 +559,7 @@ impl Backend for AgyBackend {
             return Err("agy-pure-view-unavailable: copied authority cannot be mounted".into());
         }
         home::prepare(home)?;
-        clean_pure_credentials_and_runtime(run_dir)
-            .map_err(|error| format!("agy-pure-custody-incomplete: {error}"))?;
+        clean_before_launch(run_dir)?;
         let session_settings = run_dir.join("agy-session-settings.json");
         lane_lifecycle::atomic_write(&session_settings, b"{}\n")
             .map_err(|error| format!("agy session settings: {error}"))?;
@@ -971,6 +1001,31 @@ mod tests {
     }
 
     /// # Panics
+    /// Panics if cleanup traces contents, misses a removal or alters a retained directory.
+    /// ´test:unit:agy-pure-cleanup-traces-removed-names´
+    #[test]
+    fn agy_pure_cleanup_traces_removed_names() {
+        use std::fs;
+        let root = tempfile::tempdir().expect("home");
+        let parent = super::open_run_dir(root.path()).expect("open home");
+        let brain = root.path().join("brain");
+        fs::create_dir(&brain).expect("retained directory");
+        fs::write(brain.join("memory"), b"synthetic").expect("memory");
+        for name in ["AGENTS.md", "GEMINI.md", "CLAUDE.md", "extra\nentry"] {
+            let path = root.path().join(name);
+            fs::write(&path, b"synthetic").expect("unlisted file");
+            let mut stderr = Vec::new();
+            super::remove_unlisted(&parent, &["brain"], &mut stderr).expect("cleanup");
+            let escaped = name.replace('\n', "\\n");
+            let expected = format!("agy-lane: pure cleanup removed {escaped}\n");
+            assert_eq!(stderr, expected.as_bytes());
+            assert!(!path.exists());
+            let memory = fs::read(brain.join("memory")).expect("memory");
+            assert_eq!(memory, b"synthetic");
+        }
+    }
+
+    /// # Panics
     /// Panics if release follows a client-created scratch alias.
     /// ´claim:superlooplane:agy-scratch-cleanup-leaves-target-alone´
     /// ´test:unit:agy-scratch-cleanup-leaves-target-alone´
@@ -1045,7 +1100,7 @@ mod tests {
         let mut path = cli.join("jetski_state.pbtxt");
         for _ in 0..=super::MAX_CLEANUP_DEPTH + 1 {
             fs::create_dir(&path).expect("nested directory");
-            path.push("nested");
+            path.push("nested\nentry");
         }
         for name in std::iter::once("installation_id").chain(super::SIGNIN_FILES) {
             fs::write(cli.join(name), b"synthetic").expect("authority");
@@ -1054,7 +1109,16 @@ mod tests {
         fs::create_dir(run.path().join("agy-tmp")).expect("tmp");
         let error =
             super::clean_pure_credentials_and_runtime(run.path()).expect_err("depth refusal");
-        assert!(error.contains("cleanup depth exceeds"), "{error}");
+        let mut stderr = Vec::new();
+        super::report_cleanup_error(&mut stderr, &error);
+        let expected = format!(
+            "agy-lane: pure cleanup: cleanup depth exceeds {} at nested\\nentry\n",
+            super::MAX_CLEANUP_DEPTH
+        );
+        assert_eq!(stderr, expected.as_bytes());
+        let refusal = super::clean_before_launch(run.path()).expect_err("launch refusal");
+        assert!(refusal.contains("nested\\nentry"), "{refusal}");
+        assert_eq!(refusal.lines().count(), 1);
         for name in std::iter::once("installation_id").chain(super::SIGNIN_FILES) {
             assert!(!cli.join(name).exists());
         }

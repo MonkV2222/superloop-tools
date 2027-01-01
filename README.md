@@ -46,17 +46,41 @@ The design of an operation that can outlive a few seconds says how its caller wa
 
 ## Build · `sec:publictools:build`
 
-Build the Rust workspace with its selected nightly toolchain:
+Start in the workspace root. Cargo 1.100 and later skip registry versions younger than seven days here. This gives people time to spot faults before macros and build scripts run on your machine. Git repositories and the compiler follow their own release schedules. An older Cargo can silently ignore the delay. Make and check the lock with current Cargo first, then copy it to the same source tree and use the last command with your older toolchain. If a dependency requires a newer rustc, upgrade Rust or make a compatible lock with ``CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo generate-lockfile`` on the current toolchain and check it before copying it.
+
+For a personal build we recommend verifying the tag signature and checking dependencies before compilation. Remove any previous lock because Cargo keeps versions it has already selected.
 
 ```sh
-cargo build
+cargo --version  # Use 1.100 or later to select versions.
+rm -f Cargo.lock
+cargo generate-lockfile
+cargo deny --locked --workspace check advisories sources  # Recommended for personal use.
+cargo build --locked
 ```
 
-The workspace builds executable programs and shared libraries. The rehearsal-only `credential-fixture` and its build record are available in the build tree and are not installed by Meson. Meson builds and installs the public commands `superloop`, `superloop-mail`, `superloop-lane`, `superloop-runtime`, `superloop-pack`, `superloop-install`, `superloop-gate-submit`, `superloop-capture-admit`, `superloop-credential-custody`, `superloop-chat-export`, `superloop-claude-desktop`, `superloop-correspondence`, `superloop-node-status` and `superloop-steward` into the configured binary directory. The independently released `superloop-lint` is installed beside them. ``meson.build`` declares the tools' version identities and installation destinations; the build contract records those identities (`tab:buildcontracts:executable-identities`).
+If you release or install for others, verify the release signature and use Cargo 1.100 or later with cargo-deny. Stop at the first failure. Keep the checked lock through compilation, tests and installation.
+
+```sh
+set -eu
+python3 packages/build-sync/workspace.py resolve .
+sha256sum Cargo.lock > "$RECORD/lock.sha256"
+# Set this to the executable from the verified superloop-lint v0.44.0 release.
+export SUPERLOOP_LINTER_BINARY="${SUPERLOOP_LINTER_BINARY:?set the checker path before setup}"
+meson setup "$BUILDDIR" .
+sha256sum -c "$RECORD/lock.sha256"
+ninja -C "$BUILDDIR"
+meson test -C "$BUILDDIR" --suite release --print-errorlogs
+sha256sum -c "$RECORD/lock.sha256"
+meson install -C "$BUILDDIR" --no-rebuild
+```
+
+Use a new build directory for `BUILDDIR` and an empty directory outside the checkout for `RECORD`. Save the lock, audit report and workspace build record there. Start a fresh build by repeating the sequence.
+
+The workspace builds executable programs and shared libraries. ``meson.build`` names each program and where it is installed. The rehearsal-only `credential-fixture` and its build record are available in the build tree and are not installed by Meson. Meson builds and installs the public commands `superloop`, `superloop-mail`, `superloop-lane`, `superloop-runtime`, `superloop-pack`, `superloop-install`, `superloop-gate-submit`, `superloop-capture-admit`, `superloop-credential-custody`, `superloop-chat-export`, `superloop-claude-desktop`, `superloop-correspondence`, `superloop-node-status` and `superloop-steward` into the configured binary directory. The independently released `superloop-lint` is installed beside them.
 
 Private helpers, including `build-sync`, `gateway-service`, `gateway-runner`, `worker-run`, `account`, `vendor-proxy`, the permission helpers, the lane door helpers and the `superloop-claude-hook` adapter, install below the configured libexec directory in `superloop`. Meson builds `superloop-run-report` for the workspace but does not install it; operations builds it from the signed tools tag and installs the remote runner with provenance on each compute node for `superloop-gate-submit`. Server-kit scripts and units have an explicit opt-in installation (`rule:buildcontracts:server-kits`); a build alone does not deploy or activate them. Package documentation describes each program's commands and configuration.
 
-External users of the tools source vendor it and merge changes as they prefer, maintaining their own lockfile. Consumers of `superloop-byte-match`, `superloop-source-identity`, `superloop-file-publication`, `superloop-machine-output`, `superloop-publication-selection`, `superloop-execwrap` or `superloop-test-support` use the [published shared repository](https://github.com/coraxloop/superloop-tools-shared) at a full Git revision; its README gives the contracts and verified support, while the [pack guide](https://github.com/coraxloop/superloop-tools/blob/main/packages/superloop-pack/README.md) gives a Cargo example in its Shared Git consumption section. No public tree published from these tools carries ``Cargo.lock``. The workspace declares version requirements, including an exact `redb` pin, and certifies no resolved dependency chain. For a tools installation, operations resolves its own lock from the published signed release tag before Meson configures: Meson declares ``Cargo.lock`` as an input only when it exists at configuration, and the Cargo suite uses `--locked`. The maintainer's private lock and build inputs serve only the maintainer's checks and are never installation inputs.
+Consumers of `superloop-byte-match`, `superloop-source-identity`, `superloop-file-publication`, `superloop-machine-output`, `superloop-publication-selection`, `superloop-execwrap` or `superloop-test-support` use the [published shared repository](https://github.com/coraxloop/superloop-tools-shared) at a full Git revision; its README gives the contracts and verified support, while the [pack guide](https://github.com/coraxloop/superloop-tools/blob/main/packages/superloop-pack/README.md) gives a Cargo example in its Shared Git consumption section. No public tree published from these tools carries ``Cargo.lock``. The dependency census traces each external package back to the direct dependencies that use it. A version change alone passes that check.
 
 Design records in ``docs/design/`` preserve reasoning and open choices. A record that states the approved design of a build in formal statements binds that build and its acceptance; the lasting contract is stated in ``docs/spec/`` when the build is accepted. The scope-floor record explains directory and expansion limits (`rec:scopefloor:directory-and-expansion`).
 
@@ -74,7 +98,9 @@ The serial request-store record (`rec:requeststore:serial-design`) is the approv
 
 ## Versioning · `sec:publictools:versioning`
 
-This is version 0.37.0; before 1.0 backwards compatibility is explicitly excluded, every release may change any interface, file format or command, and compatibility code (a reader that accepts an older form, a shim, a deprecated alias) is a defect to be reported, not a courtesy.
+This is version 0.38.0; before 1.0 backwards compatibility is explicitly excluded, every release may change any interface, file format or command, and compatibility code (a reader that accepts an older form, a shim, a deprecated alias) is a defect to be reported, not a courtesy.
+
+Two exceptions remain: ``build-sync --ledger`` reads the program row of a generated file, and ``build-sync census --installations-only`` reads installation rows. Each goes in the first release after its last caller has moved.
 
 Choose the release number by (`alg:contributing:release`).
 

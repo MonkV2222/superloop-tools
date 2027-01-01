@@ -1,6 +1,7 @@
 """Verify the fixture admission is absent from the complete release artifact set.
 """
 import argparse
+import contextlib
 import hashlib
 import importlib.util
 import json
@@ -78,7 +79,7 @@ def environment_has_test(values, config_path=None):
                 message = (f"compiler override in Cargo config [env]: {config_path}: {name}; "
                            "remove the [env] entry")
             require(value is None, message +
-                    "; then remove the build directory's workspace-build.json and rebuild")
+                    "; then remove the build directory's programs/workspace-build.json and rebuild")
         elif name == "CARGO_TARGET_*_RUSTFLAGS":
             if any(carries_test_configuration(flags, target)
                    for target, flags in value.items()):
@@ -95,7 +96,7 @@ def configuration_has_test(settings, path="<configuration>"):
     for name in ["rustc", "rustc-wrapper", "rustc-workspace-wrapper"]:
         require(build.get(name) is None,
                 f"compiler override in Cargo config: {path}: build.{name}; remove the key; "
-                "then remove the build directory's workspace-build.json and rebuild")
+                "then remove the build directory's programs/workspace-build.json and rebuild")
     return (carries_test_configuration(build.get("rustflags"))
             or any(carries_test_configuration(target.get("rustflags"))
                    for target in settings.get("target", {}).values())
@@ -149,7 +150,7 @@ def test_release_override_remedies():
 
     ´test:integration:test-release-override-remedies´
     """
-    remedy = "; then remove the build directory's workspace-build.json and rebuild"
+    remedy = "; then remove the build directory's programs/workspace-build.json and rebuild"
     cases = [
         (lambda: environment_has_test({"RUSTC_WRAPPER": ""}),
          "compiler override in build environment: RUSTC_WRAPPER; unset RUSTC_WRAPPER"),
@@ -272,6 +273,47 @@ print(json.dumps({"reason": "compiler-artifact", "package_id": "fixture",
     return workspace, output, cargo_home, cargo
 
 
+def check_resolution(builder):
+    with tempfile.TemporaryDirectory(prefix="resolution-") as directory:
+        root = Path(directory)
+        cargo = root / "cargo"
+        cargo.write_text("""#!/bin/sh
+echo "$*:${CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE-default}" >> calls
+case "$1" in
+    -V) echo "cargo $VERSION" ;;
+    generate-lockfile) echo baseline > Cargo.lock ;;
+    update) echo "$2 $4" >> Cargo.lock ;;
+    deny) test "$2" = --version || exit "$AUDIT" ;;
+esac
+""")
+        cargo.chmod(0o700)
+        lock = root / "Cargo.lock"
+        calls = root / "calls"
+        for version, fixes, audit, failure in [
+                ("1.99.0", [], "0", "1.100"),
+                ("1.100.0", ["one"], "0", "usage"),
+                ("1.100.0", [], "1", "audit"),
+                ("1.100.0", ["one", "2", "two", "3"], "0", None)]:
+            calls.write_text("")
+            lock.write_text("previous")
+            with patch.dict(os.environ, PATH=str(root), VERSION=version, AUDIT=audit), contextlib.chdir(root):
+                try:
+                    builder.resolve(root, fixes)
+                except SystemExit as error:
+                    require(failure and failure in str(error), "wrong preflight refusal")
+                    require(lock.read_text() == "previous", "preflight removed the lock")
+                except subprocess.CalledProcessError:
+                    require(failure == "audit" and not lock.exists(), "audit left a usable lock")
+                    require((root / "target/Cargo.lock.refused").read_text() == "baseline\n",
+                            "refused lock missing")
+                    require("fetch" not in calls.read_text(), "fetch followed a failed audit")
+                else:
+                    require(failure is None, "resolution unexpectedly passed")
+                    updates = [line for line in calls.read_text().splitlines() if not line.endswith(":default")]
+                    require(updates == ["update one --precise 2:0 days", "update two --precise 3:0 days"],
+                            "only urgent updates may drop the delay")
+
+
 def test_release_producer_dependencies(builder, source):
     """Exercise configuration races and newly created inputs through the producer.
 
@@ -284,9 +326,37 @@ def test_release_producer_dependencies(builder, source):
         environment = {name: value for name, value in os.environ.items()
                        if not builder.flag_name(name)}
         environment.update(HOME=str(root / "account"), CARGO_HOME=str(cargo_home))
+        lock = workspace / "Cargo.lock"
+        lock.write_text("version = 4\n")
+        resolution = builder.file_digest(lock)
+        for replacement in [None, "version = 4\n# changed\n"]:
+            lock.unlink(missing_ok=True)
+            if replacement is not None:
+                lock.write_text(replacement)
+            refused(lambda: builder.build(workspace, record, str(cargo), "a" * 40,
+                                          "fixture-release", resolution),
+                    "Cargo.lock missing or changed")
+            require(not (workspace / "fixture-artifact").exists(), "Cargo ran before lock check")
+        lock.write_text("version = 4\n")
         command = shlex.join([sys.executable, str(source / "packages/build-sync/workspace.py"),
                               "build", str(workspace), str(record), str(cargo), "a" * 40,
-                              "fixture-release"])
+                              "fixture-release", resolution, "fixture/fixture"])
+        omitted = subprocess.run(shlex.split(command)[:-1], env=environment,
+                                 capture_output=True, text=True, check=False)
+        require(omitted.returncode != 0 and "missing ['fixture/fixture']" in omitted.stderr,
+                "a workspace program missing from the Meson table must refuse")
+        wrong = subprocess.run([*shlex.split(command)[:-1], "wrong/fixture"], env=environment,
+                               capture_output=True, text=True, check=False)
+        require(wrong.returncode != 0 and "wrong/fixture" in wrong.stderr,
+                "a wrong package must refuse")
+        nested = workspace / "out" / "programs"
+        nested.mkdir(parents=True)
+        (nested.parent / "meson-private").mkdir()
+        trial = shlex.split(command)
+        trial[4] = str(nested / record.name)
+        subprocess.run(trial, env=environment, check=True)
+        require(str(nested.parent) not in (nested / "workspace-build.d").read_text().split(": ", 1)[1],
+                "the dependency file must exclude the entire Meson build")
         # Quote the shell command, then escape Ninja's own dollar expansion.
         target = str(record).replace("$", "$$").replace(" ", "$ ").replace(":", "$:")
         (output / "build.ninja").write_text(
@@ -305,6 +375,7 @@ def test_release_producer_dependencies(builder, source):
                                     capture_output=True, text=True, check=False)
             require(result.returncode == 0, result.stdout + result.stderr)
             saved = json.loads(record.read_text())
+            require(saved["cargo_lock_sha256"] == resolution, "producer must bind the lock")
             selected = [item for item in saved["compiler_inputs"]["configurations"]
                         if item["path"] == str(cargo_home / "config.toml")]
             require(len(selected) == 1 and selected[0]["present"] == added,
@@ -315,7 +386,7 @@ def test_release_producer_dependencies(builder, source):
         (workspace / "change-config").touch()
         with patch.dict(os.environ, environment, clear=True):
             refused(lambda: builder.build(workspace, record, str(cargo), "a" * 40,
-                                          "fixture-release"),
+                                          "fixture-release", resolution),
                     "Cargo configuration changed during release build")
         require(record.read_bytes() == original and artifact.read_bytes() == original_artifact,
                 "during-build config refusal must retain published bytes and record")
@@ -330,6 +401,7 @@ def test_release_build_record(source):
         "workspace_record", source / "packages/build-sync/workspace.py")
     builder = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(builder)
+    check_resolution(builder)
     test_release_producer_dependencies(builder, source)
     with tempfile.TemporaryDirectory(prefix="release-record-") as directory:
         root = Path(directory)

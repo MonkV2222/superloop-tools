@@ -13,3 +13,5 @@ The external tools are `ssh` and `timeout` on PATH; remote reads use `sudo journ
 A sole `--version` returns one JSON control-plane record on stderr with the installed name and manifest version, no stdout bytes, and exit status zero. The shared release checker verifies this form.
 
 Meson installs the client into the configured binary directory and its identity-bearing build record into the data directory. The predecessor programs and the former client provenance sibling retire through reviewed home-prefix inventories after callers have switched to this client.
+
+`infra/correspondence-watch/correspondence-scan` writes the journal. `superloop-correspondence` keeps its own cursor so that reading new entries never requires changing the journal.

@@ -954,7 +954,7 @@ pub fn bind_socket_directory(
     Ok(reopened)
 }
 
-fn make_dir(parent: &OwnedFd, path: &Path, mode: u32) -> Result<OwnedFd, LaneError> {
+fn make_dir(parent: &OwnedFd, path: &Path, mode: libc::mode_t) -> Result<OwnedFd, LaneError> {
     let name = path
         .file_name()
         .ok_or_else(|| reason(path, "missing name"))?;

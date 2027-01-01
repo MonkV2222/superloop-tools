@@ -235,7 +235,7 @@ fn private_stage(
     Ok(json!({"schema":1,"dir_exists":dir_exists,"stub_exists":stub_exists}))
 }
 
-fn libexec_matches(mode: u32, uid: u32, gid: u32, owner: u32, group: u32) -> bool {
+fn libexec_matches(mode: libc::mode_t, uid: u32, gid: u32, owner: u32, group: u32) -> bool {
     SFlag::from_bits_truncate(mode) & SFlag::S_IFMT == SFlag::S_IFDIR
         && (uid, gid, mode & 0o7777) == (owner, group, 0o550)
 }

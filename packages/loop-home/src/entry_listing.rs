@@ -187,6 +187,8 @@ mod tests {
     use super::*;
     use nix::sys::wait::waitpid;
 
+    /// When a listing lacks an output pipe, the caller learns which stream is missing.
+    ///
     /// ´claim:loophome:listing-refuses-unavailable-child-pipes´
     /// ´test:unit:letters-listing-refuses-unavailable-child-pipes´
     #[test]
@@ -212,6 +214,8 @@ mod tests {
         }
     }
 
+    /// An interrupted read or an empty nonblocking pipe can wait for more data, while a broken pipe reports the cause and adds no bytes.
+    ///
     /// ´claim:loophome:listing-names-pipe-errors-and-waits-for-retryable-reads´
     /// ´test:unit:letters-listing-pipe-read-errors-are-named-and-retryable-reads-wait´
     #[test]
@@ -232,6 +236,8 @@ mod tests {
         assert_eq!(bytes, [] as [u8; 0]);
     }
 
+    /// If someone else has already collected the listing process, the diagnostic identifies the failed wait.
+    ///
     /// ´claim:loophome:listing-names-child-wait-failure´
     /// ´test:unit:letters-listing-child-wait-failure-is-named´
     #[test]

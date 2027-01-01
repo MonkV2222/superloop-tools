@@ -1,0 +1,111 @@
+@bindir@/superloop
+@bindir@/superloop-capture-admit
+@bindir@/superloop-chat-export
+@bindir@/superloop-claude-desktop
+@bindir@/superloop-correspondence
+@bindir@/superloop-credential-custody
+@bindir@/superloop-gate-submit
+@bindir@/superloop-install
+@bindir@/superloop-lane
+@bindir@/superloop-mail
+@bindir@/superloop-node-status
+@bindir@/superloop-pack
+@bindir@/superloop-runtime
+@bindir@/superloop-steward
+@datadir@/superloop-tools/docs/CHANGELOG.md
+@datadir@/superloop-tools/docs/INDEX.md
+@datadir@/superloop-tools/docs/backlog-dispositions.md
+@datadir@/superloop-tools/docs/backlog.md
+@datadir@/superloop-tools/docs/design/container-cpu-weight.md
+@datadir@/superloop-tools/docs/design/host-worker-launch.md
+@datadir@/superloop-tools/docs/design/node-mail.md
+@datadir@/superloop-tools/docs/design/request-store-serial.md
+@datadir@/superloop-tools/docs/design/scope-floor-location-and-expansion.md
+@datadir@/superloop-tools/docs/design/shared-library-publication.md
+@datadir@/superloop-tools/docs/plan.md
+@datadir@/superloop-tools/docs/shared/CHANGELOG.md
+@datadir@/superloop-tools/docs/shared/CONTRIBUTING.md
+@datadir@/superloop-tools/docs/shared/README.md
+@datadir@/superloop-tools/docs/spec/build-contracts.md
+@datadir@/superloop-tools/docs/spec/collection-journal.md
+@datadir@/superloop-tools/docs/spec/command-contracts.md
+@datadir@/superloop-tools/docs/spec/deployment.md
+@datadir@/superloop-tools/docs/spec/digests.md
+@datadir@/superloop-tools/docs/spec/executable-contracts.md
+@datadir@/superloop-tools/docs/spec/output.md
+@datadir@/superloop-tools/docs/spec/request-store-concurrency.md
+@datadir@/superloop-tools/docs/spec/worker-contracts.md
+@datadir@/superloop-tools/systemd/user/superloop-codex-publish-notice@.service
+@datadir@/superloop-tools/systemd/user/superloop-codex-publish@.service
+@datadir@/superloop-tools/systemd/user/superloop-codex-publish@.timer
+@datadir@/superloop/build-records/account.build.json
+@datadir@/superloop/build-records/build-sync.build.json
+@datadir@/superloop/build-records/door-service.build.json
+@datadir@/superloop/build-records/door-ssh.build.json
+@datadir@/superloop/build-records/gateway-service.build.json
+@datadir@/superloop/build-records/permission-triage-assemble.build.json
+@datadir@/superloop/build-records/permission-triage-hook.build.json
+@datadir@/superloop/build-records/permission-triage-topology.build.json
+@datadir@/superloop/build-records/requests-helper.build.json
+@datadir@/superloop/build-records/superloop-antigravity-hook.build.json
+@datadir@/superloop/build-records/superloop-capture-admit.build.json
+@datadir@/superloop/build-records/superloop-chat-export.build.json
+@datadir@/superloop/build-records/superloop-claude-desktop.build.json
+@datadir@/superloop/build-records/superloop-claude-hook.build.json
+@datadir@/superloop/build-records/superloop-correspondence.build.json
+@datadir@/superloop/build-records/superloop-credential-custody.build.json
+@datadir@/superloop/build-records/superloop-gate-submit.build.json
+@datadir@/superloop/build-records/superloop-install.build.json
+@datadir@/superloop/build-records/superloop-lane-node-exec.build.json
+@datadir@/superloop/build-records/superloop-lane.build.json
+@datadir@/superloop/build-records/superloop-mail.build.json
+@datadir@/superloop/build-records/superloop-node-status.build.json
+@datadir@/superloop/build-records/superloop-pack.build.json
+@datadir@/superloop/build-records/superloop-runtime.build.json
+@datadir@/superloop/build-records/superloop-steward.build.json
+@datadir@/superloop/build-records/superloop.build.json
+@datadir@/superloop/build-records/vendor-proxy.build.json
+@datadir@/superloop/build-records/versioned-libexec-gateway-runner.build.json
+@datadir@/superloop/build-records/worker-run.build.json
+@datadir@/superloop/lane/Containerfile
+@datadir@/superloop/lane/box-init
+@datadir@/superloop/lane/claude-settings.json
+@datadir@/superloop/lane/codex-config.toml
+@datadir@/superloop/lane/vendor-proxy.service.in
+@datadir@/superloop/lane/worker-AGENTS.md
+@datadir@/superloop/lane/worker.service.in
+@datadir@/superloop/node-status/superloop-node-storage.service.in
+@datadir@/superloop/node-status/superloop-node-storage.timer.in
+@datadir@/systemd/user/superloop-mail.service
+@libexecdir@/superloop/account
+@libexecdir@/superloop/build-sync
+@libexecdir@/superloop/door-service
+@libexecdir@/superloop/door-ssh
+@libexecdir@/superloop/gateway-runner
+@libexecdir@/superloop/gateway-service
+@libexecdir@/superloop/hooks/permission-triage-hook
+@libexecdir@/superloop/hooks/superloop-antigravity-hook
+@libexecdir@/superloop/hooks/superloop-claude-hook
+@libexecdir@/superloop/permission-triage-assemble
+@libexecdir@/superloop/permission-triage-topology
+@libexecdir@/superloop/requests-helper
+@libexecdir@/superloop/superloop-lane-node-exec
+@libexecdir@/superloop/vendor-proxy
+@libexecdir@/superloop/worker-run
+server_kits @datadir@/superloop/build-records/versioned-infra-cargo-clean-target-clean.build.json
+server_kits @datadir@/superloop/build-records/versioned-infra-correspondence-watch-correspondence-scan.build.json
+server_kits @datadir@/superloop/build-records/versioned-infra-steward-steward-runner.build.json
+server_kits @datadir@/superloop/build-records/versioned-infra-steward-steward-spool-append.build.json
+server_kits @datadir@/superloop/build-records/versioned-infra-steward-transcript-export.build.json
+server_kits @libexecdir@/superloop/correspondence-scan
+server_kits @libexecdir@/superloop/steward-runner
+server_kits @libexecdir@/superloop/steward-spool-append
+server_kits @libexecdir@/superloop/target-clean
+server_kits @libexecdir@/superloop/transcript-export
+server_kits @sysconfdir@/steward/charter.md
+server_kits @system_unitdir@/superloop-correspondence-scan.service
+server_kits @system_unitdir@/superloop-correspondence-scan.timer
+server_kits @system_unitdir@/superloop-steward.service
+server_kits @system_unitdir@/superloop-steward.timer
+server_kits @system_unitdir@/superloop-target-clean@.service
+server_kits @system_unitdir@/superloop-target-clean@.timer

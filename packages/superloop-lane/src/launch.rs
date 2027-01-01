@@ -7344,7 +7344,11 @@ fn pin_runtime_dir(
     Ok((root_fd, runtime_fd))
 }
 
-fn create_runtime_file(parent: &OwnedFd, name: &str, mode: u32) -> Result<fs::File, LaneError> {
+fn create_runtime_file(
+    parent: &OwnedFd,
+    name: &str,
+    mode: libc::mode_t,
+) -> Result<fs::File, LaneError> {
     nix::fcntl::openat(
         parent,
         name,
@@ -7603,7 +7607,7 @@ pub(crate) fn pinned_plan_from_record_admitted(
         record["model_selection"]["effort"].as_str(),
     )?
     .pinned(&record["model_selection"], record.get("model_request"));
-    // Enforce the protected run’s recorded model (`inv:superlooplane:recorded-model-selects-later-steps`).
+    // Enforce the protected run’s recorded model (´inv:superlooplane:recorded-model-selects-later-steps´).
     let selection_matches = if record["active_round"] == "dispatch" {
         selection.record() == record["model_selection"]
     } else {

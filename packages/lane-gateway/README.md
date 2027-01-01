@@ -157,6 +157,8 @@ No file or mode a worker controls stops the shared serve. Every serve touch of a
 
 The explicit state-root override is a non-empty `LANE_GATEWAY_STATE`, used verbatim. Otherwise, a non-empty `XDG_STATE_HOME` selects `XDG_STATE_HOME/lane-gateway`; without one, a non-empty `HOME` selects `HOME/.local/state/lane-gateway`. A missing or empty `HOME` when neither earlier value is available produces `gateway default state is unavailable`. An estate that kept its state under a source checkout preserves that location by setting `LANE_GATEWAY_STATE` to it. Tests supply isolated temporary roots. Deregistration removes only the live TOML registration, preserving audit and watermark evidence.
 
+`lane-gateway` publishes registrations for its own use and for `lane-lifecycle`. The latter also reads the execution budget that the gateway sets.
+
 ```text
 registrations/lane-031.toml
 audit/lane-031.jsonl

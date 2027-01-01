@@ -786,6 +786,8 @@ mod tests {
     use std::ffi::OsString;
     use std::fs;
 
+    /// Restoring the previous model clears the abandoned change history, while a saved selection keeps its details and a malformed or oversized record stops the reader.
+    ///
     /// # Panics
     /// Panics if record publication or validation differs from the fixture.
     /// ´claim:lifecycle:driver-model-record-round-trip-and-refusal´
@@ -848,6 +850,8 @@ mod tests {
         );
     }
 
+    /// If a resumed run cannot save a replacement model, the caller gets a settings error and the previous selection survives byte for byte.
+    ///
     /// # Panics
     /// Panics if a failed replacement changes the prior record or loses its refusal class.
     /// ´claim:lifecycle:failed-driver-model-replacement-keeps-record´
@@ -887,6 +891,8 @@ mod tests {
         );
     }
 
+    /// The report makes room for model details before listing plugins, escapes spaces and punctuation and substitutes unknown for a model that cannot fit.
+    ///
     /// # Panics
     /// Panics if report names are lost, misencoded or exceed the reader's bound.
     /// ´claim:lifecycle:model-report-fields-are-bounded-and-ordered´

@@ -82,6 +82,8 @@ impl Activity {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The first refusal can prompt a notice immediately and a second must wait until the minute is up.
+    ///
     /// ´claim:loophome:mail-unwritten-refusal-notices-are-rate-limited´
     /// ´test:unit:mail-unwritten-refusal-notices-are-rate-limited´
     #[test]

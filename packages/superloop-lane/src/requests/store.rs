@@ -282,7 +282,7 @@ fn open_child(
     parent: &impl AsFd,
     name: &str,
     flags: OFlag,
-    mode: u32,
+    mode: nix::libc::mode_t,
 ) -> Result<OwnedFd, LaneError> {
     openat2(
         parent,

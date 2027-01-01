@@ -4,6 +4,17 @@ This records changes to the projected shared distribution. The tools repository'
 
 ## [Unreleased]
 
+## [0.38.0] - 2027-01-01
+
+### Changed
+
+- `superloop-machine-output` now accepts `tracing-subscriber` from 0.3.10 instead of 0.3.23. Existing locks keep working.
+- The Linux check now selects dependencies separately for Rust 1.90.0. Nightly and stable share one lock. Each resolution checks advisories and skips registry releases younger than seven days. The oldest compiler also checks that a package asking for Rust 1.91 gets a clear refusal.
+
+### Fixed
+
+- `superloop-execwrap` generates raw redirect bytes in the C locale. `superloop-test-support` reaps a writer if fixture setup fails and checks the exact contents, inode and permissions after shortening a read-only executable. No caller changes are needed.
+
 ## [0.37.0] - 2026-12-31
 
 ### Added
@@ -72,7 +83,8 @@ This records changes to the projected shared distribution. The tools repository'
 
 - Prepare the first generated Git source distribution of `superloop-execwrap` and `superloop-test-support`: source-faithful crate trees, a projected Cargo workspace, public contracts, both licences and source provenance. On Linux, the shared release battery verifies the projected workspace on the selected nightly and current stable toolchains and two independent Git consumers on stable; Rust 1.90 and other Unix platforms remain unverified. Compatibility: no earlier shared release or compatibility promise exists; consumption begins with a pinned Git revision after publication, not a package registry.
 
-[Unreleased]: https://github.com/coraxloop/superloop-tools-shared/compare/v0.37.0...HEAD
+[Unreleased]: https://github.com/coraxloop/superloop-tools-shared/compare/v0.38.0...HEAD
+[0.38.0]: https://github.com/coraxloop/superloop-tools-shared/compare/v0.37.0...v0.38.0
 [0.37.0]: https://github.com/coraxloop/superloop-tools-shared/compare/v0.35.0...v0.37.0
 [0.35.0]: https://github.com/coraxloop/superloop-tools-shared/compare/v0.34.1...v0.35.0
 [0.34.1]: https://github.com/coraxloop/superloop-tools-shared/compare/v0.24.0...v0.34.1

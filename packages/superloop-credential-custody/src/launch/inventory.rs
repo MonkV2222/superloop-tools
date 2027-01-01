@@ -15,7 +15,7 @@ use std::os::fd::AsRawFd as _;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(super) struct Descriptor {
     pub slot: u32,
-    pub kind: u32,
+    pub kind: nix::libc::mode_t,
     pub flags: u32,
     pub object: ObjectIdentity,
     pub device: u64,

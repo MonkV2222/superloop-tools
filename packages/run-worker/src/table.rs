@@ -342,6 +342,8 @@ pub fn fill_launch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Even if the clock goes backwards or an interrupted write leaves a temporary file behind, the next claim number is one higher than the last saved number.
+    ///
     /// ´claim:runworker:preparation-claim-watermark-survives-clock-rollback´
     /// ´test:unit:preparation-claim-watermark-survives-clock-rollback´
     #[test]

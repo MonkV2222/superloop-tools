@@ -635,6 +635,8 @@ mod tests {
         }
     }
 
+    /// Sealing an account changes access at its root and leaves the draft directory’s owner and mode alone so the same holder can return.
+    ///
     /// ´claim:loophome:node-provisioning-seals-only-root´
     /// ´test:unit:node-provisioning-seals-only-root´
     #[test]
@@ -675,6 +677,8 @@ mod tests {
         );
     }
 
+    /// A changed UID cannot take over retained mail, and preparation leaves an unexpected staging entry for inspection before a clean retry.
+    ///
     /// ´claim:loophome:node-registration-refuses-reused-root´
     /// ´test:unit:node-registration-refuses-reused-root´
     #[test]

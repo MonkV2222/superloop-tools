@@ -95,3 +95,5 @@ Rollback reverses that order: stop bypass sessions or restore their ordinary har
 /usr/bin/cp -p "$TRIAGE_STAGE/settings.before.json" "$HOME/.claude/settings.json"
 /usr/bin/cmp "$TRIAGE_STAGE/settings.before.json" "$HOME/.claude/settings.json"
 ```
+
+The harness reads the registration that `permission-triage` renders. A change to the command must still select the adapter at the absolute path supplied during assembly.

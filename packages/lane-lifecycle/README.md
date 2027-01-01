@@ -2,7 +2,9 @@
 
 `lane-lifecycle` provides the backend-independent durable process lifecycle shared by the Codex, Claude and host Agy lane drivers.
 
-This is an internal library, not a separately installed public tool. Until the dependency ledger exists, this README is the declaration authority for the shared driver-directory and report data edges; the integration runbook beside `driver-launch` declares the owner-maintained `workers.toml` root setting and the trusted entry transport.
+`lane-lifecycle` creates the run directory that `loop-home`, `run-worker` and `superloop-lane` inspect. Both the worker and the lane read its atomically published `run-report.txt`. The orchestrator reads `backend-settings.json` and `capacity-attempts.txt`. The driver reads `model-selection.json` under the step lock for every later step.
+
+This is an internal library, not a separately installed public tool. This README names who writes and who reads the run directory and its report; the integration runbook beside `driver-launch` declares the owner-maintained `workers.toml` root setting and the trusted entry transport.
 
 The drivers, through lifecycle, write a durable directory beneath the configured runs root. The directory survives the disposable worker home. Its `.step-name`, `.event-start`, `.started-at`, backend lock, `events.jsonl`, `last-message.txt`, `run-report.txt` and `steps/NAME/` history form one lifecycle protocol. The lock's first line is the driver PID and its optional second line is the child PID. `superloop-lane driver status` and `superloop-lane driver follow` read the report and event/step evidence. These are shared-file dependencies, not executable calls. The entry and lane launcher select and check the directory; lifecycle owns allocation, locking, resume and publication semantics.
 

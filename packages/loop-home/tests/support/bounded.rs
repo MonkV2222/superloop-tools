@@ -196,6 +196,8 @@ pub fn cleanup(path: &std::path::Path, result: Result<Output, String>) {
 #[cfg(test)]
 mod tests {
 
+    /// A deadline reaps a sleeping child and limits how long a descendant can keep output open while preserving the trace it already wrote.
+    ///
     /// # Panics
     /// Panics unless deadlines reap the owned child and bound inherited output pipes.
     /// ´claim:loophome:fixture-deadlines-bound-child-and-pipe-waits´
@@ -247,6 +249,8 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(6));
     }
 
+    /// When cleanup fails, the isolated test fails too and names the directory left behind and why.
+    ///
     /// # Panics
     /// Panics unless a failed cleanup is visible and makes an otherwise successful test fail.
     /// ´claim:loophome:fixture-cleanup-failure-is-visible´

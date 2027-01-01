@@ -1,6 +1,6 @@
 # The plan for superloop-tools · `plan:toolsplan:superloop-tools`
 
-**Pick up yesterday’s work by name. Publish a reviewed change without retyping the steps.** On 2026-12-31 the plan has 321 outstanding items. Since 0.36.0, four arrived and one left. The keeper trial for shared Codex sign-in still needs supervised starts and resumes.
+**Pick up yesterday’s work by name. Publish a reviewed change without retyping the steps.** On 2027-01-01 the plan has 320 outstanding items. Since 0.37.0, six arrived and four left. The keeper trial for shared Codex sign-in still needs supervised starts and resumes.
 
 Named host steps retain their first deadlines through interruption and completion. Work still in flight on the server needs a way back to the same worker.
 

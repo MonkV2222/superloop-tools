@@ -331,6 +331,8 @@ mod descriptor_tests {
     use std::os::fd::{AsFd as _, AsRawFd as _, OwnedFd};
     use std::os::unix::net::UnixStream;
 
+    /// The outer script saves and restores standard input, and in a separate run a child can reply through a socket supplied as its input.
+    ///
     /// # Panics
     /// Panics if ordinary entry loses the private socket carried as stdin.
     /// ´claim:loophome:ordinary-entry-carries-private-socket´
@@ -386,6 +388,8 @@ mod descriptor_tests {
         assert_eq!(&frame, b"framed");
     }
 
+    /// The child receives the listed socket and private input only, while its parent keeps the original descriptor flags and a usable handle.
+    ///
     /// # Panics
     /// Panics if the descriptor fixture or its custody assertions fail.
     /// ´claim:loophome:command-descriptors-confine-child-inheritance´
@@ -437,6 +441,8 @@ mod descriptor_tests {
         assert!(nix::sys::stat::fstat(retained.inherited[0].as_fd()).is_ok());
     }
 
+    /// Asking to pass 65 descriptors fails at declaration time before a child is needed.
+    ///
     /// # Panics
     /// Panics if the descriptor fixture or its custody assertions fail.
     /// ´claim:loophome:command-descriptors-refuse-excess-capabilities´

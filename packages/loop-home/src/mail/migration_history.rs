@@ -378,6 +378,8 @@ mod tests {
         let file = File::open(vault).expect("vault descriptor");
         (root, file, history)
     }
+    /// Retired names survive an interrupted move in either direction, and restoration waits until the original path is free.
+    ///
     /// ´claim:loophome:migration-history-retains-lifetime-names-through-interrupted-rollback´
     /// ´test:unit:migration-history-retains-lifetime-names-through-interrupted-rollback´
     #[test]
@@ -425,6 +427,8 @@ mod tests {
             fs::remove_dir_all(root).expect("cleanup");
         }
     }
+    /// The history plan rejects a path listed twice and leaves the source in place if its receipt changes after planning.
+    ///
     /// ´claim:loophome:migration-history-refuses-forged-replacement-and-aliasing´
     /// ´test:unit:migration-history-refuses-forged-replacement-and-aliasing´
     #[test]

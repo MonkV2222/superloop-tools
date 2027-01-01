@@ -76,6 +76,8 @@ impl Drop for Fixture {
     }
 }
 
+/// Mail reads the loop’s private settings even when a plausible copy sits beside the host registry, and refuses to fall back to that copy.
+///
 /// ´claim:loophome:mail-configuration-never-resolves-from-the-host-registry-directory´
 /// ´test:unit:mail-configuration-never-resolves-from-the-host-registry-directory´
 #[test]
@@ -100,6 +102,8 @@ fn mail_configuration_never_resolves_from_the_host_registry_directory() {
     );
 }
 
+/// Replacing the settings invalidates a decision already made, and a fresh reader needs an effective grant on the replacement.
+///
 /// ´claim:loophome:mail-decisions-recheck-config-replacement-and-effective-acl-mask´
 /// ´test:unit:mail-decisions-recheck-config-replacement-and-effective-acl-mask´
 #[test]
@@ -139,6 +143,8 @@ fn mail_decisions_recheck_config_replacement_and_effective_acl_mask() {
     );
 }
 
+/// The mail service keeps its UID across a settings round trip and refuses a number already assigned to a loop or worker.
+///
 /// ´claim:loophome:mail-service-identity-reservation-excludes-loop-and-worker-identities´
 /// ´test:unit:mail-service-identity-reservation-excludes-loop-and-worker-identities´
 #[test]
@@ -164,6 +170,8 @@ fn mail_service_identity_reservation_excludes_loop_and_worker_identities() {
     assert!(collision.ensure_mail_uid(&[41001]).is_err());
 }
 
+/// Each loop and worker gets a distinct mail group that survives a settings round trip and cannot double as a private user ID.
+///
 /// ´claim:loophome:mail-groups-never-confer-a-private-actor-credential´
 /// ´test:unit:mail-groups-never-confer-a-private-actor-credential´
 #[test]
@@ -212,6 +220,8 @@ fn mail_groups_never_confer_a_private_actor_credential() {
     }
 }
 
+/// The registry reader refuses mail settings, and the mail reader refuses a registry even when it lists no loops.
+///
 /// ´claim:loophome:mail-configuration-and-registry-schemas-are-disjoint´
 /// ´test:unit:mail-configuration-and-registry-schemas-are-disjoint´
 #[test]
@@ -223,6 +233,8 @@ fn mail_configuration_and_registry_schemas_are_disjoint() {
     assert!(crate::registry::load_registry(&fixture.path()).is_err());
 }
 
+/// Even valid settings one byte over the limit stop a new reader, a writer and a reader rechecking an earlier decision.
+///
 /// ´claim:loophome:mail-configuration-reads-have-a-shared-bound´
 /// ´test:unit:mail-configuration-reads-have-a-shared-bound´
 #[test]
@@ -263,6 +275,8 @@ fn mail_configuration_reads_have_a_shared_bound() {
     );
 }
 
+/// A reader reports a changed source in under a second while a writer holds the settings, and a fresh read succeeds once the writer leaves.
+///
 /// ´claim:loophome:mail-configuration-contention-refuses-without-waiting´
 /// ´test:unit:mail-configuration-contention-refuses-without-waiting´
 #[test]
@@ -283,6 +297,8 @@ fn mail_configuration_contention_refuses_without_waiting() {
     assert!(Snapshot::open(&fixture.row, fixture.service).is_ok());
 }
 
+/// An oversized host file names the registry or the allocations ledger that exceeded its limit, including on a second look at the registry.
+///
 /// ´claim:loophome:mail-directory-overflow-names-host-metadata´
 /// ´test:unit:mail-directory-overflow-names-host-metadata´
 #[test]
@@ -339,6 +355,8 @@ fn mail_directory_overflow_names_host_metadata() {
     );
 }
 
+/// Moving the configuration directory leaves a scan usable, but replacing the registry inside it with identical bytes invalidates the decision.
+///
 /// # Panics
 /// Panics if scan-time configuration or its recheck reopens the absolute directory.
 /// ´claim:loophome:mail-scan-configuration-retains-its-anchor´
@@ -436,6 +454,8 @@ fn mail_scan_configuration_retains_its_anchor() {
     );
 }
 
+/// A loop without a reserved mailbox group stays in the inventory with no actors and generates one warning naming the loop and the reason.
+///
 /// ´claim:loophome:mail-inventory-reports-skipped-loop-reason´
 /// ´test:unit:mail-inventory-reports-skipped-loop-reason´
 #[test]
@@ -1071,6 +1091,8 @@ fn inventory_parent(case: &str) {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+/// A scan keeps using the storage it opened and detects a worker link or a newly writable parent before trusting the mailbox.
+///
 /// # Panics
 /// Panics unless a real receiver retains inventory after all original directory paths are replaced.
 /// ´claim:loophome:binding-inventory-retains-received-custody´

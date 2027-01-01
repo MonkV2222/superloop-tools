@@ -636,6 +636,8 @@ fn driver_settings(driver: &Path, runs: &Path) -> String {
     )
 }
 
+/// The replacement for a retired driver setting names the executable beside the resolved entry only if that executable passes inspection.
+///
 /// ´claim:loophome:entry-retired-setting-names-the-driver-vector´
 /// ´test:integration:entry-retired-setting-names-the-driver-vector´
 #[test]
@@ -697,6 +699,8 @@ fn entry_retired_setting_names_the_driver_vector() {
     );
 }
 
+/// An ordinary command can return its own status without a backend list, a driver needs an entry for its backend, and a malformed list stops ordinary entry.
+///
 /// ´claim:loophome:ordinary-entry-needs-no-backend-vectors´
 /// ´test:integration:ordinary-entry-needs-no-backend-vectors´
 #[test]
@@ -811,6 +815,8 @@ fn assert_driver_refusal(output: &Output, log: &Path, prefix: &str) {
     assert!(!log.exists(), "refusal must not launch podman");
 }
 
+/// Launch passes fixed and caller arguments literally, including spaces and shell syntax, and returns both output streams and the child’s status.
+///
 /// ´claim:loophome:driver-launch-forwards-argv-and-child-status´
 /// ´test:integration:driver-launch-forwards-argv-and-child-status´
 #[test]
@@ -892,6 +898,8 @@ fn driver_launch_forwards_argv_and_child_status() {
     );
 }
 
+/// The credential helper receives the chosen loop and only the arguments for its operation, and a mismatched driver or run stops the request before entry.
+///
 /// # Panics
 /// Panics if the versioned provider entry takes a caller-selected path or
 /// dispatches a malformed request.
@@ -1088,6 +1096,8 @@ fn driver_credential_binds_loop_and_fixed_private_request() {
     }
 }
 
+/// Without a configured runs root, launch names the missing setting on stderr and exits with status two before calling the container engine.
+///
 /// ´claim:loophome:entry-refuses-absent-settings-root-before-launch´
 /// ´test:integration:driver-launch-missing-root-setting-refuses-by-name´
 #[test]
@@ -1112,6 +1122,8 @@ fn driver_launch_missing_root_setting_refuses_by_name() {
     assert!(!log.exists());
 }
 
+/// Even with a runs root configured, an invalid invocation, driver or directory produces one specific diagnostic and no container command.
+///
 /// ´claim:loophome:configured-root-preserves-driver-input-refusals´
 /// ´test:integration:driver-launch-with-configured-root-keeps-refusal-matrix´
 #[test]
@@ -1350,6 +1362,8 @@ fn driver_launch_with_configured_root_keeps_refusal_matrix() {
     }
 }
 
+/// A malformed launch stops before entry and prints an embedded newline in a run name as an escape so the error stays on one line.
+///
 /// ´claim:loophome:driver-launch-refusals-run-no-command´
 /// ´test:integration:driver-launch-refuses-unregistered-and-malformed-invocations´
 #[test]
@@ -1442,6 +1456,8 @@ fn driver_launch_refuses_unregistered_and_malformed_invocations() {
     );
 }
 
+/// After the argument separator the words driver-launch name an ordinary command and do not select the private driver route.
+///
 /// ´claim:loophome:ordinary-entry-keeps-driver-launch-as-a-command-word´
 /// ´test:integration:ordinary-entry-can-start-a-command-named-driver-launch´
 #[test]
@@ -1463,6 +1479,8 @@ fn ordinary_entry_can_start_a_command_named_driver_launch() {
     assert!(!script.contains("sh \"$t\" \"$h\" \"$@\""));
 }
 
+/// Unreadable settings, a missing executable or a link along the run path all stop the driver before the container engine starts.
+///
 /// ´claim:loophome:driver-launch-checks-settings-executable-and-run-root´
 /// ´test:integration:driver-launch-refuses-unsafe-settings-and-paths-before-launch´
 #[test]
@@ -2476,6 +2494,8 @@ fn status_seven_is_propagated_and_reported() {
     assert_report(&output.stderr, 7);
 }
 
+/// The old letters command and its time limit pass through ordinary entry unchanged and the caller receives its timeout status.
+///
 ///
 /// # Panics
 /// Panics only if fixture setup fails or entry changes the forwarded command or status.
@@ -2707,6 +2727,8 @@ fn ensure_roots_refuses_the_first_owner_row_under_an_unprivileged_uid() {
     assert!(!home.join(".var/loops").exists());
 }
 
+/// The boxed launch passes the selected backend to the driver while keeping the configured arguments in the environment, and an unavailable choice stops launch.
+///
 /// ´claim:loophome:driver-launch-selects-only-the-requested-backend´
 /// ´test:integration:driver-launch-selects-only-the-requested-backend´
 #[test]
@@ -2790,6 +2812,8 @@ fn driver_launch_selects_only_the_requested_backend() {
     }
 }
 
+/// The configured driver must specify one backend, and the diagnostic distinguishes a missing value from an unknown name or a repeated option.
+///
 /// ´claim:loophome:driver-launch-refuses-an-ambiguous-configured-selector´
 /// ´test:integration:driver-launch-refuses-an-ambiguous-configured-selector´
 #[test]
@@ -2830,6 +2854,8 @@ fn driver_launch_refuses_an_ambiguous_configured_selector() {
     }
 }
 
+/// The caller must name a backend explicitly and gets a different refusal for an unknown name and a known backend unavailable in a box.
+///
 /// ´claim:loophome:driver-launch-requires-a-known-explicit-backend´
 /// ´test:integration:driver-launch-requires-a-known-explicit-backend´
 #[test]
