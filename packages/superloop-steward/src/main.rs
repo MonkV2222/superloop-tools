@@ -213,17 +213,21 @@ fn poll_with(
         || ssh::home_path("dev/superloop-tools/steward-transcript-watch"),
         Ok,
     )?;
-    let _guard = if args.advance_cursor {
-        Some(cursor::Guard::acquire(&state, &args.connection.server)?)
-    } else {
-        None
-    };
+    let _guard = args
+        .advance_cursor
+        .then(|| cursor::Guard::acquire(&state, &args.connection.server))
+        .transpose()?;
     let path = state.join(format!("cursor-{}", args.connection.server));
-    let mut positions = cursor::read(&path)?
-        .as_deref()
-        .map(protocol::load)
-        .transpose()?
-        .unwrap_or_default();
+    let mut saved = cursor::open(&path, args.advance_cursor)?;
+    // Darwin cannot suppress atime per descriptor. An advancing call holds
+    // its checked file and lock until the first listing succeeds in time.
+    let mut positions = if !(cfg!(target_os = "macos") && args.advance_cursor)
+        && let Some(cursor) = saved.take()
+    {
+        protocol::load(&cursor.read()?)?
+    } else {
+        protocol::Positions::new()
+    };
     loop {
         let remaining = settings.total.saturating_sub(runtime.elapsed());
         if remaining.is_zero() {
@@ -240,7 +244,15 @@ fn poll_with(
             chunk: settings.chunk,
             tail: settings.tail,
         };
-        let batch = match reader.poll(&args.connection.server, &positions) {
+        let batch = match reader.poll(&args.connection.server, || {
+            if let Some(cursor) = saved.take() {
+                if runtime.elapsed().saturating_sub(reader.start) >= reader.deadline {
+                    return Err(io::Error::other("transcript deadline"));
+                }
+                positions = protocol::load(&cursor.read()?)?;
+            }
+            Ok(positions.clone())
+        }) {
             Ok(batch) => batch,
             Err(_) if watch && runtime.elapsed() >= settings.total => {
                 return expired(runtime.elapsed(), &args.connection.server, out);

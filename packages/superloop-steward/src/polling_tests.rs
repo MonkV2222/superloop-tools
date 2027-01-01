@@ -27,6 +27,10 @@ impl Fixture {
     }
 
     fn run(&self, watch: bool, advance: bool) -> (u8, String) {
+        self.try_run(watch, advance).unwrap()
+    }
+
+    fn try_run(&self, watch: bool, advance: bool) -> io::Result<(u8, String)> {
         self.elapsed.set(Duration::ZERO);
         self.reads.set(0);
         self.lists.set(0);
@@ -49,9 +53,9 @@ impl Fixture {
             tail: 4096,
         };
         let mut output = Vec::new();
-        let status = poll_with(args, watch, &mut output, &settings, self).unwrap();
+        let status = poll_with(args, watch, &mut output, &settings, self)?;
         assert!(self.reads.get() > 0, "the caller must observe the exporter");
-        (status, String::from_utf8(output).unwrap())
+        Ok((status, String::from_utf8(output).unwrap()))
     }
 }
 
@@ -130,10 +134,20 @@ fn controlled_clock_preserves_bare_inspection_and_second_caller_cursor() {
     assert_eq!(f.run(false, true).0, 0);
     let path = f.root.path().join("state/cursor-alpha");
     let before = metadata(&path);
+    #[cfg(target_os = "macos")]
+    let can_inspect = cursor::mount_preserves_atime(&fs::File::open(&path).unwrap()).unwrap();
+    #[cfg(not(target_os = "macos"))]
+    let can_inspect = true;
     for watch in [false, true] {
-        let (status, output) = f.run(watch, false);
-        assert_eq!(status, if watch { 2 } else { 0 });
+        let result = f.try_run(watch, false);
         assert_eq!(metadata(&path), before);
+        if !can_inspect {
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Unsupported);
+            assert_eq!(f.reads.get(), 0);
+            continue;
+        }
+        let (status, output) = result.unwrap();
+        assert_eq!(status, if watch { 2 } else { 0 });
         assert!(output.contains("STEWARD-TRANSCRIPT-DURATION-MS "));
         assert!(!output.contains("first"));
     }
@@ -148,7 +162,7 @@ fn controlled_clock_preserves_bare_inspection_and_second_caller_cursor() {
     assert!(output.contains("second"));
     assert!(!output.contains("first") && !output.contains("partial"));
     assert_eq!(metadata(&beta), beta_before);
-    assert!(!f.run(false, false).1.contains("second"));
+    assert!(!f.run(false, !can_inspect).1.contains("second"));
 }
 
 /// ´test:unit:controlled-clock-repeats-empty-feeds-before-watch-expiry´
@@ -156,7 +170,7 @@ fn controlled_clock_preserves_bare_inspection_and_second_caller_cursor() {
 fn controlled_clock_repeats_empty_feeds_before_watch_expiry() {
     let fixture = Fixture::new();
     assert_eq!(fixture.run(false, true).0, 0);
-    let (status, output) = fixture.run(true, false);
+    let (status, output) = fixture.run(true, cfg!(target_os = "macos"));
     assert_eq!(status, 2);
     assert_eq!(fixture.lists.get(), 3);
     assert_eq!(output, "STEWARD-TRANSCRIPT-DURATION-MS 300 server=alpha\n");

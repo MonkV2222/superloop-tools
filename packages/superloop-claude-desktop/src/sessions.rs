@@ -101,22 +101,33 @@ fn union(stores: &[PathBuf]) -> io::Result<(BTreeMap<String, Copy>, usize)> {
 }
 
 fn live(paths: &Paths) -> io::Result<BTreeSet<String>> {
-    live_with_readers(paths, &files::read, &|path| fs::read(path))
+    let records = files::list(&paths.registry)?
+        .into_iter()
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json") && path.is_file())
+        .map(|path| files::json(&path));
+    #[cfg(not(target_os = "macos"))]
+    let fallback = |path: &Path| fs::read(path);
+    // Darwin has no per-open noatime flag. A synthetic process root must
+    // retain the same mount check even after a permission error.
+    #[cfg(target_os = "macos")]
+    let fallback = files::read;
+    live_with_readers(paths, records, &files::read, &fallback)
 }
 
 fn live_with_readers(
     paths: &Paths,
+    records: impl IntoIterator<Item = io::Result<Value>>,
     reader: &impl Fn(&Path) -> io::Result<Vec<u8>>,
     plain_reader: &impl Fn(&Path) -> io::Result<Vec<u8>>,
 ) -> io::Result<BTreeSet<String>> {
     let mut sessions = BTreeSet::new();
     let mut warned = BTreeSet::new();
-    for path in files::list(&paths.registry)? {
-        if path.extension().is_none_or(|extension| extension != "json") || !path.is_file() {
-            continue;
-        }
-        let Ok(data) = files::json(&path) else {
-            continue;
+    for record in records {
+        let data = match record {
+            Ok(data) => data,
+            #[cfg(target_os = "macos")]
+            Err(error) if error.kind() != io::ErrorKind::InvalidData => return Err(error),
+            Err(_) => continue,
         };
         if data.get("entrypoint").and_then(Value::as_str) != Some("claude-desktop") {
             continue;
@@ -438,23 +449,23 @@ mod process_tests {
     #[test]
     fn session_index_retains_unknown_process() {
         let root = tempfile::tempdir().expect("fixture root");
-        let registry = root.path().join("registry");
-        fs::create_dir(&registry).expect("registry");
-        fs::write(
-            registry.join("session.json"),
-            serde_json::json!({"entrypoint":"claude-desktop","pid":std::process::id(),"sessionId":"held","procStart":73}).to_string(),
-        )
-        .expect("session record");
+        let record = |pid: i64| {
+            [Ok(serde_json::json!({
+                "entrypoint":"claude-desktop", "pid":pid, "sessionId":"held", "procStart":73
+            }))]
+        };
+        let active = || record(i64::from(std::process::id()));
         let paths = Paths {
             leveldb: root.path().join("leveldb"),
             lock: root.path().join("lock"),
             sessions: root.path().join("sessions"),
-            registry,
+            registry: root.path().join("registry"),
             projects: root.path().join("projects"),
             proc_root: root.path().join("proc"),
         };
         let unknown = live_with_readers(
             &paths,
+            active(),
             &|_| Err(io::Error::from(io::ErrorKind::PermissionDenied)),
             &|_| Err(io::Error::from(io::ErrorKind::PermissionDenied)),
         )
@@ -462,6 +473,7 @@ mod process_tests {
         assert!(unknown.contains("held"));
         let dead = live_with_readers(
             &paths,
+            active(),
             &|_| Err(io::Error::from(io::ErrorKind::NotFound)),
             &|path| fs::read(path),
         )
@@ -471,11 +483,14 @@ mod process_tests {
         fields[0] = "R";
         fields[19] = "73";
         let stat = format!("123 (fixture) {}", fields.join(" ")).into_bytes();
-        let present = live_with_readers(&paths, &|_| Ok(stat.clone()), &|path| fs::read(path))
-            .expect("present process");
+        let present = live_with_readers(&paths, active(), &|_| Ok(stat.clone()), &|path| {
+            fs::read(path)
+        })
+        .expect("present process");
         assert!(present.contains("held"));
         let retried = live_with_readers(
             &paths,
+            active(),
             &|_| Err(io::Error::from(io::ErrorKind::PermissionDenied)),
             &|_| Ok(stat.clone()),
         )
@@ -487,14 +502,19 @@ mod process_tests {
             .into_bytes();
         let reused = live_with_readers(
             &paths,
+            active(),
             &|_| Err(io::Error::from(io::ErrorKind::PermissionDenied)),
             &|_| Ok(reused_stat.clone()),
         )
         .expect("reused process number");
         assert!(!reused.contains("held"));
-        fs::write(paths.registry.join("session.json"), serde_json::json!({"entrypoint":"claude-desktop","pid":i64::from(i32::MAX)+1,"sessionId":"held","procStart":73}).to_string()).expect("impossible process number");
-        let impossible = live_with_readers(&paths, &|_| Ok(stat.clone()), &|path| fs::read(path))
-            .expect("impossible process number");
+        let impossible = live_with_readers(
+            &paths,
+            record(i64::from(i32::MAX) + 1),
+            &|_| Ok(stat.clone()),
+            &|path| fs::read(path),
+        )
+        .expect("impossible process number");
         assert!(!impossible.contains("held"));
     }
 }

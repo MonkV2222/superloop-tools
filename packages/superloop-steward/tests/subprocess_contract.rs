@@ -235,6 +235,15 @@ fn watch_expiry_during_transport_is_quiet_but_early_failure_is_loud() {
             .env("STEWARD_TRANSCRIPT_READ_TIMEOUT_MS", "1000")
             .output()
             .unwrap();
+        #[cfg(target_os = "macos")]
+        if !advance
+            && String::from_utf8_lossy(&output.stderr)
+                .contains("cannot preserve cursor access time:")
+        {
+            assert_eq!(output.status.code(), Some(1));
+            assert_eq!(metadata(&path), before);
+            continue;
+        }
         assert_eq!(output.status.code(), Some(2));
         let text = String::from_utf8(output.stdout).unwrap();
         assert_eq!(text.lines().count(), 1);
@@ -243,7 +252,7 @@ fn watch_expiry_during_transport_is_quiet_but_early_failure_is_loud() {
         assert_eq!(metadata(&path), before);
     }
     let output = f
-        .command("watch", false)
+        .command("watch", cfg!(target_os = "macos"))
         .env("MODE", "slow-list")
         .env("STEWARD_TRANSCRIPT_WATCH_DEADLINE_MS", "2000")
         .env("STEWARD_TRANSCRIPT_READ_TIMEOUT_MS", "50")
@@ -295,6 +304,12 @@ fn bare_inspection_and_advancing_second_caller() {
     let before = metadata(&path);
     for verb in ["poll", "watch"] {
         let output = f.command(verb, false).output().unwrap();
+        #[cfg(target_os = "macos")]
+        if String::from_utf8_lossy(&output.stderr).contains("cannot preserve cursor access time:") {
+            assert_eq!(output.status.code(), Some(1));
+            assert_eq!(metadata(&path), before);
+            continue;
+        }
         assert_eq!(
             output.status.code(),
             Some(if verb == "watch" { 2 } else { 0 })
@@ -325,6 +340,9 @@ fn blocked_publication_and_failed_output_never_acknowledge() {
     let f = Fixture::new();
     let data = format!("{{\"message\":\"{}\"}}\n", "x".repeat(1_048_576));
     fs::write(f.root.path().join("data"), data).unwrap();
+    #[cfg(target_os = "macos")]
+    let full = fs::File::open("/dev/null").unwrap(); // Read-only stdout rejects publication.
+    #[cfg(not(target_os = "macos"))]
     let full = fs::OpenOptions::new()
         .write(true)
         .open("/dev/full")

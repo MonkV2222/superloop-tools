@@ -183,10 +183,14 @@ impl Reader<'_> {
         Ok(())
     }
 
-    pub fn poll(&self, server: &str, positions: &Positions) -> io::Result<Batch> {
+    pub fn poll(
+        &self,
+        server: &str,
+        positions: impl FnOnce() -> io::Result<Positions>,
+    ) -> io::Result<Batch> {
         let rows = protocol::list(&self.remote("list")?)?;
         let mut batch = Batch {
-            positions: positions.clone(),
+            positions: positions()?,
             output: Vec::new(),
             findings: 0,
             content: false,

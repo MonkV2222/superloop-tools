@@ -360,12 +360,23 @@ fn bare_reads_and_second_caller_preserve_and_resume_shared_cursor() {
     let before = metadata(&path);
     for action in ["poll", "watch"] {
         let output = f.run(action, "repeat-user", false);
-        assert_child_success(&output);
         assert_eq!(before, metadata(&path));
+        #[cfg(target_os = "macos")]
+        if String::from_utf8_lossy(&output.stderr).contains("cannot preserve cursor access time:") {
+            assert_child_failure(&output);
+            assert_text_omits(
+                &fs::read(f.root.path().join("calls")).unwrap(),
+                "--after-cursor",
+            );
+            continue;
+        }
+        assert_child_success(&output);
         assert_text_contains(&output.stdout, "FEED-DURATION-MS ");
         assert_text_contains(&output.stdout, "file=message");
     }
     assert_eq!(fs::read(path).unwrap(), b"position-one");
+    #[cfg(target_os = "macos")]
+    assert_child_success(&f.run("poll", "repeat-user", true));
     assert_text_contains(
         &fs::read(f.root.path().join("calls")).unwrap(),
         "--after-cursor 'position-one'",
@@ -415,6 +426,9 @@ fn failure_isolation_admin_publication_and_deadlines() {
 #[test]
 fn output_failure_unknown_alias_and_key_do_not_acknowledge() {
     let f = Fixture::new();
+    #[cfg(target_os = "macos")]
+    let full = fs::File::open("/dev/null").unwrap(); // Read-only stdout rejects publication.
+    #[cfg(not(target_os = "macos"))]
     let full = fs::OpenOptions::new()
         .write(true)
         .open("/dev/full")
@@ -587,6 +601,41 @@ fn empty_cursor_refuses_before_transport() {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn bounded_buffer(stream: &std::os::unix::net::UnixStream, option: i32) -> i32 {
+    use std::os::fd::AsRawFd as _;
+    let mut bytes = 4096_i32;
+    let size = libc::socklen_t::try_from(size_of::<i32>()).unwrap();
+    let mut length = size;
+    // SAFETY: the live local socket accepts an integer for each buffer limit.
+    // Both calls receive a full integer and the readback length is checked.
+    unsafe {
+        assert_eq!(
+            libc::setsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                option,
+                (&raw const bytes).cast(),
+                size
+            ),
+            0
+        );
+        assert_eq!(
+            libc::getsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                option,
+                (&raw mut bytes).cast(),
+                &raw mut length
+            ),
+            0
+        );
+    }
+    assert_eq!(length, size);
+    bytes
+}
+
 /// # Panics
 /// Panics only if fixture setup or lock, publication and recovery assertions fail.
 /// ´test:integration:cursor-lock-contention-and-killed-holder-recovery´
@@ -608,8 +657,20 @@ fn cursor_lock_contention_and_killed_holder_recovery() {
     // Poller takes its guard before publishing and retains it through flush and
     // cursor save. Fix the pipe capacity before spawn: the bulk reply must not
     // fit, even after our prefix read, regardless of the host's pipe default.
-    let (read, write) = nix::unistd::pipe2(nix::fcntl::OFlag::O_CLOEXEC).unwrap();
-    let capacity = nix::fcntl::fcntl(&read, nix::fcntl::FcntlArg::F_SETPIPE_SZ(4096)).unwrap();
+    #[cfg(not(target_os = "macos"))]
+    let (read, write, capacity) = {
+        let (read, write) = nix::unistd::pipe2(nix::fcntl::OFlag::O_CLOEXEC).unwrap();
+        let capacity = nix::fcntl::fcntl(&read, nix::fcntl::FcntlArg::F_SETPIPE_SZ(4096)).unwrap();
+        (read, write, capacity)
+    };
+    #[cfg(target_os = "macos")]
+    let (read, write, capacity) = {
+        use std::os::fd::OwnedFd;
+        let (read, write) = std::os::unix::net::UnixStream::pair().unwrap();
+        let capacity =
+            bounded_buffer(&write, libc::SO_SNDBUF) + bounded_buffer(&read, libc::SO_RCVBUF);
+        (OwnedFd::from(read), OwnedFd::from(write), capacity)
+    };
     assert!(capacity > 0 && capacity < 1_048_576 - 1);
     let mut client = f
         .command("poll", "bulk")

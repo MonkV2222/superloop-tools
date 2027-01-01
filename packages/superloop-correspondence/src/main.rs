@@ -155,7 +155,11 @@ impl<R: Reader> Poller<R> {
             if options.advance_cursor {
                 guards.push(cursor::Guard::acquire(&state, &host)?);
             }
-            let bytes = cursor::read(&state.join(format!("cursor-{host}")))?.unwrap_or_default();
+            let path = state.join(format!("cursor-{host}"));
+            let bytes = cursor::open(&path, options.advance_cursor)?
+                .map(cursor::Cursor::read)
+                .transpose()?
+                .unwrap_or_default();
             let value = String::from_utf8(bytes).map_err(|_| io::Error::other("invalid cursor"))?;
             if value.contains(['\r', '\n', '\0']) {
                 return Err(io::Error::other("invalid cursor"));
