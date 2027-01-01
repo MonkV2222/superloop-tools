@@ -315,6 +315,17 @@ def fresh_lock(project, fixture=None, *, minimum=False, floors=False):
     assert tuple(map(int, version.split()[1].split('.')[:2])) >= (1, 100), version
     flags = ['-Z', 'direct-minimal-versions'] if floors else []
     run([args.cargo, 'generate-lockfile', *flags], project, environment)
+    if floors:
+        direct = tomllib.loads((project / 'Cargo.toml').read_text())['workspace']['dependencies']
+        packages = tomllib.loads((project / 'Cargo.lock').read_text())['package']
+        for name, spec in sorted(direct.items()):
+            requirement = spec if isinstance(spec, str) else spec['version']
+            parts = requirement.removeprefix('=').split('.')
+            floor = '.'.join(parts + ['0'] * (3 - len(parts)))
+            versions = [p['version'] for p in packages if p['name'] == name]
+            print(f'{name} floor={floor} locked={versions}', flush=True)
+            if versions != [floor]:
+                raise SystemExit(f'{name}: expected floor {floor}, resolved {versions}')
     checks = ['advisories', 'sources']
     if fixture:
         # cargo-deny cannot match file URLs in allow-git. Only the local cut
@@ -416,8 +427,6 @@ def shared_acceptance(proof):
         shared_refusals(proof, source, tag, first)
     with battery('shared-emitted-linter'):
         run([args.linter, 'check', '--root', first], first)
-    with battery('shared-nightly-floors'):
-        toolchain_workspace(proof, first, 'nightly', None)
     lock = fresh_lock(first)
     for toolchain in ('nightly', 'stable', '1.90.0'):
         with battery('shared-' + toolchain + '-workspace'):
@@ -503,6 +512,8 @@ fn main() {}
         for name, dependency_kind, rust_source in consumers:
             with battery('shared-' + name + '-' + toolchain):
                 git_consumer(proof, first, name, dependency_kind, rust_source, toolchain)
+    with battery('shared-nightly-floors'):
+        toolchain_workspace(proof, first, 'nightly', None)
 
 
 test_version_patterns()

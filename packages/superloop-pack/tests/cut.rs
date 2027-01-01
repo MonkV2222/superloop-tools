@@ -208,9 +208,12 @@ publish = false
 license-file = "LICENSE-CODE"
 
 [workspace.dependencies]
+# Keep tracing.
 tracing = "0.1"
+# Keep tempfile.
 tempfile = { version = "3" }
 beta_workspace = { path = "packages/beta", package = "beta" }
+# Omit this reason too.
 unused = { path = "packages/unrelated" }
 
 [workspace.lints.rust]
@@ -471,7 +474,9 @@ fn assert_shared_cargo(first: &Path) {
         .expect("retained dependencies");
     assert_eq!(dependencies.len(), 3);
     assert!(cargo.contains("beta_workspace = { path = \"packages/beta\", package = \"beta\" }\n"));
-    assert!(cargo.contains("tempfile = { version = \"3\" }\n"));
+    assert!(cargo.contains("# Keep tempfile.\ntempfile = { version = \"3\" }\n"));
+    assert!(cargo.contains("# Keep tracing.\ntracing = \"0.1\"\n"));
+    assert!(!cargo.contains("# Omit this reason too."));
     for name in ["tracing", "tempfile", "beta_workspace"] {
         assert!(dependencies.contains_key(name), "missing {name}");
     }

@@ -31,7 +31,7 @@ superloop-machine-output = { path = "packages/superloop-machine-output" }
 superloop-publication-profile = { git = "https://github.com/coraxloop/superloop-lint", rev = "430a02fa54544c89a37f0cc3b2f7ea849b6f53c1" } # superloop-lint v0.46.0
 superloop-lint = { git = "https://github.com/coraxloop/superloop-lint", rev = "430a02fa54544c89a37f0cc3b2f7ea849b6f53c1" } # superloop-lint v0.46.0
 superloop-test-support = { path = "packages/superloop-test-support" }
-# clap 4.4.6 moves its builder to anstream 0.6, clear of RUSTSEC-2024-0404.
+# clap 4.4.6 allows anstream 0.6.8, the first fix for RUSTSEC-2024-0404.
 clap = { version = "4.4.6", features = ["derive"] }
 superloop-execwrap = { path = "packages/superloop-execwrap" }
 lane-lifecycle = { path = "packages/lane-lifecycle" }
