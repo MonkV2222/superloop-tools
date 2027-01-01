@@ -540,8 +540,12 @@ fn list(record: &LoopRecord, root: &Path) -> Result<String, LaneError> {
 const LIMIT: u64 = 7080;
 
 fn uptime() -> io::Result<Duration> {
-    let time =
-        nix::time::clock_gettime(nix::time::ClockId::CLOCK_BOOTTIME).map_err(io::Error::from)?;
+    // Darwin's monotonic clock, like Linux boottime, includes sleep.
+    #[cfg(target_os = "macos")]
+    let clock = nix::time::ClockId::CLOCK_MONOTONIC;
+    #[cfg(not(target_os = "macos"))]
+    let clock = nix::time::ClockId::CLOCK_BOOTTIME;
+    let time = nix::time::clock_gettime(clock).map_err(io::Error::from)?;
     Ok(Duration::new(
         time.tv_sec().cast_unsigned(),
         u32::try_from(time.tv_nsec()).map_err(io::Error::other)?,

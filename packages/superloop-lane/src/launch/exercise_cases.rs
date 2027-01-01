@@ -4,11 +4,17 @@ use super::{
     LaneError, Path, Plan, Settings, Value, checkpoint, harvest, imports, json, layout, retire,
 };
 use crate::home;
-use nix::fcntl::{AtFlags, OFlag, OpenHow, ResolveFlag, openat2};
+use nix::fcntl::{AtFlags, OFlag};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, ResolveFlag, openat2};
 use nix::sys::stat::{FileStat, SFlag, fstat, fstatat};
 use nix::unistd::Uid;
 use std::io::Read as _;
 use std::os::fd::OwnedFd;
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::OFlagExt as _;
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
 
 fn claim(verdict: &str, reason: &str) -> Value {
     json!({"verdict":verdict,"reason":reason})
@@ -176,7 +182,7 @@ fn metadata_observation(
 ) -> Result<Value, LaneError> {
     metadata_values(
         stat.st_uid,
-        stat.st_mode & 0o7777,
+        crate::mode_bits(stat.st_mode) & 0o7777,
         SFlag::from_bits_truncate(stat.st_mode) & SFlag::S_IFMT,
         expected,
         relative,

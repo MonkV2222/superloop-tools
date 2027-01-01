@@ -1,7 +1,9 @@
 //! Metadata-only repair of the worker's shared Codex sign-in tree.
 
 use std::ffi::{CString, OsStr};
-use std::fs::{self, File};
+#[cfg(test)]
+use std::fs;
+use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
@@ -10,12 +12,20 @@ use std::path::Path;
 use std::process::Command;
 #[cfg(test)]
 use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::OFlagExt as _;
 
 use nix::fcntl::AtFlags;
-use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
+use nix::fcntl::OFlag;
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, ResolveFlag, openat2};
 use nix::sys::stat::{fstat, fstatat};
-use nix::unistd::{Gid, Uid, fchownat};
+#[cfg(not(target_os = "macos"))]
+use nix::unistd::fchownat;
+use nix::unistd::{Gid, Uid};
 use serde_json::{Value, json};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
 
 use crate::error::LaneError;
 
@@ -164,6 +174,8 @@ fn prepare_entry(
     dry_run: bool,
 ) -> Result<(Value, u64), LaneError> {
     let fd = crate::pinned::open_protected(owner_home, path, uid)?;
+    #[cfg(target_os = "macos")]
+    reject_acl(&fd)?;
     let before = nix::sys::stat::fstat(&fd)
         .map_err(|error| LaneError::operation("sign-in-metadata", error.to_string()))?;
     let expected_type = if directory {
@@ -189,7 +201,11 @@ fn prepare_entry(
         Err(error) => findings.push(json!({"name":error.kind,"detail":error.detail})),
         Ok(_) => {}
     }
-    if !dry_run && before.st_mode & 0o7777 != mode {
+    if !dry_run && crate::mode_bits(before.st_mode) & 0o7777 != mode {
+        #[cfg(target_os = "macos")]
+        // SAFETY: fd holds the checked object and mode is one of 0600 and 0700.
+        let result = unsafe { libc::fchmod(fd.as_raw_fd(), if directory { 0o700 } else { 0o600 }) };
+        #[cfg(not(target_os = "macos"))]
         // SAFETY: fchmodat2 changes only the inode pinned by this no-follow descriptor.
         let result = unsafe {
             libc::syscall(
@@ -214,7 +230,7 @@ fn prepare_entry(
         .flatten();
     let group_complete =
         !group_required || wanted_gid.is_some_and(|expected| after.st_gid == expected);
-    let mut entry = json!({"path":path,"gid":after.st_gid,"group_required":group_required,"mode":format!("{:04o}", after.st_mode & 0o7777),"wanted_gid":wanted_gid,"wanted_mode":format!("{mode:04o}"),"complete":group_complete && after.st_mode & 0o7777 == mode,"would_change":dry_run && before.st_mode & 0o7777 != mode,"findings":findings});
+    let mut entry = json!({"path":path,"gid":after.st_gid,"group_required":group_required,"mode":format!("{:04o}", crate::mode_bits(after.st_mode) & 0o7777),"wanted_gid":wanted_gid,"wanted_mode":format!("{mode:04o}"),"complete":group_complete && crate::mode_bits(after.st_mode) & 0o7777 == mode,"would_change":dry_run && crate::mode_bits(before.st_mode) & 0o7777 != mode,"findings":findings});
     if !group_required {
         entry["group_reason"] = json!(if directory {
             "no installed box: install-generation.json is absent; owner-only mode grants no group access"
@@ -376,6 +392,17 @@ fn opened(parent: &OwnedFd, name: &Path, displayed: &Path) -> Result<OwnedFd, La
     })
 }
 
+#[cfg(target_os = "macos")]
+fn set_opened(fd: &OwnedFd, path: &Path, uid: u32, gid: u32, mode: u32) -> Result<(), LaneError> {
+    let mode = libc::mode_t::try_from(mode)
+        .map_err(|e| LaneError::input("sign-in-mode", e.to_string()))?;
+    nix::unistd::fchown(fd, Some(Uid::from_raw(uid)), Some(Gid::from_raw(gid)))
+        .map_err(|e| LaneError::operation("sign-in-owner", format!("{}: {e}", path.display())))?;
+    nix::sys::stat::fchmod(fd, nix::sys::stat::Mode::from_bits_truncate(mode))
+        .map_err(|e| LaneError::operation("sign-in-mode", format!("{}: {e}", path.display())))
+}
+
+#[cfg(not(target_os = "macos"))]
 #[allow(unsafe_code)]
 fn set_opened(fd: &OwnedFd, path: &Path, uid: u32, gid: u32, mode: u32) -> Result<(), LaneError> {
     fchownat(
@@ -421,6 +448,8 @@ fn visit(
     let stat = fstat(fd).map_err(|error| {
         LaneError::input("sign-in-path", format!("{}: {error}", path.display()))
     })?;
+    #[cfg(target_os = "macos")]
+    reject_acl(fd)?;
     let directory = (stat.st_mode & libc::S_IFMT) == libc::S_IFDIR;
     let regular = (stat.st_mode & libc::S_IFMT) == libc::S_IFREG;
     let dispatch_scratch = path
@@ -444,15 +473,23 @@ fn visit(
     // The CLI owns dispatch locks and executable links inside this directory.
     // Its ancestors and its own inode still receive the ordinary custody checks.
     if directory && !dispatch_scratch {
-        let entries =
-            fs::read_dir(format!("/proc/self/fd/{}", fd.as_raw_fd())).map_err(|error| {
-                LaneError::input("sign-in-path", format!("{}: {error}", path.display()))
-            })?;
-        for entry in entries {
+        let mut entries = nix::dir::Dir::openat(
+            fd,
+            ".",
+            OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
+            nix::sys::stat::Mode::empty(),
+        )
+        .map_err(|error| {
+            LaneError::input("sign-in-path", format!("{}: {error}", path.display()))
+        })?;
+        for entry in entries.iter() {
             let entry = entry.map_err(|error| {
                 LaneError::input("sign-in-path", format!("{}: {error}", path.display()))
             })?;
-            let name = entry.file_name();
+            let name = OsStr::from_bytes(entry.file_name().to_bytes()).to_owned();
+            if name == "." || name == ".." {
+                continue;
+            }
             let child_path = path.join(&name);
             let child = opened(fd, Path::new(&name), &child_path)?;
             if path == root && probe_name(&name) {
@@ -482,8 +519,8 @@ fn visit(
     // Only the canonical root has a required group; replaced files retain the
     // writer's group, which grants no access through their owner-only modes.
     let gid = if path == root { gid } else { stat.st_gid };
-    if stat.st_uid != uid || stat.st_gid != gid || stat.st_mode & 0o7777 != mode {
-        changes.push(json!({"path":path,"action":"repair","from":{"uid":stat.st_uid,"gid":stat.st_gid,"mode":format!("{:04o}",stat.st_mode & 0o7777)},"to":{"uid":uid,"gid":gid,"mode":format!("{mode:04o}")}}));
+    if stat.st_uid != uid || stat.st_gid != gid || crate::mode_bits(stat.st_mode) & 0o7777 != mode {
+        changes.push(json!({"path":path,"action":"repair","from":{"uid":stat.st_uid,"gid":stat.st_gid,"mode":format!("{:04o}",crate::mode_bits(stat.st_mode) & 0o7777)},"to":{"uid":uid,"gid":gid,"mode":format!("{mode:04o}")}}));
         if !dry_run {
             set_opened(fd, path, uid, gid, mode)?;
             if directory {
@@ -569,7 +606,7 @@ fn probe_with_script(
         if (stat.st_mode & libc::S_IFMT) != libc::S_IFREG
             || stat.st_uid != worker_uid
             || stat.st_gid != loop_gid
-            || stat.st_mode & 0o7777 != 0o660
+            || crate::mode_bits(stat.st_mode) & 0o7777 != 0o660
         {
             return Err(LaneError::operation(
                 "sign-in-probe",
@@ -859,4 +896,17 @@ mod tests {
         set_opened(&root, &path, 0, 41001, 0o2770).expect("loop group");
         probe(&root, &path, 41001, 41001).expect("different worker uid through held directory");
     }
+}
+
+#[cfg(target_os = "macos")]
+fn reject_acl(fd: &OwnedFd) -> Result<(), LaneError> {
+    if loop_home::custody::has_extended_acl(fd)
+        .map_err(|e| LaneError::operation("sign-in-acl", e.to_string()))?
+    {
+        return Err(LaneError::input(
+            "sign-in-acl",
+            "unexpected extended ACL".to_owned(),
+        ));
+    }
+    Ok(())
 }

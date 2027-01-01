@@ -1,5 +1,7 @@
 use super::{Result, Settings, home_key, name_valid};
-use nix::fcntl::{AtFlags, Flock, FlockArg, OFlag, OpenHow, ResolveFlag, openat2, renameat};
+use nix::fcntl::{AtFlags, Flock, FlockArg, OFlag, renameat};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, ResolveFlag, openat2};
 use nix::sys::stat::{Mode, fstatat};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -7,6 +9,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read as _, Write as _};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::PathBuf;
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
 
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
@@ -70,7 +74,7 @@ impl Home {
         file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
         let named =
             fstatat(&*self.held, name, AtFlags::AT_SYMLINK_NOFOLLOW).map_err(|e| e.to_string())?;
-        if (metadata.dev(), metadata.ino()) != (named.st_dev, named.st_ino) {
+        if (metadata.dev(), metadata.ino()) != (crate::device_number(named.st_dev), named.st_ino) {
             return Err("SSH input changed while reading".into());
         }
         Ok((Some(metadata), bytes))

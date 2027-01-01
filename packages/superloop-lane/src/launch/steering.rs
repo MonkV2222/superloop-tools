@@ -6,7 +6,6 @@ use nix::unistd::Uid;
 use serde_json::{Value, json};
 use std::fs::File;
 use std::io::{Read as _, Write as _};
-use std::os::fd::AsRawFd as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
@@ -79,30 +78,31 @@ pub(super) fn round_reply_candidates(
     let home = File::open(owner_home).map_err(failure)?;
     let relative = Path::new(".var/loops").join(loop_name).join("mail/inbox");
     let inbox = File::from(
-        nix::fcntl::openat2(
+        crate::launch::openat2(
             &home,
             &relative,
-            nix::fcntl::OpenHow::new()
+            crate::launch::OpenHow::new()
                 .flags(
                     nix::fcntl::OFlag::O_RDONLY
                         | nix::fcntl::OFlag::O_DIRECTORY
                         | nix::fcntl::OFlag::O_CLOEXEC,
                 )
                 .resolve(
-                    nix::fcntl::ResolveFlag::RESOLVE_BENEATH
-                        | nix::fcntl::ResolveFlag::RESOLVE_NO_SYMLINKS,
+                    crate::launch::ResolveFlag::RESOLVE_BENEATH
+                        | crate::launch::ResolveFlag::RESOLVE_NO_SYMLINKS,
                 ),
         )
         .map_err(failure)?,
     );
     let sender = format!("{loop_name}+{}", identity.name);
     let mut candidates = Vec::new();
-    for entry in
-        std::fs::read_dir(format!("/proc/self/fd/{}", inbox.as_raw_fd())).map_err(failure)?
-    {
-        let name = entry.map_err(failure)?.file_name();
+    let mut directory = super::held_directory(&inbox).map_err(failure)?;
+    for entry in directory.iter() {
+        let entry = entry.map_err(failure)?;
+        let name = entry.file_name();
         let Some((who, instant)) = name
             .to_str()
+            .ok()
             .and_then(|name| name.strip_suffix(".letter"))
             .and_then(|stem| {
                 stem.len().checked_sub(24).and_then(|split| {
@@ -565,10 +565,10 @@ fn evidence_file(
     let reply = selection.is_reply();
     let verify_only = selection.verify_only();
     let file = File::from(
-        nix::fcntl::openat2(
+        crate::launch::openat2(
             directory,
             format!("{}-{step}.txt", if reply { "reply" } else { "mail" }).as_str(),
-            nix::fcntl::OpenHow::new()
+            crate::launch::OpenHow::new()
                 .flags(
                     (if verify_only {
                         nix::fcntl::OFlag::O_RDONLY
@@ -583,8 +583,8 @@ fn evidence_file(
                     0o600
                 }))
                 .resolve(
-                    nix::fcntl::ResolveFlag::RESOLVE_BENEATH
-                        | nix::fcntl::ResolveFlag::RESOLVE_NO_SYMLINKS,
+                    crate::launch::ResolveFlag::RESOLVE_BENEATH
+                        | crate::launch::ResolveFlag::RESOLVE_NO_SYMLINKS,
                 ),
         )
         .map_err(failure)?,

@@ -6,11 +6,14 @@ use super::{
     claude_fs::Directory,
     claude_rewrite, claude_scan,
 };
+#[cfg(not(target_os = "macos"))]
 use nix::fcntl::{RenameFlags, renameat2};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{RenameFlags, renameat2};
 
 const FILES: [&str; 3] = ["ssh_config", "settings.json", ".claude.json"];
 
@@ -203,6 +206,9 @@ fn rename(
 }
 
 pub(super) fn run(options: &Options, source: &Path) -> Result<String> {
+    if cfg!(target_os = "macos") {
+        return Err("claude-home-move-unsupported: checking for active drivers requires Linux procfs in the guest".into());
+    }
     if source != options.owner.join(format!(".claude-{}", options.name)) || options.name == "pure" {
         return Err("claude-home-move-source".into());
     }

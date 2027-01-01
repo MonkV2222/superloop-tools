@@ -2,7 +2,6 @@
 //! The door owns admission; this entry verifies the received execution context.
 use crate::workspace_executor::{ExecutionMeasurements, PreparedExecution, StartFailure};
 use execute_command::workspace::{Envelope, Grant, Measurement, Outcome, canonical_digest};
-use nix::fcntl::OFlag;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs::{File, OpenOptions};
@@ -757,6 +756,21 @@ fn duplicate_read_end(descriptor: &OwnedFd) -> io::Result<OwnedFd> {
     descriptor.try_clone()
 }
 
+#[cfg(not(target_os = "macos"))]
+fn output_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
+    nix::unistd::pipe2(nix::fcntl::OFlag::O_CLOEXEC).map_err(io::Error::from)
+}
+
+#[cfg(target_os = "macos")]
+fn output_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
+    // Admission already refuses unsupported placement, before the ack.
+    // Setting CLOEXEC after pipe creation would race a concurrent exec.
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "workspace execution requires atomic close-on-exec pipes",
+    ))
+}
+
 fn stream_execution<R: Read + AsRawFd + Send, W: Write + AsRawFd>(
     mut input: R,
     output: &W,
@@ -769,8 +783,8 @@ fn stream_execution<R: Read + AsRawFd + Send, W: Write + AsRawFd>(
     std::thread::scope(|scope| -> io::Result<()> {
         scope.spawn(|| monitor_control(&mut input, &state, bounds.silence));
         let setup = (|| {
-            let (out_read, out_write) = nix::unistd::pipe2(OFlag::O_CLOEXEC)?;
-            let (err_read, err_write) = nix::unistd::pipe2(OFlag::O_CLOEXEC)?;
+            let (out_read, out_write) = output_pipe()?;
+            let (err_read, err_write) = output_pipe()?;
             let out_read_guard = duplicate_read_end(&out_read)?;
             let err_read_guard = duplicate_read_end(&err_read)?;
             Ok::<_, io::Error>((

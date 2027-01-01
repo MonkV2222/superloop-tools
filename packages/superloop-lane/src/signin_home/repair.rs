@@ -1,7 +1,9 @@
 //! Digest-bound repair of an existing Codex home; key material is never read.
 
 use super::{Node, Result, Settings, claude::digest, claude_fs::Directory};
-use nix::fcntl::{OFlag, OpenHow, RenameFlags, ResolveFlag, openat2, renameat, renameat2};
+use nix::fcntl::{OFlag, renameat};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
 use nix::sys::stat::Mode;
 use nix::unistd::{UnlinkatFlags, symlinkat, unlinkat};
 use serde_json::{Value, json};
@@ -10,6 +12,8 @@ use std::fs::{self, File};
 use std::io::{Read as _, Write as _};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
 
 fn open(owner: &Path, path: &Path, create: bool) -> Result<Directory> {
     Directory::open(owner, path, create)

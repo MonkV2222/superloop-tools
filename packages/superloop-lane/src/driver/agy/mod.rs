@@ -11,10 +11,14 @@ use std::process::Child;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use nix::fcntl::{AtFlags, FcntlArg, OFlag, OpenHow, ResolveFlag, fcntl, openat2};
+use nix::fcntl::{AtFlags, FcntlArg, OFlag, fcntl};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, ResolveFlag, openat2};
 use nix::sys::stat::{Mode, SFlag, fchmod, fstatat, mkdirat};
 use nix::unistd::{UnlinkatFlags, unlinkat};
 use serde_json::{Value, json};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
 
 use super::launcher;
 pub use lane_lifecycle::Backend;

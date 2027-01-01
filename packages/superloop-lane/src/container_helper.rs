@@ -1,8 +1,9 @@
 //! The namespace owner's fixed container start and bounded stream channel.
 
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, ResolveFlag, openat2};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::fs;
 use std::io::{Read as _, Write as _};
 use std::os::fd::AsRawFd as _;
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
@@ -14,6 +15,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OFlagExt as _, OpenHow, ResolveFlag, openat2};
 
 use nix::unistd::Uid;
 use serde_json::{Value, json};
@@ -573,7 +576,7 @@ impl ClientSocketIdentity {
 
 fn open_client_runs_root_with(
     root_path: &Path,
-    ancestor_stat: impl FnOnce(&Path) -> Result<(u32, u32), LaneError>,
+    ancestor_stat: impl FnOnce(&Path) -> Result<(libc::mode_t, u32), LaneError>,
 ) -> Result<std::os::fd::OwnedFd, LaneError> {
     let ancestor = root_path
         .parent()
@@ -594,19 +597,16 @@ fn open_client_runs_root_with(
         nix::sys::stat::Mode::empty(),
     )
     .map_err(|error| LaneError::input("helper-socket", error.to_string()))?;
-    nix::fcntl::openat2(
+    openat2(
         &filesystem_root,
         relative,
-        nix::fcntl::OpenHow::new()
+        OpenHow::new()
             .flags(
                 nix::fcntl::OFlag::O_PATH
                     | nix::fcntl::OFlag::O_DIRECTORY
                     | nix::fcntl::OFlag::O_CLOEXEC,
             )
-            .resolve(
-                nix::fcntl::ResolveFlag::RESOLVE_BENEATH
-                    | nix::fcntl::ResolveFlag::RESOLVE_NO_SYMLINKS,
-            ),
+            .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS),
     )
     .map_err(|error| LaneError::input("helper-socket", format!("runs root: {error}")))
 }
@@ -638,7 +638,7 @@ fn attested_client_socket(
     })?;
     let root_stat = nix::sys::stat::fstat(&directory)
         .map_err(|error| LaneError::input("helper-socket", error.to_string()))?;
-    if root_stat.st_dev != identity.root_dev
+    if crate::device_number(root_stat.st_dev) != identity.root_dev
         || root_stat.st_ino != identity.root_ino
         || root_stat.st_uid != root_owner
         || root_stat.st_mode & libc::S_IFMT != libc::S_IFDIR
@@ -719,7 +719,12 @@ fn answer_control(
     owner_uid: u32,
     accepted: &mut impl FnMut(),
 ) -> Result<(), LaneError> {
-    if peer_credentials(stream)?.uid != owner_uid {
+    #[cfg(target_os = "macos")]
+    let uid = crate::door::peer_uid(stream)
+        .map_err(|error| LaneError::operation("helper-peer", error.to_string()))?;
+    #[cfg(not(target_os = "macos"))]
+    let uid = peer_credentials(stream)?.uid;
+    if uid != owner_uid {
         return Ok(());
     }
     stream
@@ -825,7 +830,7 @@ fn launcher_alive(identity: LauncherIdentity) -> bool {
 fn read_words(path: &Path) -> Result<Vec<String>, LaneError> {
     use std::os::unix::fs::OpenOptionsExt as _;
     let mut bytes = Vec::new();
-    fs::OpenOptions::new()
+    std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
         .open(path)
@@ -1997,6 +2002,7 @@ fn run_identity_record_at(
     Ok((owner_home.to_path_buf(), loop_name, run, program))
 }
 
+#[cfg(not(target_os = "macos"))]
 #[allow(unsafe_code)]
 fn peer_credentials(stream: &UnixStream) -> Result<libc::ucred, LaneError> {
     let mut credential = std::mem::MaybeUninit::<libc::ucred>::uninit();
@@ -2023,12 +2029,19 @@ fn peer_credentials(stream: &UnixStream) -> Result<libc::ucred, LaneError> {
     Ok(credential)
 }
 
-fn process_info(pid: u32) -> Result<(u32, u64, u8), LaneError> {
-    let path = format!("/proc/{pid}/stat");
-    let mut bytes = Vec::new();
-    fs::File::open(&path)
-        .and_then(|file| file.take(4097).read_to_end(&mut bytes))
-        .map_err(|error| LaneError::input("helper-session", format!("{path}: {error}")))?;
+fn process_info(pid: u32) -> Result<(Option<u32>, u64, u8), LaneError> {
+    #[cfg(target_os = "macos")]
+    let bytes = superloop_cli_common::bound_roots::read_proc_stat(pid)
+        .map_err(|error| LaneError::input("helper-session", error.to_string()))?;
+    #[cfg(not(target_os = "macos"))]
+    let bytes = {
+        let path = format!("/proc/{pid}/stat");
+        let mut bytes = Vec::new();
+        std::fs::File::open(&path)
+            .and_then(|file| file.take(4097).read_to_end(&mut bytes))
+            .map_err(|error| LaneError::input("helper-session", format!("{path}: {error}")))?;
+        bytes
+    };
     if bytes.len() > 4096 {
         return Err(LaneError::input(
             "helper-session",
@@ -2045,11 +2058,17 @@ fn process_info(pid: u32) -> Result<(u32, u64, u8), LaneError> {
         .first()
         .and_then(|state| state.as_bytes().first().copied())
         .ok_or_else(|| LaneError::input("helper-session", "process state is absent"))?;
-    let parent = fields
-        .get(1)
-        .ok_or_else(|| LaneError::input("helper-session", "process parent is absent"))?
-        .parse::<u32>()
-        .map_err(|error| LaneError::input("helper-session", error.to_string()))?;
+    // Darwin's shared process snapshot has no parent field. Never infer ancestry.
+    #[cfg(target_os = "macos")]
+    let parent = None;
+    #[cfg(not(target_os = "macos"))]
+    let parent = Some(
+        fields
+            .get(1)
+            .ok_or_else(|| LaneError::input("helper-session", "process parent is absent"))?
+            .parse::<u32>()
+            .map_err(|error| LaneError::input("helper-session", error.to_string()))?,
+    );
     let start = fields
         .get(19)
         .ok_or_else(|| LaneError::input("helper-session", "process start is absent"))?
@@ -2094,6 +2113,7 @@ pub(crate) const fn process_presence_from_observation(
     }
 }
 
+#[cfg(any(test, not(target_os = "macos")))]
 fn in_driver_session(peer_pid: u32, entry_pid: u32, entry_start: u64) -> Result<bool, LaneError> {
     if process_start(entry_pid)? != entry_start {
         return Ok(false);
@@ -2104,6 +2124,8 @@ fn in_driver_session(peer_pid: u32, entry_pid: u32, entry_start: u64) -> Result<
             return Ok(true);
         }
         let (parent, _, _) = process_info(current)?;
+        let parent = parent
+            .ok_or_else(|| LaneError::input("helper-session", "parent identity unavailable"))?;
         if parent <= 1 || parent == current {
             return Ok(false);
         }
@@ -2112,6 +2134,19 @@ fn in_driver_session(peer_pid: u32, entry_pid: u32, entry_start: u64) -> Result<
     Ok(false)
 }
 
+#[cfg(target_os = "macos")]
+fn authorize_peer(
+    _stream: &UnixStream,
+    _loop_uid: u32,
+    _reservation: &Path,
+) -> Result<(), LaneError> {
+    Err(LaneError::input(
+        "helper-peer",
+        "driver session ancestry requires Linux peer credentials in the guest",
+    ))
+}
+
+#[cfg(not(target_os = "macos"))]
 fn authorize_peer(stream: &UnixStream, loop_uid: u32, reservation: &Path) -> Result<(), LaneError> {
     let peer = peer_credentials(stream)?;
     if peer.uid != loop_uid || peer.pid <= 0 {
@@ -2463,7 +2498,7 @@ impl ServiceSocket {
         Ok(Self {
             slot,
             listener,
-            identity: (metadata.st_dev, metadata.st_ino),
+            identity: (crate::device_number(metadata.st_dev), metadata.st_ino),
             kind,
         })
     }
@@ -2478,7 +2513,7 @@ impl ServiceSocket {
             .metadata()
             .map_err(|error| LaneError::operation(self.kind, error.to_string()))?;
         if let Some(current) = current {
-            if (current.st_dev, current.st_ino) != self.identity {
+            if (crate::device_number(current.st_dev), current.st_ino) != self.identity {
                 return Err(LaneError::operation(
                     self.kind,
                     "replacement socket retained",
@@ -2717,6 +2752,7 @@ impl Drop for ServiceResources {
 ///
 /// Refuses a changed saved request, a foreign peer, or a failed bounded child.
 pub fn serve(run_dir: &Path) -> Result<(), LaneError> {
+    crate::home::require_namespace("helper-identity")?;
     serve_with_core_limit(|| serve_admitted(run_dir, &RuntimeAdmission::Gate))
 }
 
@@ -2965,6 +3001,7 @@ fn serve_attempts(
 ///
 /// Refuses an oversized prompt, malformed frame, or missing final status.
 pub fn client(run_dir: &Path) -> Result<i32, LaneError> {
+    crate::home::require_namespace("helper-identity")?;
     let identity = ClientSocketIdentity::from_environment()?;
     let slot = attested_client_socket(run_dir, &identity, 0, Uid::effective().as_raw())?;
     let mut prompt = Vec::new();

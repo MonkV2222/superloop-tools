@@ -413,6 +413,11 @@ fn runtime_environment(bytes: &[u8]) -> Result<Vec<(String, String)>, String> {
 }
 
 impl Backend for CodexBackend {
+    #[cfg(target_os = "macos")]
+    fn darwin_session_watch(&self) -> bool {
+        !super::launcher::codex().is_ok_and(|command| command.host_view())
+    }
+
     fn isolate_process_group(&self) -> bool {
         true
     }
@@ -475,6 +480,9 @@ impl Backend for CodexBackend {
 
     fn command(&self, config: &Config, run_dir: &Path) -> Result<lane_lifecycle::Prepared, String> {
         if self.boxed_runtime() {
+            if cfg!(target_os = "macos") {
+                return Err("boxed-runtime: Codex requires Linux container custody".into());
+            }
             let run_root = std::env::var_os("LANE_RUN_DIR")
                 .ok_or("LANE_RUN_DIR is absent for boxed runtime")?;
             let argv_path = PathBuf::from(run_root).join("launch/runtime.argv");
@@ -512,7 +520,16 @@ impl Backend for CodexBackend {
         let codex_home = self
             .config_dir()
             .ok_or("CODEX_HOME is required for a host Codex start or resume")?;
+        #[cfg(target_os = "macos")]
+        let mut command = super::launcher::codex()?;
+        #[cfg(target_os = "macos")]
+        if command.host_view() {
+            return Err(
+                "codex-view-unavailable: isolated host views require Linux namespace mounts".into(),
+            );
+        }
         let projection = host_projection(&codex_home, run_dir, config.budget())?;
+        #[cfg(not(target_os = "macos"))]
         let mut command = super::launcher::codex()?;
         if command.host_view() {
             let (client, proof) = view::turn(config, run_dir, &codex_home, projection.as_deref())?;

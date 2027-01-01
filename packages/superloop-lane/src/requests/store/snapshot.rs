@@ -3,20 +3,19 @@
 use super::*;
 use execute_command::snapshot::{PolicySnapshot, Source};
 use nix::sys::stat::fchmod;
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::OFlagExt as _;
 
 fn observed_tier_identity(root: &OwnedFd, owner: u32) -> Result<(u32, u32), LaneError> {
     let refusal = |detail: String| problem("execute-command-snapshot-custody", detail);
     let mut identity = None;
     for name in ["shared", "private", "direct"] {
-        let fd = nix::fcntl::openat2(
+        let fd = openat2(
             root,
             name,
-            nix::fcntl::OpenHow::new()
+            OpenHow::new()
                 .flags(OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC)
-                .resolve(
-                    nix::fcntl::ResolveFlag::RESOLVE_NO_SYMLINKS
-                        | nix::fcntl::ResolveFlag::RESOLVE_BENEATH,
-                ),
+                .resolve(ResolveFlag::RESOLVE_NO_SYMLINKS | ResolveFlag::RESOLVE_BENEATH),
         )
         .map_err(|error| refusal(error.to_string()))?;
         let stat = fstat(&fd).map_err(|error| refusal(error.to_string()))?;
@@ -25,7 +24,8 @@ fn observed_tier_identity(root: &OwnedFd, owner: u32) -> Result<(u32, u32), Lane
             || stat.st_mode & 0o022 != 0
             || identity.is_some_and(|expected| expected != current)
             || name != "shared"
-                && stat.st_mode & 0o7777 != loop_home::mail::acl::preserved_mode(&fd, 0o700)
+                && crate::mode_bits(stat.st_mode) & 0o7777
+                    != loop_home::mail::acl::preserved_mode(&fd, 0o700)
         {
             return Err(refusal(
                 "shared, private and direct must have the same independent loop owner and group"
@@ -371,7 +371,12 @@ fn rubric_file(path: &Path, owner: u32, loop_uid: u32) -> Result<OwnedFd, LaneEr
     .map_err(|error| problem("door-rubric-unavailable", error.to_string()))?;
     let root =
         fstat(&parent).map_err(|error| problem("door-rubric-unavailable", error.to_string()))?;
-    rubric_ancestor(root.st_uid, root.st_mode, &owners, &loop_owners)?;
+    rubric_ancestor(
+        root.st_uid,
+        crate::mode_bits(root.st_mode),
+        &owners,
+        &loop_owners,
+    )?;
     let relative = path
         .strip_prefix("/")
         .map_err(|error| problem("door-rubric-unavailable", error.to_string()))?;
@@ -384,19 +389,16 @@ fn rubric_file(path: &Path, owner: u32, loop_uid: u32) -> Result<OwnedFd, LaneEr
             ));
         };
         let last = components.peek().is_none();
-        let fd = nix::fcntl::openat2(
+        let fd = openat2(
             &parent,
             Path::new(name),
-            nix::fcntl::OpenHow::new()
+            OpenHow::new()
                 .flags(if last {
                     OFlag::O_RDONLY | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC
                 } else {
                     OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC
                 })
-                .resolve(
-                    nix::fcntl::ResolveFlag::RESOLVE_BENEATH
-                        | nix::fcntl::ResolveFlag::RESOLVE_NO_SYMLINKS,
-                ),
+                .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS),
         )
         .map_err(|error| problem("door-rubric-unavailable", error.to_string()))?;
         if last {
@@ -404,7 +406,12 @@ fn rubric_file(path: &Path, owner: u32, loop_uid: u32) -> Result<OwnedFd, LaneEr
         }
         let stat =
             fstat(&fd).map_err(|error| problem("door-rubric-unavailable", error.to_string()))?;
-        rubric_ancestor(stat.st_uid, stat.st_mode, &owners, &loop_owners)?;
+        rubric_ancestor(
+            stat.st_uid,
+            crate::mode_bits(stat.st_mode),
+            &owners,
+            &loop_owners,
+        )?;
         parent = fd;
     }
     Err(problem("door-rubric-unavailable", "rubric file is absent"))

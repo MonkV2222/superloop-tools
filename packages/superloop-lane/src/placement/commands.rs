@@ -2,7 +2,9 @@
 use super::{Placement, RootIdentity, read_identity, refusal};
 use crate::error::LaneError;
 use execute_command::workspace::canonical_digest;
-use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
+use nix::fcntl::OFlag;
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, ResolveFlag, openat2};
 use nix::sys::stat::{Mode, mkdirat};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -11,6 +13,8 @@ use std::io::Read as _;
 use std::os::fd::AsRawFd as _;
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Component, Path};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
 
 pub const USAGE: &str = "placement prepare --parent DIR --declaration JSON {--dry-run|--expect-digest HEX}; placement inventory --parent DIR; placement census --parent DIR --inventory FILE --loop LOOP";
 const MAX_INPUT: u64 = 8 * 1024 * 1024;
@@ -51,6 +55,9 @@ fn private_for(file: &File, owner: u32) -> Result<(), LaneError> {
 }
 fn parent(path: &Path) -> Result<File, LaneError> {
     path_check(path)?;
+    if cfg!(target_os = "macos") {
+        return Err(refusal(super::UNSUPPORTED_PLACEMENT));
+    }
     let root = File::open("/").map_err(|e| refusal(e.to_string()))?;
     let text = path
         .to_str()

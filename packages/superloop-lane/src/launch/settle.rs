@@ -3,6 +3,8 @@
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::OFlagExt as _;
 
 use nix::unistd::Uid;
 use serde_json::{Value, json};
@@ -467,18 +469,18 @@ fn settlement_readback(
             .ok_or_else(|| LaneError::input("readback", "runs root absent"))?;
         let held = home::pin_loop_round(root, &plan.driver_dir, owner, loop_uid)?;
         let name = format!("reply-{step}.txt");
-        match nix::fcntl::openat2(
+        match crate::launch::openat2(
             &held,
             name.as_str(),
-            nix::fcntl::OpenHow::new()
+            crate::launch::OpenHow::new()
                 .flags(
                     nix::fcntl::OFlag::O_PATH
                         | nix::fcntl::OFlag::O_NOFOLLOW
                         | nix::fcntl::OFlag::O_CLOEXEC,
                 )
                 .resolve(
-                    nix::fcntl::ResolveFlag::RESOLVE_BENEATH
-                        | nix::fcntl::ResolveFlag::RESOLVE_NO_SYMLINKS,
+                    crate::launch::ResolveFlag::RESOLVE_BENEATH
+                        | crate::launch::ResolveFlag::RESOLVE_NO_SYMLINKS,
                 ),
         ) {
             Err(nix::errno::Errno::ENOENT) => {

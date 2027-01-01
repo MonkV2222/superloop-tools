@@ -7,6 +7,8 @@ use std::os::fd::{AsFd, IntoRawFd};
 #[cfg(test)]
 use std::os::unix::process::CommandExt;
 use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::OFlagExt as _;
 use superloop_cli_common::foreign_git::{
     ForeignGit, Indexes, LiveStore, ObjectId, SealedStore, Transport as GitTransport,
 };
@@ -180,7 +182,7 @@ fn checked_mode(
     } else {
         SFlag::S_IFREG
     };
-    let permissions = found.st_mode & 0o7777;
+    let permissions = crate::mode_bits(found.st_mode) & 0o7777;
     if kind != expected
         || found.st_uid != owner
         || permissions & 0o022 != 0
@@ -264,7 +266,7 @@ pub(super) fn directory_names(fd: &OwnedFd, path: &Path) -> Result<Vec<String>, 
         libc::rewinddir(stream);
         let mut result = Vec::new();
         loop {
-            *libc::__errno_location() = 0;
+            nix::errno::Errno::clear();
             let entry = libc::readdir(stream);
             if entry.is_null() {
                 let error = std::io::Error::last_os_error();
@@ -1171,7 +1173,13 @@ fn instant() -> Result<u128, LaneError> {
 pub(crate) fn random_token() -> Result<String, LaneError> {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut bytes = [0_u8; 16];
+    #[cfg(target_os = "macos")]
+    File::open("/dev/urandom")
+        .and_then(|mut source| source.read_exact(&mut bytes))
+        .map_err(|error| LaneError::operation("checkpoint-token", error.to_string()))?;
+    #[cfg(not(target_os = "macos"))]
     let mut filled = 0;
+    #[cfg(not(target_os = "macos"))]
     while filled < bytes.len() {
         // SAFETY: the remaining slice is writable for exactly the supplied length.
         let count = unsafe {

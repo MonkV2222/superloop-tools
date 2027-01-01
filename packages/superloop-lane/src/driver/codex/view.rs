@@ -252,6 +252,11 @@ pub(super) fn confirm(proof: Proof) -> Result<(), String> {
 }
 
 pub(super) fn probe(status: bool) -> Result<(), String> {
+    if cfg!(target_os = "macos") {
+        return Err(
+            "codex-view-unavailable: isolated host views require Linux namespace mounts".into(),
+        );
+    }
     let home = std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
         .ok_or("codex-view-home")?;

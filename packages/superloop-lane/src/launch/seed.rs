@@ -8,12 +8,18 @@ use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::OFlagExt as _;
 
 use nix::errno::Errno;
-use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
+use nix::fcntl::OFlag;
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, ResolveFlag, openat2};
 use nix::sys::stat::{Mode, SFlag, fchmod, fstat};
 use nix::unistd::{Gid, Uid, UnlinkatFlags, dup, fchown, unlinkat};
 use serde_json::{Value, json};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
 
 use super::DeclaredSource;
 use crate::error::LaneError;
@@ -52,7 +58,7 @@ enum IdentityMode {
 
 fn identity(fd: &OwnedFd, name: &str, owner: u32, mode: IdentityMode) -> Result<Value, LaneError> {
     let stat = fstat(fd).map_err(|error| refused("source-seed-path", name, error))?;
-    let actual_mode = stat.st_mode & 0o7777;
+    let actual_mode = crate::mode_bits(stat.st_mode) & 0o7777;
     let mode_matches = match mode {
         IdentityMode::Exact(expected) => actual_mode == expected,
         IdentityMode::Unwritable => actual_mode & 0o022 == 0,
@@ -275,7 +281,7 @@ fn names(fd: &OwnedFd, path: &Path) -> Result<Vec<String>, LaneError> {
         }
         let mut result = Vec::new();
         loop {
-            *libc::__errno_location() = 0;
+            Errno::clear();
             let entry = libc::readdir(stream);
             if entry.is_null() {
                 let error = std::io::Error::last_os_error();

@@ -3,6 +3,8 @@
 use super::*;
 use crate::settings::BoxBackend;
 use nix::unistd::{UnlinkatFlags, unlinkat};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::OFlagExt as _;
 
 const MAX_PRESERVED_ENTRIES: usize = 8192;
 const MAX_REMOVALS: usize = 65_536;

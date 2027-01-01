@@ -603,14 +603,14 @@ fn measured_file(path: &Path, uid: u32) -> Result<(Value, Value), LaneError> {
     let name = path
         .file_name()
         .ok_or_else(|| LaneError::input("exercise-path", "file name is absent"))?;
-    let opened = nix::fcntl::openat2(
+    let opened = crate::launch::openat2(
         &held,
         name,
-        nix::fcntl::OpenHow::new()
+        crate::launch::OpenHow::new()
             .flags(nix::fcntl::OFlag::O_RDONLY | nix::fcntl::OFlag::O_CLOEXEC)
             .resolve(
-                nix::fcntl::ResolveFlag::RESOLVE_BENEATH
-                    | nix::fcntl::ResolveFlag::RESOLVE_NO_SYMLINKS,
+                crate::launch::ResolveFlag::RESOLVE_BENEATH
+                    | crate::launch::ResolveFlag::RESOLVE_NO_SYMLINKS,
             ),
     )
     .map_err(|error| LaneError::input("exercise-path", format!("{}: {error}", path.display())))?;
@@ -618,7 +618,11 @@ fn measured_file(path: &Path, uid: u32) -> Result<(Value, Value), LaneError> {
 }
 
 fn measured_evidence(root: &Path, run: &str, owner: u32) -> Result<Value, LaneError> {
-    use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
+    use nix::fcntl::OFlag;
+    #[cfg(not(target_os = "macos"))]
+    use nix::fcntl::{OpenHow, ResolveFlag, openat2};
+    #[cfg(target_os = "macos")]
+    use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
     let root_fd = home::pin_parent(root, owner)?;
     let resolve = ResolveFlag::RESOLVE_BENEATH
         | ResolveFlag::RESOLVE_NO_SYMLINKS
@@ -675,18 +679,18 @@ fn checked_worker_directory(
     uid: u32,
     mode: u32,
 ) -> Result<std::os::fd::OwnedFd, LaneError> {
-    let opened = nix::fcntl::openat2(
+    let opened = crate::launch::openat2(
         fd,
         name,
-        nix::fcntl::OpenHow::new()
+        crate::launch::OpenHow::new()
             .flags(
                 nix::fcntl::OFlag::O_RDONLY
                     | nix::fcntl::OFlag::O_DIRECTORY
                     | nix::fcntl::OFlag::O_CLOEXEC,
             )
             .resolve(
-                nix::fcntl::ResolveFlag::RESOLVE_BENEATH
-                    | nix::fcntl::ResolveFlag::RESOLVE_NO_SYMLINKS,
+                crate::launch::ResolveFlag::RESOLVE_BENEATH
+                    | crate::launch::ResolveFlag::RESOLVE_NO_SYMLINKS,
             ),
     )
     .map_err(|error| LaneError::input("exercise-path", format!("{name}: {error}")))?;
@@ -727,14 +731,14 @@ fn measured_worker_file(
     let state = backend.state_leaf();
     let filename = backend.worker_projection_name();
     let vendor = checked_worker_directory(&home, state, worker, 0o700)?;
-    let opened = nix::fcntl::openat2(
+    let opened = crate::launch::openat2(
         &vendor,
         filename,
-        nix::fcntl::OpenHow::new()
+        crate::launch::OpenHow::new()
             .flags(nix::fcntl::OFlag::O_RDONLY | nix::fcntl::OFlag::O_CLOEXEC)
             .resolve(
-                nix::fcntl::ResolveFlag::RESOLVE_BENEATH
-                    | nix::fcntl::ResolveFlag::RESOLVE_NO_SYMLINKS,
+                crate::launch::ResolveFlag::RESOLVE_BENEATH
+                    | crate::launch::ResolveFlag::RESOLVE_NO_SYMLINKS,
             ),
     )
     .map_err(|error| LaneError::input("exercise-path", format!("worker credential: {error}")))?;

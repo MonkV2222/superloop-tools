@@ -1,10 +1,9 @@
 //! Descriptor-relative access to the non-credential files managed in a Claude home.
 
 use super::Result;
-use nix::fcntl::{
-    AtFlags, Flock, FlockArg, OFlag, OpenHow, RenameFlags, ResolveFlag, open, openat2, readlinkat,
-    renameat, renameat2,
-};
+use nix::fcntl::{AtFlags, Flock, FlockArg, OFlag, open, readlinkat, renameat};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
 use nix::sys::stat::{FileStat, Mode, fstat, fstatat, mkdirat};
 use nix::unistd::{UnlinkatFlags, symlinkat, unlinkat};
 use std::fs::File;
@@ -13,6 +12,10 @@ use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{
+    OFlagExt as _, OpenHow, RenameFlags, ResolveFlag, openat2, renameat2,
+};
 
 pub(super) struct Directory {
     pub file: Flock<File>,
@@ -61,7 +64,19 @@ fn directory_at(parent: &impl std::os::fd::AsFd, name: &Path) -> Result<OwnedFd>
     })
 }
 
+#[cfg(target_os = "macos")]
+fn reject_extended_acl(fd: impl std::os::fd::AsFd) -> Result<()> {
+    if loop_home::custody::has_extended_acl(fd)
+        .map_err(|error| format!("claude-home-acl: {error}"))?
+    {
+        return Err("claude-home-acl: unexpected extended ACL".into());
+    }
+    Ok(())
+}
+
 fn protected(fd: &impl std::os::fd::AsFd, exact: bool) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    reject_extended_acl(fd)?;
     let stat = fstat(fd).map_err(|error| error.to_string())?;
     if stat.st_uid != super::owner_uid()
         || stat.st_mode & 0o022 != 0
@@ -87,6 +102,8 @@ impl Directory {
                 .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS),
         )
         .map_err(|error| format!("claude-charter-link: {error}"))?;
+        #[cfg(target_os = "macos")]
+        reject_extended_acl(&fd)?;
         let mut bytes = Vec::new();
         File::from(fd)
             .take(4_194_305)
@@ -104,6 +121,8 @@ impl Directory {
                 .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS),
         )
         .map_err(|error| format!("claude-charter-link: {error}"))?;
+        #[cfg(target_os = "macos")]
+        reject_extended_acl(&fd)?;
         let opened = fstat(&fd).map_err(|error| error.to_string())?;
         if opened.st_dev != stat.st_dev
             || opened.st_ino != stat.st_ino
@@ -141,6 +160,8 @@ impl Directory {
                 .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS),
         )
         .map_err(|error| format!("claude-charter-link: {error}"))?;
+        #[cfg(target_os = "macos")]
+        reject_extended_acl(&fd)?;
         let opened = fstat(&fd).map_err(|error| error.to_string())?;
         if opened.st_dev != stat.st_dev
             || opened.st_ino != stat.st_ino
@@ -190,7 +211,9 @@ impl Directory {
             Ok(stat) if stat.st_mode & libc::S_IFMT == libc::S_IFREG => {
                 let publication = std::fs::metadata(charter)
                     .map_err(|error| format!("claude-charter-source: {error}"))?;
-                if stat.st_dev == publication.dev() && stat.st_ino == publication.ino() {
+                if crate::device_number(stat.st_dev) == publication.dev()
+                    && stat.st_ino == publication.ino()
+                {
                     return Err(
                         "claude-charter-link: publication reached through a hard link".into(),
                     );
@@ -335,9 +358,35 @@ impl Directory {
 
     pub fn metadata(&self, name: &str) -> Result<Option<serde_json::Value>> {
         match fstatat(&*self.file, name, AtFlags::AT_SYMLINK_NOFOLLOW) {
-            Ok(stat) => Ok(Some(
-                serde_json::json!({"owner":stat.st_uid,"mode":stat.st_mode & 0o7777,"kind":stat.st_mode & libc::S_IFMT,"device":stat.st_dev,"inode":stat.st_ino}),
-            )),
+            Ok(stat) => {
+                // Use a metadata-only descriptor. Never read credentials or follow a link.
+                #[cfg(target_os = "macos")]
+                let stat = if matches!(stat.st_mode & libc::S_IFMT, libc::S_IFREG | libc::S_IFDIR) {
+                    let fd = openat2(
+                        &*self.file,
+                        name,
+                        OpenHow::new()
+                            .flags(OFlag::O_PATH | OFlag::O_CLOEXEC)
+                            .resolve(
+                                ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS,
+                            ),
+                    )
+                    .map_err(|error| format!("claude-home-metadata: {name}: {error}"))?;
+                    let held = fstat(&fd).map_err(|error| error.to_string())?;
+                    if (stat.st_dev, stat.st_ino) != (held.st_dev, held.st_ino) {
+                        return Err(format!(
+                            "claude-home-metadata: {name}: changed during inspection"
+                        ));
+                    }
+                    reject_extended_acl(&fd)?;
+                    held
+                } else {
+                    stat
+                };
+                Ok(Some(
+                    serde_json::json!({"owner":stat.st_uid,"mode":stat.st_mode & 0o7777,"kind":stat.st_mode & libc::S_IFMT,"device":stat.st_dev,"inode":stat.st_ino}),
+                ))
+            }
             Err(nix::errno::Errno::ENOENT) => Ok(None),
             Err(error) => Err(format!("claude-home-metadata: {name}: {error}")),
         }
@@ -366,6 +415,8 @@ impl Directory {
             Err(nix::errno::Errno::ENOENT) => return Ok(None),
             Err(error) => return Err(format!("claude-home-read: {name}: {error}")),
         };
+        #[cfg(target_os = "macos")]
+        reject_extended_acl(&fd)?;
         let stat = fstat(&fd).map_err(|error| error.to_string())?;
         if stat.st_mode & libc::S_IFMT != libc::S_IFREG
             || stat.st_nlink != 1
@@ -406,6 +457,8 @@ impl Directory {
         )
         .map_err(|error| error.to_string())?;
         let result = (|| {
+            #[cfg(target_os = "macos")]
+            reject_extended_acl(&fd)?;
             let mut file = File::from(fd);
             file.write_all(bytes)
                 .and_then(|()| file.sync_all())

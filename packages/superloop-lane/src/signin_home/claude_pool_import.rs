@@ -5,7 +5,9 @@ use super::{
     claude::{Options, digest},
 };
 use nix::errno::Errno;
-use nix::fcntl::{Flock, FlockArg, OFlag, OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
+use nix::fcntl::{Flock, FlockArg, OFlag};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
 use nix::sys::stat::fstat;
 use nix::unistd::{Gid, Uid, fchown};
 use serde::{Deserialize, Serialize};
@@ -17,6 +19,8 @@ use std::os::fd::{AsFd as _, OwnedFd};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
 
 fn valid_label(label: &str) -> bool {
     !label.is_empty()
@@ -61,7 +65,7 @@ struct DirectoryIdentity {
 impl DirectoryIdentity {
     const fn from_stat(stat: &libc::stat) -> Self {
         Self {
-            device: stat.st_dev,
+            device: crate::device_number(stat.st_dev),
             inode: stat.st_ino,
         }
     }
@@ -679,7 +683,7 @@ fn apply(
             .map_err(|_| "claude-pool-import-recovery: source cannot be pinned")?;
             let stat = fstat(&fd).map_err(|_| "claude-pool-import-recovery: source changed")?;
             if stat.st_ino != wanted.inode
-                || stat.st_dev != wanted.device
+                || crate::device_number(stat.st_dev) != wanted.device
                 || stat.st_size < 0
                 || stat.st_size.cast_unsigned() != wanted.size
                 || stat.st_mtime != wanted.modified_seconds
@@ -733,7 +737,7 @@ fn apply(
             .map_err(|_| "claude-pool-import-raced: staged member unavailable")?;
             let stat =
                 fstat(&held).map_err(|_| "claude-pool-import-raced: staged member changed")?;
-            if stat.st_dev != wanted.device
+            if crate::device_number(stat.st_dev) != wanted.device
                 || stat.st_ino != wanted.inode
                 || stat.st_size < 0
                 || stat.st_size.cast_unsigned() != wanted.size
@@ -875,6 +879,7 @@ fn scan_pool_carriers(options: &Options, roster: Option<&Inventory>) -> Result<(
 
 #[allow(clippy::too_many_lines)]
 pub(super) fn run(options: &Options, inventory_path: &Path) -> Result<String> {
+    crate::home::require_namespace("claude-pool-import-namespace").map_err(|error| error.line())?;
     if !inventory_path.is_absolute() {
         return Err("claude-pool-import-inventory: absolute path required".into());
     }
@@ -977,6 +982,7 @@ pub(super) fn run(options: &Options, inventory_path: &Path) -> Result<String> {
 /// # Errors
 /// Refuses an unreviewed digest or unsupported mapped custody.
 pub fn private_entry(args: &[String]) -> Result<String> {
+    crate::home::require_namespace("claude-pool-import-namespace").map_err(|error| error.line())?;
     if !Uid::effective().is_root() {
         return Err("claude-pool-import-namespace: mapped root required".into());
     }
@@ -1921,7 +1927,7 @@ fn rollback_apply(
             .map_err(|_| "claude-pool-rollback-custody: cannot pin member")?;
             let stat =
                 fstat(&held).map_err(|_| "claude-pool-rollback-custody: cannot stat member")?;
-            if stat.st_dev != wanted.device
+            if crate::device_number(stat.st_dev) != wanted.device
                 || stat.st_ino != wanted.inode
                 || stat.st_size < 0
                 || stat.st_size.cast_unsigned() != wanted.size
@@ -2098,6 +2104,8 @@ fn rollback_reopen(
 }
 
 pub(super) fn rollback_run(options: &Options, bound_path: &Path) -> Result<String> {
+    crate::home::require_namespace("claude-pool-rollback-namespace")
+        .map_err(|error| error.line())?;
     if !bound_path.is_absolute() {
         return Err("claude-pool-rollback-bound: absolute path required".into());
     }
@@ -2151,6 +2159,8 @@ pub(super) fn rollback_run(options: &Options, bound_path: &Path) -> Result<Strin
 /// # Errors
 /// Refuses a missing first-loop bound, changed preview, or unsafe custody.
 pub fn rollback_private_entry(args: &[String]) -> Result<String> {
+    crate::home::require_namespace("claude-pool-rollback-namespace")
+        .map_err(|error| error.line())?;
     if !Uid::effective().is_root() {
         return Err("claude-pool-rollback-namespace: mapped root required".into());
     }

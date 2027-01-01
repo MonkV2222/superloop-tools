@@ -2,6 +2,7 @@
 
 use super::{Result, claude_fs::Directory};
 use crate::routes::{self, Row};
+#[cfg(not(target_os = "macos"))]
 use nix::fcntl::{RenameFlags, renameat2};
 use nix::sys::stat::{Mode, mkdirat};
 use nix::unistd::{UnlinkatFlags, unlinkat};
@@ -11,6 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{RenameFlags, renameat2};
 
 pub(super) struct Options {
     pub owner: PathBuf,

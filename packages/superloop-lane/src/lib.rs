@@ -205,6 +205,9 @@ impl SocketSlot {
             self.name.as_os_str(),
         ))
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
+        #[cfg(target_os = "macos")]
+        let mode = libc::mode_t::try_from(mode)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
         #[allow(unsafe_code)]
         // SAFETY: the descriptor and NUL-terminated name are held for this call.
         let result = unsafe {
@@ -494,3 +497,26 @@ mod tests;
 #[cfg(test)]
 #[path = "../tests/support/registry_entry.rs"]
 mod registry_fixture;
+
+// Match MetadataExt::dev, which sign-extends the Darwin dev_t before converting to u64.
+pub(crate) const fn device_number(device: libc::dev_t) -> u64 {
+    #[cfg(target_os = "macos")]
+    {
+        (device as i64).cast_unsigned()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        device
+    }
+}
+
+pub(crate) const fn mode_bits(mode: libc::mode_t) -> u32 {
+    #[cfg(target_os = "macos")]
+    {
+        mode as u32
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        mode
+    }
+}

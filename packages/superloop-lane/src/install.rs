@@ -10,8 +10,12 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use nix::fcntl::{Flock, FlockArg, RenameFlags, renameat2};
+use nix::fcntl::{Flock, FlockArg};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{RenameFlags, renameat2};
 use serde_json::{Value, json};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{RenameFlags, renameat2};
 
 use crate::build::{
     ChildSpec, checked_output, child, executable, hash_preview, podman_environment, publish, sha256,
@@ -109,7 +113,8 @@ impl InstallGuard {
             .map_err(|error| LaneError::input("install-lock", error.to_string()))?;
         if actual.st_mode & libc::S_IFMT != libc::S_IFDIR
             || actual.st_uid != owner
-            || actual.st_mode & 0o7777 != loop_home::mail::acl::preserved_mode(&named, 0o700)
+            || crate::mode_bits(actual.st_mode) & 0o7777
+                != loop_home::mail::acl::preserved_mode(&named, 0o700)
             || (actual.st_dev, actual.st_ino) != (held.st_dev, held.st_ino)
         {
             return Err(LaneError::input(
@@ -160,7 +165,7 @@ fn validate_install_descriptor(path: &Path, fd: &impl AsFd) -> Result<(), LaneEr
     if !named.is_dir()
         || named.uid() != nix::unistd::Uid::effective().as_raw()
         || named.mode() & 0o7777 != loop_home::mail::acl::preserved_mode(&fd.as_fd(), 0o700)
-        || named.dev() != held.st_dev
+        || named.dev() != crate::device_number(held.st_dev)
         || named.ino() != held.st_ino
     {
         return Err(LaneError::input(
@@ -2141,6 +2146,7 @@ fn run_proxy_move_with(
 ///
 /// Refuses missing installation evidence, busy work, changed preview inputs, or failed service actions.
 pub fn run_proxy_move(owner_home: &Path, request: &ProxyMoveRequest) -> Result<Value, LaneError> {
+    crate::home::require_namespace("install-proxy")?;
     run_proxy_move_with(
         owner_home,
         request,
@@ -2289,6 +2295,7 @@ fn run_with_lane_bin_inner(
     host_root_uid: u32,
     pinned: Option<(&Value, &Value)>,
 ) -> Result<Value, LaneError> {
+    crate::home::require_namespace("install-private")?;
     let started = Instant::now();
     let default_program = if let Some((report, _)) = pinned {
         Path::new(
@@ -3090,6 +3097,7 @@ pub fn run_proxy(
     args: &[String],
     mut priority: impl FnMut(&str),
 ) -> Result<(), LaneError> {
+    crate::home::require_namespace("install-proxy")?;
     let [loop_name, option, proxy_bin] = args else {
         return Err(LaneError::input(
             "proxy-usage",

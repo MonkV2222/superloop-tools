@@ -205,7 +205,7 @@ pub(crate) fn directory_policy(
     Ok(Policy {
         kind: Kind::Directory,
         owner: Owner::Host,
-        mode: ModePolicy::Exact(mode),
+        mode: ModePolicy::Exact(crate::mode_bits(mode)),
     })
 }
 
@@ -254,7 +254,7 @@ fn directory_pins(
         let record = pin.record();
         let actual = fstat(held)
             .map_err(|error| io_refusal(operation, PURPOSES[slot], "held-stat", error))?;
-        if (record.device, record.inode) != (actual.st_dev, actual.st_ino) {
+        if (record.device, record.inode) != (crate::device_number(actual.st_dev), actual.st_ino) {
             return Err(refusal(format!(
                 "anchor-identity: operation={operation} purpose={}",
                 PURPOSES[slot]
@@ -411,7 +411,7 @@ fn destination_pin(
     let actual =
         fstat(held).map_err(|error| io_refusal("checkout", purpose, "held-stat", error))?;
     let record = pin.record();
-    if (record.device, record.inode) != (actual.st_dev, actual.st_ino) {
+    if (record.device, record.inode) != (crate::device_number(actual.st_dev), actual.st_ino) {
         return Err(refusal(
             "anchor-identity: operation=checkout purpose=destination-parent",
         ));
@@ -751,6 +751,7 @@ fn hash_held_program(
     use sha2::{Digest as _, Sha256};
     use std::fmt::Write as _;
     use std::io::Read as _;
+    crate::home::require_namespace("container-anchor")?;
     // Executable anchors are O_PATH: reopen this descriptor's inode, never the
     // installed pathname (´proto:superlooplane:claude-owner-program-binding´).
     let mut file = std::fs::File::open(format!("/proc/self/fd/{}", anchor.as_fd().as_raw_fd()))
@@ -875,6 +876,7 @@ pub(crate) fn configure(
 /// Refuses missing or inconsistent private vectors, descriptors and custody.
 #[allow(clippy::too_many_lines)]
 pub fn serve(args: &[String]) -> Result<i32, LaneError> {
+    crate::home::require_namespace("helper-identity")?;
     if !nix::unistd::Uid::effective().is_root() {
         return Err(LaneError::input(
             "helper-identity",
@@ -1157,6 +1159,7 @@ pub(crate) fn receive_for(
 }
 
 pub(crate) fn check_image(operation: &str, entry: &Anchor) -> Result<(), LaneError> {
+    crate::home::require_namespace("container-anchor")?;
     let current = std::fs::File::open("/proc/self/exe")
         .map_err(|error| io_refusal(operation, "entry-executable", "self-image-open", error))?;
     let expected = fstat(entry)

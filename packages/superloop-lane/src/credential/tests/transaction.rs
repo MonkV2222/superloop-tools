@@ -20,6 +20,13 @@ impl Host {
         }
         self.check_sources()
             .expect("enclosing source custody before removal");
+        // Reject the invalid descriptor locally on Darwin. A missing Linux
+        // helper would otherwise make the failure control pass for the wrong reason.
+        #[cfg(target_os = "macos")]
+        assert!(
+            self.held.metadata().is_ok_and(|stat| stat.is_dir()),
+            "whole enclosing mapped cleanup requires a directory"
+        );
         claude_cleanup_contents_at(&self.held, true).expect("whole enclosing mapped cleanup");
         let same = fs::symlink_metadata(&path)
             .is_ok_and(|m| m.is_dir() && (m.dev(), m.ino()) == self.identity);
@@ -212,13 +219,26 @@ fn enter(name: &str, body: fn(&Path)) -> bool {
 }
 
 fn mount_service_procfs(parent: Option<&std::ffi::OsStr>) -> Result<(), LaneError> {
-    use nix::mount::{MsFlags, mount};
     let parent = parent.ok_or_else(|| {
         LaneError::input(
             "fixture-mount-namespace",
             "parent mount namespace is absent",
         )
     })?;
+    mount_service_procfs_in_namespace(parent)
+}
+
+#[cfg(target_os = "macos")]
+fn mount_service_procfs_in_namespace(_parent: &std::ffi::OsStr) -> Result<(), LaneError> {
+    Err(LaneError::input(
+        "fixture-mount-namespace",
+        "this fixture requires a Linux mount namespace and procfs",
+    ))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn mount_service_procfs_in_namespace(parent: &std::ffi::OsStr) -> Result<(), LaneError> {
+    use nix::mount::{MsFlags, mount};
     // SAFETY: the fixed mount-namespace flag contains no pointers. The mount
     // below is unreachable unless this thread has entered its own namespace.
     #[allow(unsafe_code)]
@@ -261,13 +281,22 @@ fn mount_service_procfs(parent: Option<&std::ffi::OsStr>) -> Result<(), LaneErro
 /// ´test:unit:claude-fixture-service-refuses-unproved-mount-namespace´
 #[test]
 fn claude_fixture_service_refuses_unproved_mount_namespace() {
+    #[cfg(not(target_os = "macos"))]
     let before = fs::read_link("/proc/self/ns/mnt").expect("current mount namespace");
     let error = mount_service_procfs(None).expect_err("unproved namespace refuses");
     assert_eq!(error.kind, "fixture-mount-namespace", "{error:?}");
+    #[cfg(not(target_os = "macos"))]
     assert_eq!(
         fs::read_link("/proc/self/ns/mnt").expect("mount namespace after refusal"),
         before,
         "unproved fixture must not enter a mount namespace"
+    );
+    #[cfg(target_os = "macos")]
+    assert!(
+        mount_service_procfs(Some(std::ffi::OsStr::new("fixture")))
+            .expect_err("procfs is unavailable")
+            .detail
+            .contains("Linux mount namespace")
     );
 }
 
@@ -386,7 +415,10 @@ fn moved_root_after(
         let named = fs::symlink_metadata(enclosing.join(name)).expect("source directory");
         let held = nix::sys::stat::fstat(anchor).expect("held source identity");
         assert!(named.is_dir());
-        assert_eq!((named.dev(), named.ino()), (held.st_dev, held.st_ino));
+        assert_eq!(
+            (named.dev(), named.ino()),
+            (crate::device_number(held.st_dev), held.st_ino)
+        );
     }
     let root = FixtureRoot::create(&enclosing.join("live")).expect("child-created root");
     before_move();
@@ -409,7 +441,9 @@ fn move_sources(
         fs::rename(enclosing.join(name), &destination).map_err(|_| "source rename")?;
         let named = fs::symlink_metadata(destination).map_err(|_| "moved directory metadata")?;
         let held = nix::sys::stat::fstat(anchor).map_err(|_| "held source metadata")?;
-        if !named.is_dir() || (named.dev(), named.ino()) != (held.st_dev, held.st_ino) {
+        if !named.is_dir()
+            || (named.dev(), named.ino()) != (crate::device_number(held.st_dev), held.st_ino)
+        {
             return Err("moved directory identity differs");
         }
     }
@@ -450,6 +484,7 @@ fn wrong_projection_owner_body(enclosing: &Path) {
 /// # Panics
 /// Panics if a wrong-owned projection is removed or the mapped fixture leaks.
 /// ´test:unit:claude-fixture-withdrawal-refuses-wrong-projection-owner´
+#[cfg_attr(target_os = "macos", ignore = "Linux Podman namespaces")]
 #[test]
 fn claude_fixture_withdrawal_refuses_wrong_projection_owner() {
     if enter(
@@ -496,6 +531,7 @@ fn wrong_codex_projection_owner_body(enclosing: &Path) {
 /// # Panics
 /// Panics if a wrong-owned Codex entry is removed after its directory opens.
 /// ´test:unit:codex-fixture-withdrawal-refuses-wrong-entry-owner´
+#[cfg_attr(target_os = "macos", ignore = "Linux Podman namespaces")]
 #[test]
 fn codex_fixture_withdrawal_refuses_wrong_entry_owner() {
     if enter(
@@ -514,6 +550,7 @@ fn codex_fixture_withdrawal_refuses_wrong_entry_owner() {
 /// # Panics
 /// Panics if the admitted round fails its mapped custody or projection contract.
 /// ´test:unit:claude-fixture-admitted-round´
+#[cfg_attr(target_os = "macos", ignore = "Linux Podman namespaces")]
 #[test]
 fn claude_fixture_admitted_round() {
     if enter("claude_fixture_admitted_round", round_body) {
@@ -699,6 +736,7 @@ fn install_service_template(
 /// # Panics
 /// Panics if the private installer does not materialize the Claude template and measured manifest.
 /// ´test:unit:claude-fixture-service-installer-materializes-template´
+#[cfg_attr(target_os = "macos", ignore = "Linux Podman namespaces")]
 #[test]
 fn claude_fixture_service_installer_materializes_template() {
     if enter(
@@ -811,6 +849,7 @@ fn service_installed_inputs(root: &FixtureRoot, owner: &Path) -> PathBuf {
 /// # Panics
 /// Panics if the held builder cannot publish the selected image report.
 /// ´test:unit:claude-fixture-service-builder-publishes-image-report´
+#[cfg_attr(target_os = "macos", ignore = "Linux Podman namespaces")]
 #[test]
 fn claude_fixture_service_builder_publishes_image_report() {
     if enter(
@@ -1112,6 +1151,7 @@ fn service_round_body(enclosing: &Path, scenario: ServiceCase) {
                     if matches!(scenario, ServiceCase::Attempt | ServiceCase::OutsideSession) {
                         let alias_socket = client_socket.as_ref().expect("client socket alias");
                         fs::write(alias_socket, b"").expect("client socket mountpoint");
+                        #[cfg(not(target_os = "macos"))]
                         nix::mount::mount(
                             Some(request.as_path()),
                             alias_socket,
@@ -1198,6 +1238,7 @@ fn service_round_body(enclosing: &Path, scenario: ServiceCase) {
                             String::from_utf8_lossy(&output.stderr)
                         );
                         result.push_str(&String::from_utf8_lossy(&output.stdout));
+                        #[cfg(not(target_os = "macos"))]
                         nix::mount::umount(alias_socket).expect("unmount client socket alias");
                         fs::remove_file(alias_socket).expect("remove client socket mountpoint");
                     }
@@ -1361,6 +1402,7 @@ fn service_round_body(enclosing: &Path, scenario: ServiceCase) {
 /// # Panics
 /// Panics if no-client service fails to publish its read-mode round or leave clean resources.
 /// ´test:unit:claude-fixture-service-round-publishes-read-mode´
+#[cfg_attr(target_os = "macos", ignore = "Linux Podman namespaces")]
 #[test]
 fn claude_fixture_service_round_publishes_read_mode() {
     if enter(
@@ -1381,6 +1423,7 @@ fn claude_fixture_service_round_publishes_read_mode() {
 /// # Panics
 /// Panics if a due read leaves an altered reservation, worker file or service resources.
 /// ´test:unit:claude-fixture-service-round-due-refuses-without-publication´
+#[cfg_attr(target_os = "macos", ignore = "Linux Podman namespaces")]
 #[test]
 fn claude_fixture_service_round_due_refuses_without_publication() {
     if enter(
@@ -1404,6 +1447,7 @@ fn claude_fixture_service_round_due_refuses_without_publication() {
 /// # Panics
 /// Panics if a failed reservation write leaves the already published worker projection.
 /// ´test:unit:claude-fixture-service-round-reservation-write-withdraws-publication´
+#[cfg_attr(target_os = "macos", ignore = "Linux Podman namespaces")]
 #[test]
 fn claude_fixture_service_round_reservation_write_withdraws_publication() {
     if enter(
@@ -1425,6 +1469,7 @@ fn claude_fixture_service_round_reservation_write_withdraws_publication() {
 /// # Panics
 /// Panics if the loop-uid production client cannot receive the bounded attempt result.
 /// ´test:unit:claude-fixture-service-attempt-admits-driver-client´
+#[cfg_attr(target_os = "macos", ignore = "Linux Podman namespaces")]
 #[test]
 fn claude_fixture_service_attempt_admits_driver_client() {
     if service_client_or_driver_entry() {
@@ -1446,6 +1491,7 @@ fn claude_fixture_service_attempt_admits_driver_client() {
 /// # Panics
 /// Panics if a loop-uid client outside the recorded driver session is admitted.
 /// ´test:unit:claude-fixture-service-attempt-refuses-outside-session´
+#[cfg_attr(target_os = "macos", ignore = "Linux Podman namespaces")]
 #[test]
 fn claude_fixture_service_attempt_refuses_outside_session() {
     if service_client_or_driver_entry() {
@@ -1470,6 +1516,7 @@ fn claude_fixture_service_attempt_refuses_outside_session() {
 /// # Panics
 /// Panics if private procfs disagrees with the namespace or loses the host identity handoff.
 /// ´test:unit:claude-fixture-service-procfs-keeps-host-handoff´
+#[cfg_attr(target_os = "macos", ignore = "Linux Podman namespaces")]
 #[test]
 fn claude_fixture_service_procfs_keeps_host_handoff() {
     if enter(
@@ -1497,6 +1544,7 @@ fn round_body(enclosing: &Path) {
 /// # Panics
 /// Panics if a mapped round bypasses the closed cutover gate or changes its prior worker file.
 /// ´test:unit:claude-fixture-cutover-refuses-at-round-entry´
+#[cfg_attr(target_os = "macos", ignore = "Linux Podman namespaces")]
 #[test]
 fn claude_fixture_cutover_refuses_at_round_entry() {
     if enter(
@@ -1528,6 +1576,7 @@ fn claude_fixture_cutover_refuses_at_round_entry() {
 /// # Panics
 /// Panics if due authority reaches a mapped worker or invokes the owner program.
 /// ´test:unit:claude-fixture-due-refuses-at-round-entry´
+#[cfg_attr(target_os = "macos", ignore = "Linux Podman namespaces")]
 #[test]
 fn claude_fixture_due_refuses_at_round_entry() {
     if enter("claude_fixture_due_refuses_at_round_entry", |enclosing| {
@@ -1799,6 +1848,7 @@ fn cleanup_body(enclosing: &Path, panic: bool) {
 /// # Panics
 /// Panics if killing the child leaves mapped storage beneath the held enclosure.
 /// ´test:unit:claude-fixture-cleanup-child-killed´
+#[cfg_attr(target_os = "macos", ignore = "Linux Podman namespaces")]
 #[test]
 fn claude_fixture_cleanup_child_killed() {
     if enter("claude_fixture_cleanup_child_killed", |e| {
@@ -1815,6 +1865,7 @@ fn claude_fixture_cleanup_child_killed() {
 /// # Panics
 /// Panics if host unwind leaves mapped storage or a namespace descendant.
 /// ´test:unit:claude-fixture-cleanup-host-unwind´
+#[cfg_attr(target_os = "macos", ignore = "Linux Podman namespaces")]
 #[test]
 fn claude_fixture_cleanup_host_unwind() {
     if enter("claude_fixture_cleanup_host_unwind", |e| {
@@ -1836,6 +1887,7 @@ fn claude_fixture_cleanup_host_unwind() {
 /// # Panics
 /// Panics if child unwind leaves mapped storage beneath the enclosure.
 /// ´test:unit:claude-fixture-cleanup-child-unwind´
+#[cfg_attr(target_os = "macos", ignore = "Linux Podman namespaces")]
 #[test]
 fn claude_fixture_cleanup_child_unwind() {
     if enter("claude_fixture_cleanup_child_unwind", |e| {
@@ -1862,6 +1914,7 @@ fn claude_fixture_cleanup_child_unwind() {
 /// # Panics
 /// Panics if cleanup follows a replacement enclosing path instead of its held identity.
 /// ´test:unit:claude-fixture-cleanup-replaced-enclosure´
+#[cfg_attr(target_os = "macos", ignore = "Linux Podman namespaces")]
 #[test]
 fn claude_fixture_cleanup_replaced_enclosure() {
     if enter("claude_fixture_cleanup_replaced_enclosure", |e| {
@@ -2002,6 +2055,7 @@ fn periodic_case(name: &str, body: fn(&Path)) {
 /// # Panics
 /// Panics if the production spawner fails to publish the live fixture's projection.
 /// ´test:unit:claude-fixture-periodic-publication´
+#[cfg_attr(target_os = "macos", ignore = "Linux Podman namespaces")]
 #[test]
 fn claude_fixture_periodic_publication() {
     periodic_case("claude_fixture_periodic_publication", |enclosing| {
@@ -2017,6 +2071,7 @@ fn claude_fixture_periodic_publication() {
 /// # Panics
 /// Panics if the periodic production entry bypasses the closed Claude cutover gate.
 /// ´test:unit:claude-fixture-periodic-cutover-refuses-before-publication´
+#[cfg_attr(target_os = "macos", ignore = "Linux Podman namespaces")]
 #[test]
 fn claude_fixture_periodic_cutover_refuses_before_publication() {
     periodic_case(
@@ -2091,6 +2146,7 @@ fn claude_fixture_periodic_cutover_refuses_before_publication() {
 /// # Panics
 /// Panics if an evidence destination escaping the fixture permits a second envelope.
 /// ´test:unit:claude-fixture-periodic-evidence-escape´
+#[cfg_attr(target_os = "macos", ignore = "Linux Podman namespaces")]
 #[test]
 fn claude_fixture_periodic_evidence_escape() {
     periodic_case("claude_fixture_periodic_evidence_escape", |enclosing| {
@@ -2112,6 +2168,7 @@ fn claude_fixture_periodic_evidence_escape() {
 /// # Panics
 /// Panics if a replaced configuration permits refused evidence after scope is lost.
 /// ´test:unit:claude-fixture-periodic-configuration-replacement´
+#[cfg_attr(target_os = "macos", ignore = "Linux Podman namespaces")]
 #[test]
 fn claude_fixture_periodic_configuration_replacement() {
     periodic_case(
@@ -2600,6 +2657,7 @@ fn periodic_inventory(root: &FixtureRoot, variant: &str) {
 /// # Panics
 /// Panics if a dead host-view helper receives a periodic worker projection.
 /// ´test:unit:claude-fixture-periodic-dead-helper´
+#[cfg_attr(target_os = "macos", ignore = "Linux Podman namespaces")]
 #[test]
 fn claude_fixture_periodic_dead_helper() {
     periodic_case("claude_fixture_periodic_dead_helper", |enclosing| {
@@ -2615,6 +2673,7 @@ fn claude_fixture_periodic_dead_helper() {
 /// # Panics
 /// Panics if a source replaced after comparison is recursively removed during unwind.
 /// ´test:unit:claude-fixture-move-rechecks-custody-before-drop´
+#[cfg_attr(target_os = "macos", ignore = "Linux Podman namespaces")]
 #[test]
 fn claude_fixture_move_rechecks_custody_before_drop() {
     if enter(
@@ -2674,6 +2733,7 @@ fn claude_fixture_move_rechecks_custody_before_drop() {
 /// # Panics
 /// Panics if a watchdog diagnostic discards the namespace child's output.
 /// ´test:unit:claude-fixture-watchdog-retains-child-output´
+#[cfg_attr(target_os = "macos", ignore = "Linux Podman namespaces")]
 #[test]
 fn claude_fixture_watchdog_retains_child_output() {
     if enter(
@@ -2714,6 +2774,7 @@ fn watchdog_body(enclosing: &Path) {
 /// # Panics
 /// Panics if collecting failure output authorizes removal after an unconfirmed stop.
 /// ´test:unit:claude-fixture-unconfirmed-stop-retains-enclosure´
+#[cfg_attr(target_os = "macos", ignore = "Linux Podman namespaces")]
 #[test]
 fn claude_fixture_unconfirmed_stop_retains_enclosure() {
     if enter(

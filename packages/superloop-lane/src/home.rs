@@ -9,12 +9,18 @@ use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::os::unix::net::UnixStream;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::OFlagExt as _;
 
 use nix::errno::Errno;
-use nix::fcntl::{OFlag, OpenHow, ResolveFlag, open, openat2};
+use nix::fcntl::{OFlag, open};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, ResolveFlag, openat2};
 use nix::sys::stat::{Mode, SFlag, fchmod, fstat, mkdirat};
 use nix::unistd::{Gid, Uid, chown};
 use serde_json::json;
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
 
 use crate::error::LaneError;
 use crate::plan::{Plan, protected_identity_dir};
@@ -22,7 +28,46 @@ use crate::settings::Settings;
 
 pub const MAX_LETTER: u64 = 1_048_576;
 
+pub(crate) fn require_namespace(operation: &'static str) -> Result<(), LaneError> {
+    if cfg!(target_os = "macos") {
+        return Err(LaneError::input(
+            operation,
+            "this operation requires a Linux user namespace in the guest",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn send_private_descriptors(
+    _stream: &UnixStream,
+    _fds: &[RawFd],
+) -> Result<(), LaneError> {
+    Err(descriptor_transfer_unavailable())
+}
+
+/// Refuse the request before reading the frame.
+///
+/// # Errors
+/// Darwin cannot atomically set close-on-exec on incoming descriptors.
+#[cfg(target_os = "macos")]
+pub fn receive_private_descriptors(
+    _socket: &impl AsFd,
+    _count: usize,
+) -> Result<Vec<OwnedFd>, LaneError> {
+    Err(descriptor_transfer_unavailable())
+}
+
+#[cfg(target_os = "macos")]
+fn descriptor_transfer_unavailable() -> LaneError {
+    LaneError::input(
+        "verified-prefix",
+        "private descriptor transfer requires Linux MSG_CMSG_CLOEXEC in the guest",
+    )
+}
+
 /// Transfer verified directory handles over the standard-input socket that Podman forwards.
+#[cfg(not(target_os = "macos"))]
 #[allow(clippy::borrow_as_ptr, clippy::cast_possible_truncation)]
 pub(crate) fn send_private_descriptors(
     stream: &UnixStream,
@@ -62,6 +107,7 @@ pub(crate) fn send_private_descriptors(
 /// # Errors
 ///
 /// Refuses an absent, truncated or malformed descriptor transfer.
+#[cfg(not(target_os = "macos"))]
 #[allow(clippy::borrow_as_ptr, clippy::cast_possible_truncation)]
 pub fn receive_private_descriptors(
     socket: &impl AsFd,
@@ -570,7 +616,7 @@ pub(crate) fn pin_loop_round(
         loop_uid,
         |fd, component| {
             let stat = directory(fd, component)?;
-            Ok((stat.st_uid, stat.st_mode & 0o7777))
+            Ok((stat.st_uid, crate::mode_bits(stat.st_mode) & 0o7777))
         },
     )
 }
@@ -588,7 +634,7 @@ pub(crate) fn pin_loop_round_at(
 ) -> Result<OwnedFd, LaneError> {
     pin_loop_round_at_with(runs_fd, runs_root, path, loop_uid, |fd, path| {
         let stat = directory(fd, path)?;
-        Ok((stat.st_uid, stat.st_mode & 0o7777))
+        Ok((stat.st_uid, crate::mode_bits(stat.st_mode) & 0o7777))
     })
 }
 
@@ -955,6 +1001,8 @@ pub fn bind_socket_directory(
 }
 
 fn make_dir(parent: &OwnedFd, path: &Path, mode: u32) -> Result<OwnedFd, LaneError> {
+    #[cfg(target_os = "macos")]
+    let mode = libc::mode_t::try_from(mode).map_err(|error| reason(path, error))?;
     let name = path
         .file_name()
         .ok_or_else(|| reason(path, "missing name"))?;
@@ -1226,6 +1274,7 @@ pub fn make_home_in_namespace(
     owner_home: &Path,
     loop_name: &str,
 ) -> Result<serde_json::Value, LaneError> {
+    crate::home::require_namespace("namespace-owner")?;
     if !Uid::effective().is_root() {
         return Err(LaneError::input(
             "namespace-owner",
@@ -1621,7 +1670,7 @@ pub(crate) fn fixture_scope_identities() -> Result<[(u64, u64); 2], LaneError> {
             if stat.st_uid != Uid::effective().as_raw() || stat.st_mode & 0o7777 != 0o700 {
                 return Err(LaneError::input("fixture-scope", "root custody changed"));
             }
-            Ok((stat.st_dev, stat.st_ino))
+            Ok((crate::device_number(stat.st_dev), stat.st_ino))
         };
         Ok([inspect(&held.home.1)?, inspect(&held.runs.1)?])
     })
@@ -1640,9 +1689,27 @@ mod prefix_tests {
     use std::os::unix::fs::FileExt as _;
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
     use std::process::Command;
+    #[cfg(not(target_os = "macos"))]
     use std::time::Duration;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn private_transfers_refuse_without_sending_or_consuming_anything() {
+        use std::io::Write as _;
+        let (mut sender, mut receiver) = std::os::unix::net::UnixStream::pair().expect("transport");
+        let err = super::send_private_descriptors(&sender, &[sender.as_raw_fd()])
+            .expect_err("no transfer");
+        assert!(err.detail.contains("MSG_CMSG_CLOEXEC"));
+        sender.write_all(b"x").expect("probe");
+        let err = super::receive_private_descriptors(&receiver, 1).expect_err("no receipt");
+        assert!(err.detail.contains("MSG_CMSG_CLOEXEC"));
+        let mut probe = [0];
+        receiver.read_exact(&mut probe).expect("unchanged frame");
+        assert_eq!(&probe, b"x");
+    }
+
     /// ´test:unit:private-descriptor-overcount-refusal-closes-delivered-rights´
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn private_descriptor_overcount_refusal_closes_delivered_rights() {
         let (sender, receiver) = std::os::unix::net::UnixStream::pair().expect("transport");

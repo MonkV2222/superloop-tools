@@ -245,7 +245,7 @@ impl PlanConfiguration {
         self.directory.revalidate().map_err(refusal)?;
         let stat = nix::sys::stat::fstat(self.directory.as_fd())
             .map_err(|e| LaneError::input("fixture-scope", e.to_string()))?;
-        Ok((stat.st_dev, stat.st_ino))
+        Ok((crate::device_number(stat.st_dev), stat.st_ino))
     }
 
     pub(crate) fn open_private_file(&self, relative: &Path) -> Result<std::fs::File, LaneError> {

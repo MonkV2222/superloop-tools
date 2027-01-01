@@ -8,9 +8,15 @@ use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::{Child, Command};
 use std::time::Duration;
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::OFlagExt as _;
 
 use lane_lifecycle::Prepared;
-use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
+use nix::fcntl::OFlag;
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, ResolveFlag, openat2};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
 
 // Only fixed system tools run before the last exec. Pass arbitrary paths as
 // positional parameters, never as shell source. The channel closes before the
@@ -535,6 +541,11 @@ pub(super) fn launch(view: &HostView<'_>) -> Result<(Prepared, Proof), String> {
 }
 
 fn selected_client(choice: &Client) -> Result<(Prepared, bool), String> {
+    if cfg!(target_os = "macos") {
+        return Err(unavailable(
+            "isolated host views require Linux bubblewrap and namespace mounts",
+        ));
+    }
     let client = choice.name();
     let vendor = choice.configured()?;
     let codex = matches!(choice, Client::Codex);

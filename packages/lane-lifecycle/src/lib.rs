@@ -23,6 +23,8 @@ use nix::fcntl::{Flock, FlockArg};
 use nix::libc;
 use nix::sys::signal::{SigSet, Signal};
 
+#[cfg(target_os = "macos")]
+pub mod darwin_session;
 pub mod execution_settings;
 pub use execution_settings::Prepared;
 mod model_selection;
@@ -216,6 +218,11 @@ pub trait Backend {
 
     /// Isolate the child and its descendants in a private process group.
     fn isolate_process_group(&self) -> bool {
+        false
+    }
+    /// The host executable implements the private Darwin watcher entry.
+    #[cfg(target_os = "macos")]
+    fn darwin_session_watch(&self) -> bool {
         false
     }
     /// Adopt orphaned helpers so cleanup can wait for the whole step group.
@@ -957,6 +964,8 @@ impl UsageError {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ResumeRefusal {
+    #[cfg(target_os = "macos")]
+    Unsupported(&'static str),
     MissingReport(PathBuf),
     StepCollision(PathBuf),
     LiveLock {
@@ -986,6 +995,8 @@ impl ResumeRefusal {
     fn diagnostic(&self, backend_name: &str) -> Vec<u8> {
         let mut diagnostic = String::new();
         match self {
+            #[cfg(target_os = "macos")]
+            Self::Unsupported(detail) => return diagnostic_line(backend_name, "unsupported-platform", detail),
             Self::MissingReport(path) => writeln!(
                 &mut diagnostic,
                 "{backend_name}: resume_missing_report: prior step report is missing: {}",
@@ -1794,6 +1805,11 @@ fn valid_resume_boundary(
     session: &str,
     name: &str,
 ) -> Result<Option<CrashRecovery>, ResumeRefusal> {
+    // Recovery can rewrite the prior step even before execute is called.
+    #[cfg(target_os = "macos")]
+    if let Some(detail) = unsupported_launch(backend) {
+        return Err(ResumeRefusal::Unsupported(detail));
+    }
     let recovery = match recover_dead_lock(backend, run_dir)? {
         Some(recovery) => Some(recovery),
         // A preparation that fails before it removes the report releases its
@@ -2641,6 +2657,21 @@ pub fn read_prompt(config: &Config) -> io::Result<Vec<u8>> {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn unsupported_launch(backend: &dyn Backend) -> Option<&'static str> {
+    if backend.boxed_runtime() {
+        Some("boxed runtime requires Linux")
+    } else if backend.hard_budget() {
+        Some("private custody requires Linux")
+    } else if backend.reap_process_group() {
+        Some("adopting orphaned helpers requires a Linux child subreaper")
+    } else if backend.isolate_process_group() && !backend.darwin_session_watch() {
+        Some("a private session with parent death notification requires Linux")
+    } else {
+        None
+    }
+}
+
 /// Execute one fresh or resume step and settle its terminal marker.
 #[must_use]
 pub fn execute(backend: &dyn Backend, config: &Config, prompt: &[u8]) -> LaneResult {
@@ -2664,6 +2695,16 @@ fn execute_with_clock(
     prompt: &[u8],
     clock: &mut Clock,
 ) -> LaneResult {
+    #[cfg(target_os = "macos")]
+    if let Some(detail) = unsupported_launch(backend) {
+        let mut refusal = fallback_report(2, config.budget, config.name(), "unknown", 0);
+        refusal.stderr_diagnostic = Some(diagnostic_line(
+            backend.name(),
+            "unsupported-platform",
+            detail,
+        ));
+        return refusal;
+    }
     let initial_parent = nix::unistd::getppid();
     let source = backend.model_source();
     let selector = match validate_model_selector(config, source, backend) {
@@ -4781,33 +4822,39 @@ fn boundary_owner(uid: u32, mode: u32, name: &str, loop_uid: u32) -> io::Result<
 }
 
 fn boundary_archive_names(steps: &File) -> io::Result<Vec<String>> {
-    // SAFETY: the duplicate gives fdopendir its own descriptor to close.
+    // A dup would share the caller's directory offset. Reopen the held
+    // directory itself so a second scan still sees every entry.
+    // SAFETY: steps stays open, and the literal component is NUL terminated.
     #[allow(unsafe_code)]
-    let duplicate = unsafe { libc::fcntl(steps.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
-    if duplicate < 0 {
+    let scan = unsafe {
+        libc::openat(
+            steps.as_raw_fd(),
+            c".".as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+        )
+    };
+    if scan < 0 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: fdopendir takes ownership of the successful duplicate.
+    // SAFETY: fdopendir takes ownership of the fresh descriptor on success.
     #[allow(unsafe_code)]
-    let stream = unsafe { libc::fdopendir(duplicate) };
+    let stream = unsafe { libc::fdopendir(scan) };
     if stream.is_null() {
         let error = io::Error::last_os_error();
         // SAFETY: fdopendir left ownership with this function on failure.
         #[allow(unsafe_code)]
         unsafe {
-            libc::close(duplicate);
+            libc::close(scan);
         }
         return Err(error);
     }
     let mut names = Vec::new();
     let read = (|| {
         loop {
-            // SAFETY: this thread owns the DIR stream and clears errno before readdir.
+            nix::errno::Errno::clear();
+            // SAFETY: this thread owns the DIR stream.
             #[allow(unsafe_code)]
-            let entry = unsafe {
-                *libc::__errno_location() = 0;
-                libc::readdir(stream)
-            };
+            let entry = unsafe { libc::readdir(stream) };
             if entry.is_null() {
                 let error = io::Error::last_os_error();
                 if error.raw_os_error() != Some(0) {
@@ -4834,7 +4881,7 @@ fn boundary_archive_names(steps: &File) -> io::Result<Vec<String>> {
         }
         Ok(())
     })();
-    // SAFETY: fdopendir owns the duplicate on success, including after a read error.
+    // SAFETY: fdopendir owns the descriptor on success, including after a read error.
     #[allow(unsafe_code)]
     let closed = unsafe { libc::closedir(stream) };
     read?;
@@ -5010,6 +5057,7 @@ fn context_record_line(context: ContextUse, turn: u64, event_end: u64, at: &str)
 
 /// Place a new driver child in a session without the owner's controlling tty.
 /// The session leader also leads the process group used by cancellation.
+#[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 pub fn private_session(command: &mut Command) {
     use std::os::unix::process::CommandExt as _;
@@ -5030,6 +5078,18 @@ pub fn private_session(command: &mut Command) {
             }
             Ok(())
         });
+    }
+}
+
+/// Reject private launches at spawn, including probes outside the driver.
+/// A separate session alone cannot deliver Linux's parent death signal.
+#[cfg(not(target_os = "linux"))]
+#[allow(unsafe_code)]
+pub fn private_session(command: &mut Command) {
+    use std::os::unix::process::CommandExt as _;
+    // SAFETY: constructing an OS error does not allocate or take locks.
+    unsafe {
+        command.pre_exec(|| Err(io::Error::from_raw_os_error(libc::ENOTSUP)));
     }
 }
 
@@ -5077,9 +5137,13 @@ fn run_child(
         ));
     }
     if backend.reap_process_group() {
+        #[cfg(not(target_os = "linux"))]
+        return Err("step subreaper requires Linux".into());
+        #[cfg(target_os = "linux")]
         nix::sys::prctl::set_child_subreaper(true)
             .map_err(|error| format!("step subreaper: {error}"))?;
     }
+    #[cfg(not(target_os = "macos"))]
     if backend.isolate_process_group() {
         private_session(&mut command);
     }
@@ -5103,6 +5167,16 @@ fn run_child(
     let policy_write = record_step_policy(config, run_dir, host_model);
     if host_model && let Err(error) = policy_write {
         return Err(format!("settings-evidence: {error}"));
+    }
+    #[cfg(target_os = "macos")]
+    let mut watcher = backend
+        .isolate_process_group()
+        .then(|| darwin_session::Guard::arm(&mut command))
+        .transpose()
+        .map_err(|error| format!("session watcher: {error}"))?;
+    #[cfg(target_os = "macos")]
+    if let Some(signal) = forwarded_signal() {
+        return Ok(ChildResult::NotStarted(signal));
     }
     let mut child = command
         .stdin(Stdio::from(input))
@@ -5137,9 +5211,14 @@ fn run_child(
     });
     let mut expiry = None;
     loop {
-        let child_status = child
-            .try_wait()
-            .map_err(|error| format!("wait {program}: {error}"))?;
+        #[cfg(target_os = "macos")]
+        let observed = match &mut watcher {
+            Some(guard) => guard.poll(&mut child, &mut group),
+            None => child.try_wait(),
+        };
+        #[cfg(not(target_os = "macos"))]
+        let observed = child.try_wait();
+        let child_status = observed.map_err(|error| format!("wait {program}: {error}"))?;
         let context_error = context
             .observe_durable(backend, &events_path, run_dir)
             .err();
@@ -5251,6 +5330,13 @@ fn run_child(
                 std::thread::sleep(std::time::Duration::from_millis(grace));
             }
             let raced = stop_child(&mut child, backend.isolate_process_group());
+            // stop_child has already signalled the group and may have reaped
+            // the leader. A second signal could reach a reused group ID.
+            #[cfg(target_os = "macos")]
+            {
+                group.enabled = false;
+            }
+            #[cfg(not(target_os = "macos"))]
             group.finish_and_report();
             let context_end = finish_context(
                 backend,
@@ -5357,6 +5443,12 @@ struct ChildGroupGuard<'a> {
     reap: bool,
 }
 
+#[cfg(target_os = "macos")]
+fn incomplete_group(group: i32, _lock: Option<&StepLock>) -> String {
+    format!("cleanup-incomplete: group={group} visible_pids=unknown")
+}
+
+#[cfg(not(target_os = "macos"))]
 fn incomplete_group(group: i32, lock: Option<&StepLock>) -> String {
     let mut survivors = Vec::new();
     for entry in fs::read_dir("/proc").into_iter().flatten().flatten() {
@@ -6842,7 +6934,7 @@ impl Clock {
     // Only a controlled clock can rendezvous with a subprocess fixture. Real
     // clocks never consult these inputs or block on this test channel.
     fn fixture_boundary(&self, name: &str) -> Result<(), String> {
-        #[cfg(debug_assertions)]
+        #[cfg(all(debug_assertions, target_os = "linux"))]
         use std::os::linux::net::SocketAddrExt as _;
         #[cfg(not(debug_assertions))]
         {
@@ -6856,12 +6948,19 @@ impl Clock {
             {
                 return Ok(());
             }
+        }
+        #[cfg(debug_assertions)]
+        {
             let refusal = |stage| format!("fixture-boundary: {name}: {stage}");
             let path = std::env::var_os("CODEX_LANE_TEST_BOUNDARY_SOCKET")
                 .ok_or_else(|| refusal("socket-missing"))?;
+            #[cfg(target_os = "linux")]
             let address =
                 std::os::unix::net::SocketAddr::from_abstract_name(path.as_encoded_bytes())
                     .map_err(|_error| refusal("socket-invalid"))?;
+            #[cfg(not(target_os = "linux"))]
+            let address = std::os::unix::net::SocketAddr::from_pathname(path)
+                .map_err(|_error| refusal("socket-invalid"))?;
             let mut channel = std::os::unix::net::UnixStream::connect_addr(&address)
                 .map_err(|_error| refusal("connect-failed"))?;
             channel
@@ -7015,6 +7114,23 @@ fn parse_clock_samples(script: &str) -> Option<Vec<ClockSample>> {
     .then_some(values)
 }
 
+// Darwin's CLOCK_MONOTONIC includes sleep, unlike the uptime clock behind
+// Instant. Keep it independent of wall-clock changes and the awake budget.
+#[cfg(target_os = "macos")]
+fn boottime_seconds() -> io::Result<u64> {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: the output points to a writable timespec for this call.
+    #[allow(unsafe_code)]
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut time) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    u64::try_from(time.tv_sec).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+#[cfg(not(target_os = "macos"))]
 fn boottime_seconds() -> io::Result<u64> {
     let uptime = fs::read_to_string("/proc/uptime")?;
     let value = uptime
@@ -7711,10 +7827,12 @@ mod tests {
         fs::write(fixture.0.join(".event-start"), b"0\n").expect("boundary");
         let mut context =
             ContextTracker::reconcile(&TestBackend, &events, &fixture.0).expect("initial context");
-        let mut child = Command::new("/usr/bin/sleep")
-            .arg("30")
-            .spawn()
-            .expect("live child");
+        let sleep = if cfg!(target_os = "macos") {
+            "/bin/sleep"
+        } else {
+            "/usr/bin/sleep"
+        };
+        let mut child = Command::new(sleep).arg("30").spawn().expect("live child");
         fs::write(&events, b"{\"type\":\"turn.completed\"}\n").expect("completed turn");
         let readings = MonitorReadings {
             wall: 1,
@@ -7801,6 +7919,7 @@ mod tests {
     #[test]
     fn dead_lock_fixture_pid_exceeds_kernel_limit_and_live_lock_refuses() {
         use superloop_cli_common::bound_roots::ProcessObservation;
+        #[cfg(target_os = "linux")]
         let limit: u32 = fs::read_to_string("/proc/sys/kernel/pid_max")
             .expect("kernel PID limit")
             .trim()
@@ -7810,6 +7929,7 @@ mod tests {
             parse_lock(format!("{DEAD_LOCK_PID}\n").as_bytes()).expect("ordinary positive PID");
         assert!(child.is_none());
         assert!(dead > 4_194_304);
+        #[cfg(target_os = "linux")]
         assert!(dead > limit);
         assert!(
             super::refuse_unless_dead(
@@ -7847,6 +7967,65 @@ mod tests {
             Err(ResumeRefusal::LiveLock { pid: Some(pid), .. }) if pid == live
         ));
         assert!(lock.exists(), "a live driver's lock must remain");
+    }
+
+    /// ´test:unit:lock-stamps-distinguish-live-and-reused-pids´
+    #[test]
+    fn lock_stamps_distinguish_live_and_reused_pids() {
+        let fixture = FreshRunFixture::new("held-driver");
+        let lock = super::StepLock::acquire(&TestBackend, &fixture.0).expect("acquire lock");
+        let pid = std::process::id();
+        let identity = super::lock_identity(pid);
+        let (_, stamp) = identity.split_once(':').expect("process start stamp");
+        assert!(stamp.parse::<u64>().expect("numeric stamp") > 0);
+        assert_eq!(
+            fs::read_to_string(&lock.path).expect("driver lock"),
+            format!("{identity}\n")
+        );
+        let replaced = format!("{pid}:0\n");
+        assert_eq!(
+            super::confirm_abandoned(&lock.path, replaced.as_bytes()),
+            Ok(pid)
+        );
+        let live_child = format!("{replaced}{identity}\n");
+        assert!(matches!(
+            super::confirm_abandoned(&lock.path, live_child.as_bytes()),
+            Err(ResumeRefusal::LiveLock { pid: Some(holder), .. }) if holder == pid
+        ));
+    }
+
+    /// ´test:unit:held-archive-scan-restarts-and-rejects-links´
+    #[test]
+    fn held_archive_scan_restarts_and_rejects_links() {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
+        let fixture = FreshRunFixture::new("held-boundaries");
+        let root = fixture.0.join("run");
+        let moved = fixture.0.join("moved");
+        let archive = root.join("steps/first");
+        fs::create_dir_all(&archive).expect("archive");
+        for dir in [root.join("steps"), archive.clone()] {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).expect("private archive");
+        }
+        fs::write(root.join(".event-start"), b"5\n").expect("current start");
+        fs::write(archive.join("event-start.txt"), b"0\n").expect("archived start");
+        fs::write(archive.join("event-end.txt"), b"5\n").expect("archived end");
+        let held = fs::File::open(&root).expect("held run");
+        let uid = held.metadata().expect("owner").uid();
+        let steps = fs::File::open(root.join("steps")).expect("held steps");
+        fs::rename(&root, &moved).expect("move held directory");
+        fs::create_dir(&root).expect("replace run");
+        for _ in 0..2 {
+            assert_eq!(
+                super::boundary_archive_names(&steps).expect("rescan"),
+                ["first"]
+            );
+            let chain = super::validated_event_boundaries_at(&held, 5, uid).expect("held chain");
+            assert_eq!(chain.archives["first"], (0, 5));
+        }
+        let end = moved.join("steps/first/event-end.txt");
+        fs::remove_file(&end).expect("remove boundary");
+        symlink(moved.join(".event-start"), end).expect("link to valid bytes");
+        assert!(super::validated_event_boundaries_at(&held, 5, uid).is_err());
     }
 
     /// ´claim:lifecycle:dead-driver-reconciles-unrecorded-turn-by-event-boundary´
@@ -9084,6 +9263,7 @@ mod tests {
     /// Panics if a natural zero exit with a terminal error inherits attempt-wall evidence.
     /// ´claim:lifecycle:zero-exit-terminal-error-omits-attempt-wall´
     /// ´test:unit:zero-exit-terminal-error-omits-attempt-wall´
+    #[cfg(target_os = "linux")]
     #[test]
     fn zero_exit_terminal_error_omits_attempt_wall() {
         struct BoxedTerminalBackend;
@@ -9304,10 +9484,141 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    enum DarwinLaunch {
+        Host,
+        Boxed,
+        Private,
+        Isolated,
+        Subreaper,
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Backend for DarwinLaunch {
+        fn model_source(&self) -> super::ModelSource {
+            super::ModelSource::Driver
+        }
+        fn name(&self) -> &'static str {
+            "test-lane"
+        }
+        fn program(&self) -> Option<OsString> {
+            Some("/usr/bin/true".into())
+        }
+        fn command(&self, _config: &Config, _run_dir: &Path) -> Result<Prepared, String> {
+            assert!(matches!(self, Self::Host), "unsupported command prepared");
+            Ok(Prepared(Command::new("/usr/bin/true")))
+        }
+        fn boxed_runtime(&self) -> bool {
+            matches!(self, Self::Boxed)
+        }
+        fn hard_budget(&self) -> bool {
+            matches!(self, Self::Private)
+        }
+        fn isolate_process_group(&self) -> bool {
+            matches!(self, Self::Isolated)
+        }
+        fn reap_process_group(&self) -> bool {
+            matches!(self, Self::Subreaper)
+        }
+        fn thread_id(&self, _events: &[u8]) -> Option<String> {
+            None
+        }
+        fn last_message(&self, _events: &[u8]) -> Option<Vec<u8>> {
+            None
+        }
+        fn terminal_result(&self, _events: &[u8]) -> Option<TerminalResult> {
+            None
+        }
+        fn rate_limit_rejection(&self, _events: &[u8]) -> Option<RateLimitRejection> {
+            None
+        }
+        fn rate_limit_state(&self, _events: &[u8]) -> Option<RateLimitState> {
+            None
+        }
+        fn config_dir(&self) -> Option<PathBuf> {
+            None
+        }
+        fn lock_file(&self) -> &'static str {
+            ".test-lane.lock"
+        }
+        fn configure_pure(
+            &self,
+            _config: &mut Config,
+            _run_dir: &Path,
+        ) -> Result<(), Option<String>> {
+            Ok(())
+        }
+    }
+
+    /// ´test:unit:darwin-host-runs-and-isolation-refuses-before-recovery´
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn darwin_host_runs_and_isolation_refuses_before_recovery() {
+        let fixture = FreshRunFixture::new("darwin-launch");
+        let run = fixture.0.join("dispatch");
+        let config = parse_arguments(&[
+            "-t60".into(),
+            "-mfixture".into(),
+            "-ndispatch".into(),
+            "-d".into(),
+            run.clone().into_os_string(),
+            "prompt".into(),
+        ])
+        .expect("host config");
+        let prior = fixture.0.join("previous");
+        fs::create_dir(&prior).expect("prior run");
+        let lock = prior.join(".test-lane.lock");
+        fs::write(&lock, format!("{DEAD_LOCK_PID}\n")).expect("stale lock");
+        fs::write(prior.join("run-report.txt"), b"settled\n").expect("prior report");
+        let mut resume = config.clone();
+        resume.session = Some("session".into());
+        resume.resume_dir = Some(prior);
+        for backend in [
+            DarwinLaunch::Boxed,
+            DarwinLaunch::Private,
+            DarwinLaunch::Isolated,
+            DarwinLaunch::Subreaper,
+        ] {
+            let result = super::execute(&backend, &config, b"prompt");
+            assert_eq!(result.status(), 2);
+            assert!(
+                result
+                    .stderr_diagnostic()
+                    .expect("refusal")
+                    .starts_with(b"test-lane: unsupported-platform:")
+            );
+            assert!(!run.exists());
+            let error = super::validate_resume(&backend, &mut resume).expect_err("resume refused");
+            assert!(matches!(
+                error.resume_refusal,
+                Some(ResumeRefusal::Unsupported(_))
+            ));
+            assert!(lock.exists());
+        }
+        let result = super::execute(&DarwinLaunch::Host, &config, b"prompt");
+        assert_eq!(result.status(), 0, "{result:?}");
+        assert_eq!(
+            fs::read(run.join("run-report.txt")).expect("report"),
+            result.report()
+        );
+        assert!(!run.join(".test-lane.lock").exists());
+    }
+
+    /// ´test:unit:darwin-private-probe-refuses-before-exec´
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn darwin_private_probe_refuses_before_exec() {
+        let mut probe = Command::new("/usr/bin/true");
+        super::private_session(&mut probe);
+        let error = probe.spawn().expect_err("private session must refuse");
+        assert_eq!(error.raw_os_error(), Some(nix::libc::ENOTSUP));
+    }
+
     /// # Panics
     /// Panics if an isolated child leaves a background group member alive or a default child changes the driver's group.
     /// ´claim:lifecycle:private-child-group-ends-with-step´
     /// ´test:unit:private-child-group-ends-with-step´
+    #[cfg(target_os = "linux")]
     #[allow(clippy::too_many_lines)]
     #[test]
     fn private_child_group_ends_with_step() {
@@ -9857,6 +10168,7 @@ mod tests {
 
     /// ´claim:lanelifecycle:charter-observation-records-read-failure´
     /// ´test:unit:charter-observation-records-read-failure´
+    #[cfg(target_os = "linux")]
     #[test]
     fn charter_observation_records_read_failure() {
         let observed =

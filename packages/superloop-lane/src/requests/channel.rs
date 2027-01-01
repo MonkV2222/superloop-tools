@@ -576,7 +576,7 @@ impl Store {
             nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW,
         )
         .ok()?;
-        Some((stat.st_dev, stat.st_ino))
+        Some((crate::device_number(stat.st_dev), stat.st_ino))
     }
 
     // Only door-row questions may use this view. Its tokens were returned by

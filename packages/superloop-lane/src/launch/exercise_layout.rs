@@ -3,12 +3,18 @@
 use super::*;
 use crate::home;
 use nix::errno::Errno;
-use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
+use nix::fcntl::OFlag;
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, ResolveFlag, openat2};
 use nix::sys::stat::{Mode, SFlag, fstat};
 use nix::unistd::{Gid, UnlinkatFlags, unlinkat};
 use std::io::stdin;
 use std::os::fd::{AsFd, OwnedFd};
 use std::process::{Command, Stdio};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::OFlagExt as _;
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
 
 pub(super) const CANARY: &str = ".superloop-home-layout-canary";
 
@@ -99,12 +105,14 @@ fn canary(anchor: &impl AsFd, relative: &str, worker: u32) -> Result<Value, Lane
 ///
 /// Refuses a changed worker identity or an invalid relative directory.
 pub fn worker_canary(relative: &str, worker: u32, loop_uid: u32) -> Result<Value, LaneError> {
+    crate::launch::reaping::require_launch_support()?;
     if !Uid::effective().is_root() || worker == 0 || worker == loop_uid {
         return Err(LaneError::input(
             "exercise-layout-canary",
             "rootless owner and distinct worker are required",
         ));
     }
+    #[cfg(not(target_os = "macos"))]
     nix::unistd::setgroups(&[Gid::from_raw(loop_uid)])
         .map_err(|error| LaneError::input("exercise-layout-canary", error.to_string()))?;
     nix::unistd::setgid(Gid::from_raw(worker))

@@ -1,14 +1,39 @@
 //! Descriptor-pinned metadata changes below directories the namespace owner controls.
 
 use std::io::Read as _;
-use std::os::fd::{AsRawFd as _, OwnedFd};
+#[cfg(not(target_os = "macos"))]
+use std::os::fd::AsRawFd as _;
+use std::os::fd::OwnedFd;
 use std::path::Path;
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::OFlagExt as _;
 
-use nix::fcntl::{AtFlags, OFlag, OpenHow, ResolveFlag, open, openat2};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::AtFlags;
+use nix::fcntl::{OFlag, open};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, ResolveFlag, openat2};
 use nix::sys::stat::{SFlag, fstat};
-use nix::unistd::{Gid, Uid, fchownat};
+#[cfg(not(target_os = "macos"))]
+use nix::unistd::fchownat;
+use nix::unistd::{Gid, Uid};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
 
 use crate::error::LaneError;
+
+#[cfg(target_os = "macos")]
+fn refuse_extended_acl(fd: &OwnedFd) -> Result<(), LaneError> {
+    if loop_home::custody::has_extended_acl(fd)
+        .map_err(|error| LaneError::input("protected-path", error.to_string()))?
+    {
+        return Err(LaneError::input(
+            "protected-path",
+            "an extended ACL prevents checking inode access by mode",
+        ));
+    }
+    Ok(())
+}
 
 fn open_component(
     parent: &OwnedFd,
@@ -33,6 +58,8 @@ fn open_component(
             .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS),
     )
     .map_err(|error| LaneError::input("protected-path", format!("{}: {error}", name.display())))?;
+    #[cfg(target_os = "macos")]
+    refuse_extended_acl(&fd)?;
     let stat = fstat(&fd).map_err(|error| LaneError::input("protected-path", error.to_string()))?;
     if SFlag::from_bits_truncate(stat.st_mode) & SFlag::S_IFMT == SFlag::S_IFLNK {
         return Err(LaneError::input(
@@ -80,6 +107,8 @@ fn open_protected_with(
             .map_err(|_| LaneError::input("protected-path", "anchor is not absolute"))?;
         open_component(&root, anchor_relative, true, false)?
     };
+    #[cfg(target_os = "macos")]
+    refuse_extended_acl(&parent)?;
     let mut parts = relative.components().peekable();
     let mut reached = anchor.to_path_buf();
     while let Some(part) = parts.next() {
@@ -170,7 +199,8 @@ pub fn read_private(
     let stat = fstat(&fd).map_err(|error| LaneError::input("protected-file", error.to_string()))?;
     if SFlag::from_bits_truncate(stat.st_mode) & SFlag::S_IFMT != SFlag::S_IFREG
         || stat.st_uid != owner_uid
-        || stat.st_mode & 0o7777 != loop_home::mail::acl::preserved_mode(&fd, mode)
+        || crate::mode_bits(stat.st_mode) & 0o7777
+            != loop_home::mail::acl::preserved_mode(&fd, mode)
         || usize::try_from(stat.st_size)
             .ok()
             .is_none_or(|size| size > limit)
@@ -214,7 +244,11 @@ pub fn read_checked(
     let fd = open_protected_with(anchor, path, parent_owner, true)?;
     let stat = fstat(&fd).map_err(|error| LaneError::input("protected-file", error.to_string()))?;
     if SFlag::from_bits_truncate(stat.st_mode) & SFlag::S_IFMT != SFlag::S_IFREG
-        || (stat.st_uid, stat.st_gid, stat.st_mode & 0o7777) != identity
+        || (
+            stat.st_uid,
+            stat.st_gid,
+            crate::mode_bits(stat.st_mode) & 0o7777,
+        ) != identity
         || usize::try_from(stat.st_size)
             .ok()
             .is_none_or(|size| size > limit)
@@ -287,10 +321,12 @@ pub fn read_private_optional(
             ));
         }
     };
+    #[cfg(target_os = "macos")]
+    refuse_extended_acl(&fd)?;
     let stat = fstat(&fd).map_err(|error| LaneError::input("protected-file", error.to_string()))?;
     if SFlag::from_bits_truncate(stat.st_mode) & SFlag::S_IFMT != SFlag::S_IFREG
         || stat.st_uid != owner_uid
-        || stat.st_mode & 0o7777 != mode
+        || crate::mode_bits(stat.st_mode) & 0o7777 != mode
         || usize::try_from(stat.st_size)
             .ok()
             .is_none_or(|size| size > limit)
@@ -329,29 +365,47 @@ pub fn set_metadata(
     mode: u32,
 ) -> Result<(), LaneError> {
     let fd = open_protected(anchor, path, owner_uid)?;
-    fchownat(
-        &fd,
-        "",
-        Some(Uid::from_raw(uid)),
-        Some(Gid::from_raw(gid)),
-        AtFlags::AT_EMPTY_PATH,
-    )
-    .map_err(|error| LaneError::operation("inode-owner", format!("{}: {error}", path.display())))?;
-    // SAFETY: Linux fchmodat2 with AT_EMPTY_PATH changes the held inode.
-    let result = unsafe {
-        libc::syscall(
-            libc::SYS_fchmodat2,
-            fd.as_raw_fd(),
-            c"".as_ptr(),
-            mode as libc::mode_t,
-            libc::AT_EMPTY_PATH,
+    #[cfg(target_os = "macos")]
+    {
+        let mode = libc::mode_t::try_from(mode)
+            .ok()
+            .and_then(nix::sys::stat::Mode::from_bits)
+            .ok_or_else(|| LaneError::input("inode-mode", "invalid mode bits"))?;
+        nix::unistd::fchown(&fd, Some(Uid::from_raw(uid)), Some(Gid::from_raw(gid))).map_err(
+            |error| LaneError::operation("inode-owner", format!("{}: {error}", path.display())),
+        )?;
+        nix::sys::stat::fchmod(&fd, mode).map_err(|error| {
+            LaneError::operation("inode-mode", format!("{}: {error}", path.display()))
+        })?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        fchownat(
+            &fd,
+            "",
+            Some(Uid::from_raw(uid)),
+            Some(Gid::from_raw(gid)),
+            AtFlags::AT_EMPTY_PATH,
         )
-    };
-    if result == -1 {
-        return Err(LaneError::operation(
-            "inode-mode",
-            format!("{}: {}", path.display(), std::io::Error::last_os_error()),
-        ));
+        .map_err(|error| {
+            LaneError::operation("inode-owner", format!("{}: {error}", path.display()))
+        })?;
+        // SAFETY: Linux fchmodat2 with AT_EMPTY_PATH changes the held inode.
+        let result = unsafe {
+            libc::syscall(
+                libc::SYS_fchmodat2,
+                fd.as_raw_fd(),
+                c"".as_ptr(),
+                mode as libc::mode_t,
+                libc::AT_EMPTY_PATH,
+            )
+        };
+        if result == -1 {
+            return Err(LaneError::operation(
+                "inode-mode",
+                format!("{}: {}", path.display(), std::io::Error::last_os_error()),
+            ));
+        }
     }
     Ok(())
 }

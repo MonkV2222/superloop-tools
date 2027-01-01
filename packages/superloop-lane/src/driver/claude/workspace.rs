@@ -7,11 +7,17 @@ use std::os::fd::AsRawFd as _;
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::OFlagExt as _;
 
 use nix::errno::Errno;
+use nix::fcntl::OFlag;
 use nix::fcntl::{Flock, FlockArg};
-use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, ResolveFlag, openat2};
 use sha2::{Digest as _, Sha256};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
 
 const MAX_ENTRIES: usize = 100_000;
 
@@ -153,9 +159,14 @@ fn change_with_hook_and_limit(
     max_entries: usize,
     after_scan: impl FnOnce(),
 ) -> Result<(), String> {
+    if cfg!(target_os = "macos") {
+        return Err(refusal(
+            "workspace grants require Linux POSIX ACLs and descriptor paths",
+        ));
+    }
     let root = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .custom_flags(OFlag::O_PATH.bits() | libc::O_DIRECTORY | libc::O_NOFOLLOW)
         .open(workspace)
         .map_err(refusal)?;
     let loop_remove = format!("u:{loop_uid}");
@@ -329,6 +340,11 @@ impl WorkspaceGrant {
         loop_name: &str,
         workdir: &Path,
     ) -> Result<Self, String> {
+        if cfg!(target_os = "macos") {
+            return Err(refusal(
+                "workspace grants require Linux POSIX ACLs and descriptor paths",
+            ));
+        }
         let host_uid = nix::unistd::Uid::effective().as_raw();
         let registry_file = loop_home::registry_path(
             std::env::var_os("ENTER_LOOP_REGISTRY").as_deref(),

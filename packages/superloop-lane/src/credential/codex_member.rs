@@ -311,6 +311,27 @@ pub(super) fn reserve_member_renewal(
                 "private renewal room size is unsupported",
             )
         })?;
+        #[cfg(target_os = "macos")]
+        {
+            // Reserve all bytes on the newly created empty file, without extending EOF.
+            let mut store = libc::fstore_t {
+                fst_flags: libc::F_ALLOCATEALL,
+                fst_posmode: libc::F_PEOFPOSMODE,
+                fst_offset: 0,
+                fst_length: room_size,
+                fst_bytesalloc: 0,
+            };
+            // SAFETY: room stays open and the mutable fstore_t lives through fcntl.
+            if unsafe { libc::fcntl(room.as_raw_fd(), libc::F_PREALLOCATE, &raw mut store) } == -1
+                || store.fst_bytesalloc < room_size
+            {
+                return Err(failure(
+                    "codex-renewal-write",
+                    "private renewal room cannot be reserved",
+                ));
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
         // SAFETY: room is live and room_size is a checked nonnegative bound.
         if unsafe { libc::fallocate(room.as_raw_fd(), libc::FALLOC_FL_KEEP_SIZE, 0, room_size) }
             != 0

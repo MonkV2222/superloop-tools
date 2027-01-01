@@ -1,7 +1,9 @@
 //! Unselected node executor. Admission and durable request custody belong to W3.
 use crate::{error::LaneError, plan};
 use execute_command::workspace::{Envelope, Execution, Measurement, Outcome, admit};
-use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
+use nix::fcntl::OFlag;
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, ResolveFlag, openat2};
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 use serde_json::Value;
@@ -16,6 +18,8 @@ use std::os::unix::process::CommandExt as _;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
 
 /// Existing measurement shapes, not a new wire response or durable record.
 #[derive(Debug)]
@@ -304,6 +308,12 @@ impl PreparedExecution {
     }
 
     fn command(&self, words: &[Vec<u8>], stdout: &File, stderr: &File) -> io::Result<Command> {
+        if cfg!(target_os = "macos") {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "workspace execution requires a held procfs directory",
+            ));
+        }
         let program = OsString::from_vec(words[0].clone());
         let mut command = Command::new(program);
         command

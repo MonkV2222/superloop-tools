@@ -1,8 +1,11 @@
 //! Own-path placement facts, descriptor identity and explicit owner commands.
 
 use std::fs::File;
+#[cfg(not(target_os = "macos"))]
 use std::io;
+#[cfg(not(target_os = "macos"))]
 use std::os::fd::AsRawFd as _;
+#[cfg(not(target_os = "macos"))]
 use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
 
 use execute_command::workspace::GrantSnapshot;
@@ -153,12 +156,14 @@ fn encode(bytes: &[u8]) -> String {
 
 // The generic Linux ioctl encoding is shared by these supported targets.
 // Refuse other ABIs rather than issuing an architecture-dependent request.
+#[cfg(not(target_os = "macos"))]
 #[cfg(any(
     target_arch = "x86_64",
     target_arch = "aarch64",
     target_arch = "riscv64"
 ))]
 const FS_IOC_GETFSUUID: libc::c_ulong = 0x8011_1500;
+#[cfg(not(target_os = "macos"))]
 #[cfg(not(any(
     target_arch = "x86_64",
     target_arch = "aarch64",
@@ -166,6 +171,7 @@ const FS_IOC_GETFSUUID: libc::c_ulong = 0x8011_1500;
 )))]
 const FS_IOC_GETFSUUID: libc::c_ulong = 0;
 
+#[cfg(not(target_os = "macos"))]
 #[repr(C)]
 struct KernelHandle {
     length: u32,
@@ -173,6 +179,7 @@ struct KernelHandle {
     bytes: [u8; 128],
 }
 
+#[cfg(not(target_os = "macos"))]
 fn uuid_from_links(device: u64) -> io::Result<String> {
     let directory = std::fs::metadata("/dev/disk/by-uuid")?;
     if !directory.is_dir() || directory.uid() != 0 || directory.mode() & 0o022 != 0 {
@@ -202,9 +209,21 @@ fn uuid_from_links(device: u64) -> io::Result<String> {
     found.ok_or_else(|| io::Error::other("filesystem UUID unavailable"))
 }
 
+const UNSUPPORTED_PLACEMENT: &str =
+    "workspace placement requires Linux filesystem handles, unavailable on macOS";
+
+/// Darwin device and inode numbers cannot establish a persistent placement handle.
+/// # Errors
+/// Refuses placement without the generation-aware Linux filesystem handle.
+#[cfg(target_os = "macos")]
+pub fn read_identity(_root: &File) -> Result<RootIdentity, LaneError> {
+    Err(refusal(UNSUPPORTED_PLACEMENT))
+}
+
 /// Read a root identity from the caller's held directory, never from its path.
 /// # Errors
 /// Refuses a non-directory, unsupported handle, unavailable UUID or syscall failure.
+#[cfg(not(target_os = "macos"))]
 pub fn read_identity(root: &File) -> Result<RootIdentity, LaneError> {
     let metadata = root.metadata().map_err(|e| refusal(e.to_string()))?;
     if !metadata.is_dir() {

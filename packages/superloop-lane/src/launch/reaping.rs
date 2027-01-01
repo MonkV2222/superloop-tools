@@ -2,7 +2,9 @@
 
 use super::{lock_mailbox, publish_reservation, read_reservation, reservation_path};
 use crate::error::LaneError;
-use nix::fcntl::{OFlag, OpenHow, ResolveFlag, open, openat2};
+use nix::fcntl::{OFlag, open};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, ResolveFlag, openat2};
 use nix::sys::stat::{Mode, SFlag, fstat};
 use nix::unistd::Uid;
 use serde_json::{Value, json};
@@ -19,10 +21,22 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
 
 const SCOPE_PREFIX: &str = "superloop-lane-run-";
 const START_LINE_PREFIX: &str = "superloop-run-start:";
 const CGROUP_ROOT: &str = "/sys/fs/cgroup";
+
+pub(super) fn require_launch_support() -> Result<(), LaneError> {
+    if cfg!(target_os = "macos") {
+        return Err(LaneError::input(
+            "run-scope",
+            "boxed launch requires Linux cgroup v2 and systemd",
+        ));
+    }
+    Ok(())
+}
 static INTERRUPTED_ONLY: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
@@ -97,6 +111,9 @@ fn observing_scope(owner_home: &Path, args: &[String]) -> Result<bool, LaneError
         return Ok(false);
     }
     let request = super::LaunchRequest::parse(&args[1..])?;
+    if !request.dry_run {
+        require_launch_support()?;
+    }
     if request.round.is_none() {
         return Ok(request.observe);
     }
@@ -125,6 +142,9 @@ pub fn scope_preflight_with(
     mut show: impl FnMut(&str) -> Result<(String, String), LaneError>,
 ) -> Result<bool, LaneError> {
     let request = super::LaunchRequest::parse(&args[1..])?;
+    if !request.dry_run {
+        require_launch_support()?;
+    }
     if request.round.is_none() {
         let config = owner_home.join(".config/loops").join(&request.loop_name);
         let settings =
@@ -175,6 +195,7 @@ fn cgroup_path() -> Result<String, LaneError> {
 /// Refuses an unscoped process or an inactive proxy service.
 #[allow(unsafe_code)]
 pub fn current_scope(loop_name: &str) -> Result<Value, LaneError> {
+    require_launch_support()?;
     let unit = std::env::var("SUPERLOOP_RUN_SCOPE_UNIT")
         .map_err(|_| LaneError::input("run-scope", "transient run unit is absent"))?;
     if !unit.starts_with(SCOPE_PREFIX)
@@ -323,6 +344,7 @@ pub fn attach_command(command: &mut Command) -> Result<(), LaneError> {
 ///
 /// Refuses an invalid loop name, unavailable service manager, or failed service start.
 pub fn run_in_scope(args: &[String]) -> Result<i32, LaneError> {
+    require_launch_support()?;
     let loop_name = args
         .get(1)
         .ok_or_else(|| LaneError::input("run-scope", "loop is absent"))?;
@@ -516,6 +538,12 @@ fn open_root(path: &Path) -> Result<OwnedFd, LaneError> {
     Ok(held)
 }
 
+#[cfg(target_os = "macos")]
+fn require_cgroup2(_root: &OwnedFd) -> Result<(), LaneError> {
+    require_launch_support()
+}
+
+#[cfg(not(target_os = "macos"))]
 #[allow(unsafe_code)]
 fn require_cgroup2(root: &OwnedFd) -> Result<(), LaneError> {
     let mut info = std::mem::MaybeUninit::<libc::statfs>::uninit();
@@ -540,7 +568,7 @@ fn directory_identity(directory: &OwnedFd) -> Result<(u64, u64), LaneError> {
     if SFlag::from_bits_truncate(stat.st_mode) & SFlag::S_IFMT != SFlag::S_IFDIR {
         return Err(LaneError::input("run-cgroup", "scope is not a directory"));
     }
-    Ok((stat.st_dev, stat.st_ino))
+    Ok((crate::device_number(stat.st_dev), stat.st_ino))
 }
 
 fn open_cgroup(root: &OwnedFd, relative: &Path) -> Result<Option<OwnedFd>, LaneError> {
@@ -636,8 +664,7 @@ fn child_names(directory: &OwnedFd) -> Result<Vec<OsString>, LaneError> {
     }
     let mut names = Vec::new();
     let result = loop {
-        // SAFETY: the directory stream remains open and errno is thread local.
-        unsafe { *libc::__errno_location() = 0 };
+        nix::errno::Errno::clear();
         // SAFETY: readdir returns an entry valid until the next call on this stream.
         let entry = unsafe { libc::readdir(stream) };
         if entry.is_null() {
@@ -1274,18 +1301,18 @@ fn lock_existing_mailbox(
 ) -> Result<Option<nix::fcntl::Flock<fs::File>>, LaneError> {
     let parent = crate::home::pin_parent(root, owner_uid)?;
     let name = format!(".letter-{run}.lock");
-    let file = match nix::fcntl::openat2(
+    let file = match crate::launch::openat2(
         &parent,
         name.as_str(),
-        nix::fcntl::OpenHow::new()
+        crate::launch::OpenHow::new()
             .flags(
                 nix::fcntl::OFlag::O_RDWR
                     | nix::fcntl::OFlag::O_CLOEXEC
                     | nix::fcntl::OFlag::O_NOFOLLOW,
             )
             .resolve(
-                nix::fcntl::ResolveFlag::RESOLVE_BENEATH
-                    | nix::fcntl::ResolveFlag::RESOLVE_NO_SYMLINKS,
+                crate::launch::ResolveFlag::RESOLVE_BENEATH
+                    | crate::launch::ResolveFlag::RESOLVE_NO_SYMLINKS,
             ),
     ) {
         Ok(file) => fs::File::from(file),
@@ -1367,6 +1394,7 @@ pub fn permit_interrupted_only() {
 ///
 /// Refuses a changed reservation before any worker starts.
 pub fn ensure_scoped_new_launch() -> Result<(), LaneError> {
+    require_launch_support()?;
     if INTERRUPTED_ONLY.load(Ordering::Acquire)
         || std::env::var_os("SUPERLOOP_RUN_SCOPE_UNIT").is_none()
     {

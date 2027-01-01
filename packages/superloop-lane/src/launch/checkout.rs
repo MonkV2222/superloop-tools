@@ -1,11 +1,15 @@
 //! Prepare a clean owner-controlled checkout from one complete preserved checkpoint.
 
 use super::*;
+#[cfg(not(target_os = "macos"))]
 use nix::sys::memfd::{MFdFlags, memfd_create};
+#[cfg(not(target_os = "macos"))]
 use std::io::{Seek as _, SeekFrom};
 use std::os::unix::process::CommandExt;
 use std::path::Component;
 use std::process::Stdio;
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::OFlagExt as _;
 
 const LANE_GIT_NAME: &str = "Lane Worker";
 const LANE_GIT_EMAIL: &str = "worker@invalid";
@@ -839,9 +843,58 @@ fn git(mut command: Command, directory: &OwnedFd, step: &str) -> Result<Vec<u8>,
     Ok(output.stdout)
 }
 
-const PACK_STDERR_TAIL_BYTES: u64 = 4096;
+#[cfg(not(target_os = "macos"))]
+type StderrCapture = File;
 
+#[cfg(not(target_os = "macos"))]
+fn capture_stderr(name: &str) -> std::io::Result<(StderrCapture, Stdio)> {
+    let file = File::from(memfd_create(name, MFdFlags::MFD_CLOEXEC)?);
+    let log = Stdio::from(file.try_clone()?);
+    Ok((file, log))
+}
+
+#[cfg(target_os = "macos")]
+type StderrCapture = std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>;
+
+// Darwin lacks memfd. Drain both streams independently so a full diagnostic
+// pipe cannot block the pack transfer. No temporary path holds the diagnostics.
+#[cfg(target_os = "macos")]
+fn capture_stderr(name: &str) -> std::io::Result<(StderrCapture, Stdio)> {
+    let (mut reader, writer) = std::io::pipe()?;
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    let _drain = std::thread::Builder::new()
+        .name(name.to_owned())
+        .spawn(move || {
+            let mut tail = Vec::new();
+            let mut buffer = [0; 4096];
+            let result = loop {
+                match reader.read(&mut buffer) {
+                    Ok(0) => break Ok(tail),
+                    Ok(n) => {
+                        tail.extend_from_slice(&buffer[..n]);
+                        tail.drain(..tail.len().saturating_sub(512));
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(error) => break Err(error),
+                }
+            };
+            let _sent = send.send(result);
+        })?;
+    Ok((receive, writer.into()))
+}
+
+#[cfg(target_os = "macos")]
+fn pack_stderr_tail(capture: &StderrCapture) -> String {
+    match capture.recv_timeout(Duration::from_secs(2)) {
+        Ok(Ok(bytes)) => superloop_cli_common::foreign_git::diagnostic(&bytes),
+        Ok(Err(error)) => format!("stderr read failed: {error}"),
+        Err(error) => format!("stderr drain failed: {error}"),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 fn pack_stderr_tail(file: &File) -> String {
+    const PACK_STDERR_TAIL_BYTES: u64 = 4096;
     let read = (|| -> std::io::Result<Vec<u8>> {
         let mut reader = file.try_clone()?;
         let length = reader.metadata()?.len();
@@ -864,8 +917,8 @@ fn pack_transfer_detail(
     cause: &str,
     source_status: Option<std::process::ExitStatus>,
     receiver_status: Option<std::process::ExitStatus>,
-    source_stderr: &File,
-    receiver_stderr: &File,
+    source_stderr: &StderrCapture,
+    receiver_stderr: &StderrCapture,
 ) -> String {
     let status = |value: Option<std::process::ExitStatus>| {
         value.map_or_else(|| "unavailable".to_owned(), |value| value.to_string())
@@ -922,39 +975,36 @@ fn copy_pack_stream(
 
 #[cfg(test)]
 fn transfer_pack(mut pack: Command, index: Command) -> Result<(), LaneError> {
-    transfer_from(|stderr| pack.stderr(stderr).spawn(), index)
+    transfer_from(move |stderr| pack.stderr(stderr).spawn(), index)
 }
 
 fn transfer_from(
     spawn: impl FnOnce(Stdio) -> std::io::Result<std::process::Child>,
     mut index: Command,
 ) -> Result<(), LaneError> {
-    let source_stderr = memfd_create("checkout-pack-stderr", MFdFlags::MFD_CLOEXEC)
-        .map(File::from)
+    let (source_stderr, source_log) = capture_stderr("checkout-pack-stderr")
         .map_err(|error| LaneError::operation("checkout-git", format!("pack stderr: {error}")))?;
-    let receiver_stderr = memfd_create("checkout-index-stderr", MFdFlags::MFD_CLOEXEC)
-        .map(File::from)
+    let (receiver_stderr, receiver_log) = capture_stderr("checkout-index-stderr")
         .map_err(|error| LaneError::operation("checkout-git", format!("index stderr: {error}")))?;
-    let source_log =
-        Stdio::from(source_stderr.try_clone().map_err(|error| {
-            LaneError::operation("checkout-git", format!("pack stderr: {error}"))
-        })?);
-    index.stderr(Stdio::from(receiver_stderr.try_clone().map_err(
-        |error| LaneError::operation("checkout-git", format!("index stderr: {error}")),
-    )?));
-    let mut source = spawn(source_log).map_err(|error| {
-        LaneError::operation(
-            "checkout-git",
-            pack_transfer_detail(
-                &format!("pack preserved bare: {error}"),
-                None,
-                None,
-                &source_stderr,
-                &receiver_stderr,
-            ),
-        )
-    })?;
-    let mut receiver = index.spawn().map_err(|error| {
+    let mut source = match spawn(source_log) {
+        Ok(child) => child,
+        Err(error) => {
+            drop(receiver_log);
+            return Err(LaneError::operation(
+                "checkout-git",
+                pack_transfer_detail(
+                    &format!("pack preserved bare: {error}"),
+                    None,
+                    None,
+                    &source_stderr,
+                    &receiver_stderr,
+                ),
+            ));
+        }
+    };
+    let spawned = index.stderr(receiver_log).spawn();
+    drop(index);
+    let mut receiver = spawned.map_err(|error| {
         drop(source.kill());
         let status = source.wait().ok();
         LaneError::operation(

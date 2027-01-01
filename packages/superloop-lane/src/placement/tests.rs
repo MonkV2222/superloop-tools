@@ -308,7 +308,23 @@ fn placement_binding_compares_every_identity_component() {
     );
 }
 
+/// ´test:unit:darwin-placement-refuses-without-persistent-handles´
+#[cfg(target_os = "macos")]
+#[test]
+fn darwin_placement_refuses_without_persistent_handles() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let error = read_identity(&File::open(&root).unwrap()).unwrap_err();
+    assert_eq!(error.kind, "door-workspace-context-differs");
+    assert!(error.detail.contains("Linux filesystem handles"));
+    assert_eq!(commands::inventory(&root).unwrap_err().detail, error.detail);
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+}
+
 /// ´test:unit:placement-root-handle-survives-rename-not-recreation´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn placement_root_handle_survives_rename_not_recreation() {
     let temp = tempfile::tempdir().unwrap();

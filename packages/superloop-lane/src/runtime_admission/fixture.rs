@@ -9,8 +9,12 @@ use std::sync::Arc;
 use super::{ReviewedProgramBinding, RuntimeAdmission};
 use crate::error::LaneError;
 use crate::settings::BoxBackend;
-use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
+use nix::fcntl::OFlag;
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, ResolveFlag, openat2};
 use nix::sys::stat::fstat;
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
 
 pub const SENTINEL: &str = "SUPERLOOP_CLAUDE_FIXTURE_ADMISSION_V1_ONLY_UNIT_TESTS";
 
@@ -49,7 +53,7 @@ impl FixtureRoot {
             witness: Arc::new(RootIdentity {
                 path,
                 directory,
-                identity: (stat.st_dev, stat.st_ino),
+                identity: (crate::device_number(stat.st_dev), stat.st_ino),
             }),
             account_home,
             configured_runs: configured_runs.to_path_buf(),
@@ -68,7 +72,7 @@ impl RootIdentity {
         let named = std::fs::symlink_metadata(&self.path).map_err(|_| refusal("root pathname"))?;
         if !named.is_dir()
             || (named.dev(), named.ino()) != self.identity
-            || (stat.st_dev, stat.st_ino) != self.identity
+            || (crate::device_number(stat.st_dev), stat.st_ino) != self.identity
             || stat.st_uid != nix::unistd::Uid::effective().as_raw()
             || stat.st_mode & 0o7777 != 0o700
         {
@@ -162,7 +166,7 @@ fn directory_identity(root: &RootIdentity, path: &Path) -> Result<(u64, u64), La
     )
     .map_err(|_| refusal("directory containment"))?;
     let stat = fstat(&fd).map_err(|_| refusal("directory metadata"))?;
-    Ok((stat.st_dev, stat.st_ino))
+    Ok((crate::device_number(stat.st_dev), stat.st_ino))
 }
 fn held_identities(owner: &Path) -> Result<[(u64, u64); 4], LaneError> {
     let [home, runs] = crate::home::fixture_scope_identities()?;
@@ -182,7 +186,12 @@ fn held_identities(owner: &Path) -> Result<[(u64, u64); 4], LaneError> {
         return Err(refusal("root-owned stand-in"));
     }
     let stat = fstat(program.as_fd()).map_err(|_| refusal("program metadata"))?;
-    Ok([home, runs, configuration, (stat.st_dev, stat.st_ino)])
+    Ok([
+        home,
+        runs,
+        configuration,
+        (crate::device_number(stat.st_dev), stat.st_ino),
+    ])
 }
 fn validate(root: &FixtureRoot, declaration: &Declaration) -> Result<[(u64, u64); 4], LaneError> {
     if declaration.backend != BoxBackend::Claude {
@@ -239,7 +248,7 @@ fn validate(root: &FixtureRoot, declaration: &Declaration) -> Result<[(u64, u64)
         .open(&declaration.stand_in)
         .map_err(|_| refusal("stand-in identity"))?;
     let stat = fstat(&stand_in).map_err(|_| refusal("stand-in metadata"))?;
-    if anchors[3] != (stat.st_dev, stat.st_ino) {
+    if anchors[3] != (crate::device_number(stat.st_dev), stat.st_ino) {
         return Err(refusal("held stand-in"));
     }
     crate::container_entry::verify_program_digest(

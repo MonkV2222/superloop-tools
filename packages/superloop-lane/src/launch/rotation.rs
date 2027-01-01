@@ -7,11 +7,17 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::OFlagExt as _;
 
-use nix::fcntl::{OFlag, OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
+use nix::fcntl::OFlag;
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
 use nix::sys::stat::{SFlag, fstat};
 use nix::unistd::{Uid, UnlinkatFlags, dup, unlinkat};
 use serde_json::{Value, json};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
 
 use super::checkout;
 use super::{LaunchRequest, MAX_RESERVATION_BYTES};
@@ -2219,7 +2225,7 @@ fn publish_handover_source_at(
         path: config.join(&name),
         directory,
         name,
-        device: staged.st_dev,
+        device: crate::device_number(staged.st_dev),
         inode: staged.st_ino,
     })
 }
@@ -2529,7 +2535,7 @@ fn execute_rotation_at(
         .and_then(|pinned| {
             let stat = fstat(&pinned.descriptor)
                 .map_err(|error| LaneError::input("rotate-source", error.to_string()))?;
-            if stat.st_dev != source.device || stat.st_ino != source.inode {
+            if crate::device_number(stat.st_dev) != source.device || stat.st_ino != source.inode {
                 return Err(LaneError::input(
                     "rotate-source",
                     "published source inode differs from the staged inode",
@@ -3703,7 +3709,7 @@ mod tests {
                 .expect("held parent still supplies source");
         let actual = nix::sys::stat::fstat(&pinned.descriptor).expect("pinned inode");
         assert_eq!(
-            (actual.st_dev, actual.st_ino),
+            (crate::device_number(actual.st_dev), actual.st_ino),
             (original.dev(), original.ino())
         );
         assert!(

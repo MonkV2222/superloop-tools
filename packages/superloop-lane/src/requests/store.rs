@@ -26,10 +26,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nix::dir::Dir;
 use nix::errno::Errno;
-use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2, renameat};
+use nix::fcntl::{OFlag, renameat};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, ResolveFlag, openat2};
 use nix::sys::stat::{Mode as FileMode, SFlag, fchmod, fstat};
 use nix::unistd::{UnlinkatFlags, unlinkat};
 use serde_json::{Value, json};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
 
 use super::{
     DoorRecord, Mode,
@@ -282,7 +286,7 @@ fn open_child(
     parent: &impl AsFd,
     name: &str,
     flags: OFlag,
-    mode: u32,
+    mode: libc::mode_t,
 ) -> Result<OwnedFd, LaneError> {
     openat2(
         parent,
@@ -975,7 +979,8 @@ impl Store {
             .map_err(|error| problem("requests-record-refusal", error.to_string()))?;
         if SFlag::from_bits_truncate(stat.st_mode) & SFlag::S_IFMT != SFlag::S_IFREG
             || stat.st_uid != owner
-            || stat.st_mode & 0o7777 != loop_home::mail::acl::preserved_mode(&registry_fd, 0o600)
+            || crate::mode_bits(stat.st_mode) & 0o7777
+                != loop_home::mail::acl::preserved_mode(&registry_fd, 0o600)
         {
             return Err(problem(
                 "requests-record-refusal",
@@ -1730,7 +1735,7 @@ impl Store {
             )
             .into());
         }
-        let key = (stat.st_dev, stat.st_ino);
+        let key = (crate::device_number(stat.st_dev), stat.st_ino);
         let reader_wait = reader_lock_wait();
         let writer_wait = writer_lock_wait();
         let attempt_deadline = lock_retry_now() + if changing { writer_wait } else { reader_wait };
@@ -3830,7 +3835,6 @@ fn now_nanos() -> u128 {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::fs::{self, File};
-    use std::os::fd::AsRawFd as _;
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
@@ -4400,8 +4404,7 @@ pub(crate) mod tests {
         let fixture = Fixture::new();
         let store = fixture.store();
         drop(store.fixture_exclusive_lock().expect("create request lock"));
-        let state = PathBuf::from(format!("/proc/self/fd/{}", store.state.as_raw_fd()))
-            .join(super::queue::TURN_STATE);
+        let state = store.shape_path().with_file_name(super::queue::TURN_STATE);
         fs::write(state, b"not json").expect("malformed turn state");
         super::TURN_EVENTS.with(|events| events.borrow_mut().clear());
         drop(store.lock(false).expect("plain read lock"));
@@ -4421,8 +4424,7 @@ pub(crate) mod tests {
         let fixture = Fixture::new();
         let store = fixture.store();
         drop(store.fixture_exclusive_lock().expect("create request lock"));
-        let state = PathBuf::from(format!("/proc/self/fd/{}", store.state.as_raw_fd()))
-            .join(super::queue::TURN_STATE);
+        let state = store.shape_path().with_file_name(super::queue::TURN_STATE);
         fs::set_permissions(state, fs::Permissions::from_mode(0o644))
             .expect("wrong turn-state mode");
         super::TURN_EVENTS.with(|events| events.borrow_mut().clear());
@@ -4448,8 +4450,7 @@ pub(crate) mod tests {
         let fixture = Fixture::new();
         let store = fixture.store();
         drop(store.fixture_exclusive_lock().expect("create request lock"));
-        let path = PathBuf::from(format!("/proc/self/fd/{}", store.state.as_raw_fd()))
-            .join(super::LOCK_FILE);
+        let path = store.shape_path().with_file_name(super::LOCK_FILE);
         let mut reader = File::open(path).expect("separate reader descriptor");
         let started = Instant::now();
         let kernel_reader = loop {

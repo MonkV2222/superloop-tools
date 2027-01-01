@@ -65,6 +65,7 @@ pub fn command(
     letter: (&Path, &OwnedFd),
     source: Option<&OwnedFd>,
 ) -> Result<CommandSpec, LaneError> {
+    crate::home::require_namespace("creation-anchor")?;
     if argv.len() < 23
         || argv[0] != "unshare"
         || argv[2] != "_make-home"
@@ -112,7 +113,9 @@ pub fn command(
         )
         .map_err(refusal)?;
     let expected = fstat(letter.1).map_err(|e| io(EXTRA[2], "held-stat", e))?;
-    if (pin.record().device, pin.record().inode) != (expected.st_dev, expected.st_ino) {
+    if (pin.record().device, pin.record().inode)
+        != (crate::device_number(expected.st_dev), expected.st_ino)
+    {
         return Err(named("anchor-identity", EXTRA[2]));
     }
     pins.push(pin);
@@ -176,6 +179,7 @@ fn requirements(rotating: bool, backend: BoxBackend) -> Vec<Requirement> {
 /// # Errors
 /// Refuses missing, substituted or mismatched capabilities before any plan is read.
 pub fn serve(args: &[String]) -> Result<serde_json::Value, LaneError> {
+    crate::home::require_namespace("creation-anchor")?;
     if args.len() < 27 {
         return Err(named("anchor-missing", "manifest"));
     }

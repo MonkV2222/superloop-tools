@@ -9,9 +9,13 @@ use std::time::Instant;
 
 use nix::dir::Dir;
 use nix::errno::Errno;
-use nix::fcntl::{Flock, FlockArg, OFlag, OpenHow, ResolveFlag, openat2};
+use nix::fcntl::{Flock, FlockArg, OFlag};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, ResolveFlag, openat2};
 use nix::sys::stat::{Mode, SFlag, fstat, mkdirat};
 use serde_json::{Value, json};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
 
 use crate::error::LaneError;
 
@@ -130,7 +134,7 @@ impl<'a> PinnedHome<'a> {
             directory: Some(parent),
             created,
             missing: false,
-            identity: json!({"st_dev":stat.st_dev,"st_ino":stat.st_ino}),
+            identity: json!({"st_dev":crate::device_number(stat.st_dev),"st_ino":stat.st_ino}),
         })
     }
 }

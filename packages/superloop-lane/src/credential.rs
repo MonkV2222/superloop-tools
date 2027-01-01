@@ -11,18 +11,21 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::OFlagExt as _;
 
 use nix::errno::Errno;
-use nix::fcntl::{
-    AtFlags, Flock, FlockArg, OFlag, OpenHow, RenameFlags, ResolveFlag, openat2, renameat,
-    renameat2,
-};
+use nix::fcntl::{AtFlags, Flock, FlockArg, OFlag, renameat};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
 use nix::sys::signal::{SigSet, SigmaskHow, Signal, pthread_sigmask};
 use nix::sys::stat::{Mode, SFlag, fchmod, fstat, fstatat, mkdirat};
 use nix::unistd::{Gid, Uid, UnlinkatFlags, fchown, unlinkat};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
 
 use crate::error::LaneError;
 
@@ -283,6 +286,18 @@ fn failure(kind: &'static str, detail: impl Into<String>) -> LaneError {
     }
 }
 
+// On Darwin an extended ACL can grant access even on mode 0600 or 0700.
+// Check the held descriptor, and treat an unreadable ACL as a refusal too.
+#[cfg(target_os = "macos")]
+fn reject_extended_acl(fd: impl std::os::fd::AsFd, kind: &'static str) -> Result<(), LaneError> {
+    if loop_home::custody::has_extended_acl(fd)
+        .map_err(|error| failure(kind, format!("cannot verify extended ACL: {error}")))?
+    {
+        return Err(failure(kind, "unexpected extended ACL"));
+    }
+    Ok(())
+}
+
 fn uncertain_after_record(mut error: LaneError) -> LaneError {
     if !matches!(error.kind, "pool-stale-generation" | "pool-no-interruption") {
         error.status = 3;
@@ -480,10 +495,15 @@ fn utc_timestamp() -> Result<String, LaneError> {
     utc_timestamp_bound(None)
 }
 
+#[cfg(target_os = "macos")]
+const UTC_DATE_PROGRAM: &str = "/bin/date";
+#[cfg(not(target_os = "macos"))]
+const UTC_DATE_PROGRAM: &str = "/usr/bin/date";
+
 fn utc_timestamp_bound(bound: Option<(Instant, &dyn Fn() -> bool)>) -> Result<String, LaneError> {
-    let program = Path::new("/usr/bin/date");
+    let program = Path::new(UTC_DATE_PROGRAM);
     let argv = ["-u".into(), "+%Y-%m-%dT%H:%M:%SZ".into()];
-    let mut command = Command::new("/usr/bin/date");
+    let mut command = Command::new(program);
     command.args(&argv);
     crate::container_entry::configure(&mut command, program, &argv, &std::env::vars().collect())?;
     let output = if let Some((deadline, stopped)) = bound {
@@ -804,6 +824,8 @@ fn open_dir(
         .parent()
         .ok_or_else(|| failure("credential-path", "directory parent is absent"))?;
     let parent = crate::home::pin_parent(parent_path, walk_owner)?;
+    #[cfg(target_os = "macos")]
+    reject_extended_acl(&parent, "credential-path")?;
     let name = path
         .file_name()
         .ok_or_else(|| failure("credential-path", "directory name is absent"))?;
@@ -816,7 +838,9 @@ fn open_dir(
     )
     .map_err(|error| failure("credential-path", format!("{}: {error}", path.display())))?;
     let stat = fstat(&fd).map_err(|error| failure("credential-path", error.to_string()))?;
-    let actual_mode = stat.st_mode & 0o7777;
+    #[cfg(target_os = "macos")]
+    reject_extended_acl(&fd, "credential-path")?;
+    let actual_mode = crate::mode_bits(stat.st_mode) & 0o7777;
     if stat.st_uid != leaf_owner || actual_mode != mode {
         return Err(failure(
             "credential-path",
@@ -853,6 +877,8 @@ fn owner_file_stat_is_safe(stat: &libc::stat) -> bool {
 }
 
 fn read_owner_file(dir: &OwnedFd, filename: &str) -> Result<(Value, FileStamp), LaneError> {
+    #[cfg(target_os = "macos")]
+    reject_extended_acl(dir, "credential-sign-in")?;
     let file = openat2(
         dir,
         filename,
@@ -867,6 +893,8 @@ fn read_owner_file(dir: &OwnedFd, filename: &str) -> Result<(Value, FileStamp), 
         )
     })?;
     let stat = fstat(&file).map_err(|_| failure("credential-sign-in", "sign-in stat failed"))?;
+    #[cfg(target_os = "macos")]
+    reject_extended_acl(&file, "credential-sign-in")?;
     if !owner_file_stat_is_safe(&stat) {
         return Err(failure(
             "credential-sign-in",
@@ -945,6 +973,8 @@ fn atomic_file_observed(
             .map_err(|_| failure("credential-publish", "credential owner cannot be set"))?;
         fchmod(&opened, Mode::S_IRUSR | Mode::S_IWUSR)
             .map_err(|_| failure("credential-publish", "credential mode cannot be set"))?;
+        #[cfg(target_os = "macos")]
+        reject_extended_acl(&opened, "credential-publish")?;
         let mut file = File::from(opened);
         file.write_all(bytes)
             .and_then(|()| file.sync_all())
@@ -1160,6 +1190,8 @@ pub(crate) fn read_evidence_bytes(
     if !crate::valid_run_name(run) {
         return Err(failure("credential-evidence", "run name is invalid"));
     }
+    #[cfg(target_os = "macos")]
+    reject_extended_acl(runs, "credential-evidence")?;
     let directory = match openat2(
         runs,
         format!(".launch-{run}").as_str(),
@@ -1178,6 +1210,8 @@ pub(crate) fn read_evidence_bytes(
     };
     let stat =
         fstat(&directory).map_err(|error| failure("credential-evidence", error.to_string()))?;
+    #[cfg(target_os = "macos")]
+    reject_extended_acl(&directory, "credential-evidence")?;
     if stat.st_uid != owner || stat.st_mode & 0o7777 != 0o700 {
         return Err(failure(
             "credential-evidence",
@@ -1201,6 +1235,8 @@ pub(crate) fn read_evidence_bytes(
         }
     };
     let stat = fstat(&opened).map_err(|error| failure("credential-evidence", error.to_string()))?;
+    #[cfg(target_os = "macos")]
+    reject_extended_acl(&opened, "credential-evidence")?;
     if SFlag::from_bits_truncate(stat.st_mode) & SFlag::S_IFMT != SFlag::S_IFREG
         || stat.st_uid != owner
         || stat.st_mode & 0o7777 != 0o600
@@ -1271,6 +1307,8 @@ pub(crate) fn try_lock(owner_home: &Path, loop_name: &str) -> Result<Flock<File>
     )
     .map_err(|error| failure("credential-lock", error.to_string()))?;
     let mut stat = fstat(&dir).map_err(|error| failure("credential-lock", error.to_string()))?;
+    #[cfg(target_os = "macos")]
+    reject_extended_acl(&dir, "credential-lock")?;
     let mut prefix = PathBuf::from("/");
     for component in path.components().skip(1) {
         let std::path::Component::Normal(name) = component else {
@@ -1289,6 +1327,8 @@ pub(crate) fn try_lock(owner_home: &Path, loop_name: &str) -> Result<Flock<File>
         .map_err(|error| failure("credential-lock", error.to_string()))?;
         let next_stat =
             fstat(&next).map_err(|error| failure("credential-lock", error.to_string()))?;
+        #[cfg(target_os = "macos")]
+        reject_extended_acl(&next, "credential-lock")?;
         crate::home::trusted(&stat, &next_stat, &prefix, owner)?;
         prefix.push(name);
         dir = next;
@@ -1316,6 +1356,8 @@ fn lock_with_creation(
     operation: FlockArg,
     create: bool,
 ) -> Result<Flock<File>, LaneError> {
+    #[cfg(target_os = "macos")]
+    reject_extended_acl(dir, "credential-lock")?;
     let flags = OFlag::O_RDWR | OFlag::O_CLOEXEC;
     let opened = openat2(
         dir,
@@ -1335,6 +1377,8 @@ fn lock_with_creation(
     )
     .map_err(|_| failure("credential-lock", "loop refresh lock cannot be opened"))?;
     let stat = fstat(&opened).map_err(|_| failure("credential-lock", "lock stat failed"))?;
+    #[cfg(target_os = "macos")]
+    reject_extended_acl(&opened, "credential-lock")?;
     if stat.st_uid != owner_identity().0
         || stat.st_mode & 0o7777 != 0o600
         || stat.st_mode & libc::S_IFMT != libc::S_IFREG
@@ -2395,6 +2439,8 @@ fn lock_pool_intent_with(
     create: bool,
     mode: FlockArg,
 ) -> Result<Flock<File>, LaneError> {
+    #[cfg(target_os = "macos")]
+    reject_extended_acl(directory, "pool-lock")?;
     let opened = openat2(
         directory,
         ".pool-intent.lock",
@@ -2413,6 +2459,8 @@ fn lock_pool_intent_with(
     )
     .map_err(|_| failure("pool-lock", "intent lock cannot be opened"))?;
     let stat = fstat(&opened).map_err(|_| failure("pool-lock", "intent lock stat failed"))?;
+    #[cfg(target_os = "macos")]
+    reject_extended_acl(&opened, "pool-lock")?;
     if stat.st_uid != owner_identity().0
         || stat.st_mode & 0o7777 != 0o600
         || stat.st_mode & libc::S_IFMT != libc::S_IFREG
@@ -2711,8 +2759,11 @@ fn publish_claude_settings(destination: &Path, codex_keeper: bool) -> Result<(),
 fn entered_claude_home(home: &Path) -> Result<(crate::home::PrivateHomeGuard, OwnedFd), LaneError> {
     let owner = owner_identity().0;
     let held = crate::home::pin_parent_beneath(home, home, owner)?;
+    #[cfg(target_os = "macos")]
+    reject_extended_acl(&held, "credential-path")?;
     let stat = fstat(&held).map_err(|error| failure("credential-path", error.to_string()))?;
-    if stat.st_mode & 0o7777 != loop_home::mail::acl::preserved_mode(&held, 0o700) {
+    if crate::mode_bits(stat.st_mode) & 0o7777 != loop_home::mail::acl::preserved_mode(&held, 0o700)
+    {
         return Err(failure(
             "credential-path",
             "entered Claude home mode or mail search ACL is unsafe",
@@ -3089,6 +3140,8 @@ fn verify_private_claude_program(home: &Path) -> Result<(), LaneError> {
         .map_err(|error| failure("credential-program-pin", error.to_string()))?;
     let before = nix::sys::stat::fstat(&file)
         .map_err(|error| failure("credential-program-pin", error.to_string()))?;
+    #[cfg(target_os = "macos")]
+    reject_extended_acl(&file, "credential-program-pin")?;
     if SFlag::from_bits_truncate(before.st_mode) & SFlag::S_IFMT != SFlag::S_IFREG
         || before.st_size <= 0
         || before.st_size > 1024 * 1024 * 1024
@@ -3703,6 +3756,8 @@ fn read_claude_worker_digest(home: &Path, worker_uid: u32) -> Result<String, Lan
             "worker projection cannot be inspected",
         )
     })?;
+    #[cfg(target_os = "macos")]
+    reject_extended_acl(&opened, "credential-lease-destination")?;
     if SFlag::from_bits_truncate(stat.st_mode) & SFlag::S_IFMT != SFlag::S_IFREG
         || stat.st_uid != worker_uid
         || stat.st_mode & 0o7777 != 0o600
@@ -4826,6 +4881,13 @@ fn publish_live_snapshot(
 mod tests {
     mod transaction;
     use crate::runtime_admission::RuntimeAdmission::Gate;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn darwin_date_produces_a_utc_renewal_timestamp() {
+        let stamp = utc_timestamp().expect("system UTC clock");
+        assert!(stamp.ends_with('Z') && valid_timestamp(&stamp));
+    }
 
     /// # Panics
     /// Panics if a fixture can select a vendor endpoint without its thread-local guard.
@@ -9810,7 +9872,7 @@ esac
                 &requirements,
             )
             .expect("validated programs");
-        ["/usr/bin/curl", "/usr/bin/date"]
+        ["/usr/bin/curl", UTC_DATE_PROGRAM]
             .into_iter()
             .zip(anchors)
             .map(|(path, anchor)| (PathBuf::from(path), std::sync::Arc::new(anchor)))
@@ -9922,7 +9984,7 @@ esac
                     .is_ok()
             );
             assert!(
-                crate::container_entry::check(Path::new("/usr/bin/date"))
+                crate::container_entry::check(Path::new(UTC_DATE_PROGRAM))
                     .expect("held clock")
                     .is_ok()
             );

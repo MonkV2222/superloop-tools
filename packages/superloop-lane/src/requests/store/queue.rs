@@ -17,7 +17,9 @@
 //! A broken turn record never changes the custody checks on the request lock.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::fs::{self, File};
+#[cfg(not(target_os = "macos"))]
+use std::fs;
+use std::fs::File;
 use std::io::Write as _;
 use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::path::Path;
@@ -25,9 +27,13 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use nix::errno::Errno;
-use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
+use nix::fcntl::OFlag;
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, ResolveFlag, openat2};
 use nix::sys::stat::{Mode as FileMode, SFlag, fchmod, fstat};
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
 
 use crate::error::LaneError;
 
@@ -178,8 +184,12 @@ fn turn_error(detail: impl Into<String>) -> LaneError {
 }
 
 fn uptime_ms() -> Result<u64, LaneError> {
-    let time = nix::time::clock_gettime(nix::time::ClockId::CLOCK_BOOTTIME)
-        .map_err(|error| turn_error(error.to_string()))?;
+    // Darwin's monotonic clock, like Linux boottime, includes sleep.
+    #[cfg(target_os = "macos")]
+    let clock = nix::time::ClockId::CLOCK_MONOTONIC;
+    #[cfg(not(target_os = "macos"))]
+    let clock = nix::time::ClockId::CLOCK_BOOTTIME;
+    let time = nix::time::clock_gettime(clock).map_err(|error| turn_error(error.to_string()))?;
     let seconds = u64::try_from(time.tv_sec()).map_err(|error| turn_error(error.to_string()))?;
     let nanos = u64::try_from(time.tv_nsec()).map_err(|error| turn_error(error.to_string()))?;
     seconds
@@ -188,16 +198,28 @@ fn uptime_ms() -> Result<u64, LaneError> {
         .ok_or_else(|| turn_error("monotonic clock overflow"))
 }
 
+#[cfg(not(target_os = "macos"))]
 fn boot_id() -> Result<String, LaneError> {
     fs::read_to_string("/proc/sys/kernel/random/boot_id")
         .map(|value| value.trim().to_owned())
         .map_err(|error| turn_error(format!("boot identity: {error}")))
 }
 
+#[cfg(target_os = "macos")]
+fn boot_id() -> Result<String, LaneError> {
+    loop_home::waits::boot_id().map_err(|error| turn_error(format!("boot identity: {error}")))
+}
+
+#[cfg(not(target_os = "macos"))]
 fn pid_namespace() -> Result<String, LaneError> {
     fs::read_link("/proc/self/ns/pid")
         .map(|value| value.to_string_lossy().into_owned())
         .map_err(|error| turn_error(format!("pid namespace: {error}")))
+}
+
+#[cfg(target_os = "macos")]
+fn pid_namespace() -> Result<String, LaneError> {
+    loop_home::waits::pid_space().map_err(|error| turn_error(format!("pid namespace: {error}")))
 }
 
 fn process_start(pid: u32) -> Option<u64> {
@@ -464,6 +486,29 @@ mod tests {
     use std::time::Instant;
 
     const HANG: Duration = Duration::from_secs(120);
+
+    /// ´test:unit:darwin-request-queue-retains-current-holder´
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn darwin_request_queue_retains_current_holder() {
+        let pid = std::process::id();
+        let start = process_start(pid).expect("current process");
+        let boot = boot_id().expect("boot session");
+        let namespace = pid_namespace().expect("system PID space");
+        assert_eq!(namespace, format!("darwin:{boot}"));
+        let now = uptime_ms().expect("monotonic clock");
+        let entry = Entry {
+            number: 1,
+            access: Access::Write,
+            pid,
+            start,
+            pid_namespace: namespace.clone(),
+            boot: boot.clone(),
+            expires_ms: now + TURN_LEASE_MS,
+        };
+        assert!(live(&entry, now, &boot, &namespace));
+        assert!(!live(&entry, entry.expires_ms, &boot, &namespace));
+    }
 
     /// ´test:unit:request-writer-queue-retains-unknown-holder´
     #[test]
@@ -891,17 +936,12 @@ mod tests {
     /// ´test:unit:request-writer-queue-reopen-errors-and-panics-retire-ticket´
     #[test]
     fn request_writer_queue_reopen_errors_and_panics_retire_ticket() {
-        use std::os::fd::AsRawFd as _;
         use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
         for fault in ["mode", "open", "identity", "panic"] {
             let fixture = Fixture::new();
             let store = fixture.store();
             let held = store.fixture_exclusive_lock().unwrap();
-            let lock = std::path::PathBuf::from(format!(
-                "/proc/self/fd/{}",
-                store.state_dir().as_raw_fd()
-            ))
-            .join(super::super::LOCK_FILE);
+            let lock = store.shape_path().with_file_name(super::super::LOCK_FILE);
             let stat = std::fs::metadata(&lock).unwrap();
             let key = (stat.dev(), stat.ino());
             let change = lock.clone();

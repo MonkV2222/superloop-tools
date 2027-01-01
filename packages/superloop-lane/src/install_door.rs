@@ -9,10 +9,14 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 
-use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2, renameat};
+use nix::fcntl::{OFlag, renameat};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, ResolveFlag, openat2};
 use nix::sys::stat::{Mode, SFlag, fstat, fstatat, mkdirat};
 use nix::unistd::{Gid, Uid, UnlinkatFlags, fchown, unlinkat};
 use serde_json::{Value, json};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
 
 use crate::error::LaneError;
 use crate::{build, home, install, pinned, settings::Settings};
@@ -235,7 +239,7 @@ fn private_stage(
     Ok(json!({"schema":1,"dir_exists":dir_exists,"stub_exists":stub_exists}))
 }
 
-fn libexec_matches(mode: u32, uid: u32, gid: u32, owner: u32, group: u32) -> bool {
+fn libexec_matches(mode: libc::mode_t, uid: u32, gid: u32, owner: u32, group: u32) -> bool {
     SFlag::from_bits_truncate(mode) & SFlag::S_IFMT == SFlag::S_IFDIR
         && (uid, gid, mode & 0o7777) == (owner, group, 0o550)
 }
@@ -322,6 +326,7 @@ fn compare_handed_directory(
 ///
 /// Refuses a non-root namespace identity, malformed arguments or a changed handed descriptor.
 pub fn run_private_entry(args: &[String], stream: &impl AsFd) -> Result<Value, LaneError> {
+    crate::home::require_namespace("install-door-private")?;
     let request = PrivateDoorRequest::parse(args)?;
     if !Uid::effective().is_root() {
         return Err(LaneError::input(
@@ -824,7 +829,11 @@ fn inspect_file_beneath(
         )),
         Ok(stat) => {
             if SFlag::from_bits_truncate(stat.st_mode) & SFlag::S_IFMT != SFlag::S_IFREG
-                || (stat.st_uid, stat.st_gid, stat.st_mode & 0o7777) != identity
+                || (
+                    stat.st_uid,
+                    stat.st_gid,
+                    crate::mode_bits(stat.st_mode) & 0o7777,
+                ) != identity
             {
                 return Err(LaneError::input(
                     "install-door-conflict",
@@ -880,7 +889,11 @@ fn read_checked_beneath(
     let recorded = fstatat(fd, name, nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW)
         .map_err(|error| LaneError::input("install-door-conflict", error.to_string()))?;
     if SFlag::from_bits_truncate(recorded.st_mode) & SFlag::S_IFMT != SFlag::S_IFREG
-        || (recorded.st_uid, recorded.st_gid, recorded.st_mode & 0o7777) != identity
+        || (
+            recorded.st_uid,
+            recorded.st_gid,
+            crate::mode_bits(recorded.st_mode) & 0o7777,
+        ) != identity
     {
         return Err(LaneError::input(
             "install-door-conflict",
@@ -941,7 +954,11 @@ fn inspect_directory_beneath(
         )),
         Ok(stat)
             if SFlag::from_bits_truncate(stat.st_mode) & SFlag::S_IFMT == SFlag::S_IFDIR
-                && (stat.st_uid, stat.st_gid, stat.st_mode & 0o7777) == (owner, group, mode) =>
+                && (
+                    stat.st_uid,
+                    stat.st_gid,
+                    crate::mode_bits(stat.st_mode) & 0o7777,
+                ) == (owner, group, mode) =>
         {
             Ok(true)
         }
@@ -1127,7 +1144,12 @@ fn set_directory_metadata(
     }
     let stat =
         fstat(fd).map_err(|error| LaneError::operation("install-door-mode", error.to_string()))?;
-    if (stat.st_uid, stat.st_gid, stat.st_mode & 0o7777) != (owner, group, mode) {
+    if (
+        stat.st_uid,
+        stat.st_gid,
+        crate::mode_bits(stat.st_mode) & 0o7777,
+    ) != (owner, group, mode)
+    {
         return Err(LaneError::operation(
             "install-door-mode",
             "directory metadata differs",
@@ -1691,6 +1713,7 @@ pub(crate) fn run_with(
     fixture_group: Option<u32>,
 ) -> Result<Value, LaneError> {
     const ATTEMPT_KEYS: [&str; 5] = ["schema", "phase", "loop", "from", "to"];
+    crate::home::require_namespace("install-door")?;
     let started = Instant::now();
     let owner = Uid::effective().as_raw();
     let group = nix::unistd::Gid::effective().as_raw();
@@ -1875,7 +1898,11 @@ pub(crate) fn run_with(
     let stat = fstat(&unit_meta)
         .map_err(|error| LaneError::input("install-door-unit", error.to_string()))?;
     if SFlag::from_bits_truncate(stat.st_mode) & SFlag::S_IFMT != SFlag::S_IFDIR
-        || (stat.st_uid, stat.st_gid, stat.st_mode & 0o7777) != (owner, group, 0o700)
+        || (
+            stat.st_uid,
+            stat.st_gid,
+            crate::mode_bits(stat.st_mode) & 0o7777,
+        ) != (owner, group, 0o700)
     {
         return Err(LaneError::input(
             "install-door-unit",

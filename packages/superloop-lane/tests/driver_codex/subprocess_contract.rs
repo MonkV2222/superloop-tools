@@ -2442,7 +2442,7 @@ fn suspend_resume_record_distinguishes_both_stop_orders() {
     ] {
         let harness = Harness::new("suspend-stop-order");
         let run_dir = harness.run_dir("lane");
-        let listener = capacity_boundary(&harness);
+        let (listener, socket, _socket_dir) = capacity_boundary(&harness);
         let clock = harness.repo().join("clock");
         fs::write(&clock, "0:0").expect("controlled clock");
         let mut command = harness.command();
@@ -2452,10 +2452,7 @@ fn suspend_resume_record_distinguishes_both_stop_orders() {
             .env("ORACLE_AWAKE", "1")
             .env("CODEX_LANE_TEST_CLOCK", format!("@{}", clock.display()))
             .env("CODEX_LANE_TEST_BOUNDARY", boundary)
-            .env(
-                "CODEX_LANE_TEST_BOUNDARY_SOCKET",
-                harness.root().file_name().expect("fixture name"),
-            )
+            .env("CODEX_LANE_TEST_BOUNDARY_SOCKET", socket)
             .args(["-t60", "saved duty"])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -2504,7 +2501,7 @@ fn suspend_resume_record_distinguishes_both_stop_orders() {
 fn suspend_resume_lost_boundary_refuses_before_spawn() {
     let harness = Harness::new("suspend-lost-boundary");
     let run_dir = harness.run_dir("lane");
-    let listener = capacity_boundary(&harness);
+    let (listener, socket, _socket_dir) = capacity_boundary(&harness);
     let clock = harness.repo().join("clock");
     fs::write(&clock, "0:0").expect("controlled clock");
     let mut command = harness.command();
@@ -2514,10 +2511,7 @@ fn suspend_resume_lost_boundary_refuses_before_spawn() {
         .env("ORACLE_AWAKE", "1")
         .env("CODEX_LANE_TEST_CLOCK", format!("@{}", clock.display()))
         .env("CODEX_LANE_TEST_BOUNDARY", "suspend-recorded-before-spawn")
-        .env(
-            "CODEX_LANE_TEST_BOUNDARY_SOCKET",
-            harness.root().file_name().expect("fixture name"),
-        )
+        .env("CODEX_LANE_TEST_BOUNDARY_SOCKET", socket)
         .args(["-t60", "saved duty"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -2660,16 +2654,13 @@ fn the_monitor_publishes_its_awake_accounting_in_the_run_directory() {
 fn capacity_measured_wait_is_published_before_the_next_attempt() {
     let harness = Harness::new("capacity-wait-publication");
     let run_dir = harness.run_dir("lane");
-    let listener = capacity_boundary(&harness);
+    let (listener, socket, _socket_dir) = capacity_boundary(&harness);
     let mut command = harness.command();
     command
         .env("ORACLE_MODE", "capacity-then-ok")
         .env("ORACLE_CAPACITY_MARKER", run_dir.join("capacity-marker"))
         .env("CODEX_LANE_TEST_BOUNDARY", "capacity-wait-recorded")
-        .env(
-            "CODEX_LANE_TEST_BOUNDARY_SOCKET",
-            harness.root().file_name().expect("fixture name"),
-        )
+        .env("CODEX_LANE_TEST_BOUNDARY_SOCKET", socket)
         .args(["-t600", "saved duty"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -2709,7 +2700,7 @@ fn capacity_early_exits_name_the_signal_or_runtime_failure() {
     ] {
         let harness = Harness::new("capacity-early-exit");
         let run_dir = harness.run_dir("lane");
-        let listener = capacity_boundary(&harness);
+        let (listener, socket, _socket_dir) = capacity_boundary(&harness);
         let clock = harness.root().join("clock");
         fs::write(&clock, "0:0").expect("controlled clock");
         let mut command = harness.command();
@@ -2718,10 +2709,7 @@ fn capacity_early_exits_name_the_signal_or_runtime_failure() {
             .env("ORACLE_CAPACITY_MARKER", run_dir.join("capacity-marker"))
             .env("CODEX_LANE_TEST_CLOCK", format!("@{}", clock.display()))
             .env("CODEX_LANE_TEST_BOUNDARY", boundary)
-            .env(
-                "CODEX_LANE_TEST_BOUNDARY_SOCKET",
-                harness.root().file_name().expect("fixture name"),
-            )
+            .env("CODEX_LANE_TEST_BOUNDARY_SOCKET", socket)
             .args(["-t600", "saved duty"])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -2782,7 +2770,7 @@ fn automatic_resume_preparation_errors_name_the_recovery() {
         for fault in ["brief", "input"] {
             let harness = Harness::new("recovery-error");
             let run_dir = harness.run_dir("lane");
-            let listener = capacity_boundary(&harness);
+            let (listener, socket, _socket_dir) = capacity_boundary(&harness);
             let clock = harness.root().join("clock");
             fs::write(&clock, "0:0").expect("controlled clock");
             let mut command = harness.command();
@@ -2807,10 +2795,7 @@ fn automatic_resume_preparation_errors_name_the_recovery() {
                         }
                     ),
                 )
-                .env(
-                    "CODEX_LANE_TEST_BOUNDARY_SOCKET",
-                    harness.root().file_name().expect("fixture name"),
-                )
+                .env("CODEX_LANE_TEST_BOUNDARY_SOCKET", socket)
                 .args(["-t600", "saved duty"])
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
@@ -2850,16 +2835,13 @@ fn automatic_resume_preparation_errors_name_the_recovery() {
 fn termination_during_a_controlled_capacity_wait_stops_retry() {
     let harness = Harness::new("capacity-wait-stop");
     let run_dir = harness.run_dir("lane");
-    let listener = capacity_boundary(&harness);
+    let (listener, socket, _socket_dir) = capacity_boundary(&harness);
     let mut command = harness.command();
     command
         .env("ORACLE_MODE", "capacity-then-ok")
         .env("ORACLE_CAPACITY_MARKER", run_dir.join("capacity-marker"))
         .env("CODEX_LANE_TEST_BOUNDARY", "capacity-waiting")
-        .env(
-            "CODEX_LANE_TEST_BOUNDARY_SOCKET",
-            harness.root().file_name().expect("fixture name"),
-        )
+        .env("CODEX_LANE_TEST_BOUNDARY_SOCKET", socket)
         .args(["-t600", "saved duty"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -2893,22 +2875,46 @@ fn termination_during_a_controlled_capacity_wait_stops_retry() {
     );
 }
 
-fn capacity_boundary(harness: &Harness) -> std::os::unix::net::UnixListener {
-    use std::os::linux::net::SocketAddrExt as _;
-    let address = std::os::unix::net::SocketAddr::from_abstract_name(
-        harness
+fn capacity_boundary(
+    harness: &Harness,
+) -> (
+    std::os::unix::net::UnixListener,
+    std::ffi::OsString,
+    Option<tempfile::TempDir>,
+) {
+    #[cfg(target_os = "linux")]
+    let (listener, name, directory) = {
+        use std::os::linux::net::SocketAddrExt as _;
+        let name = harness
             .root()
             .file_name()
             .expect("fixture name")
-            .as_encoded_bytes(),
-    )
-    .expect("abstract address");
-    let listener =
-        std::os::unix::net::UnixListener::bind_addr(&address).expect("boundary listener");
+            .to_os_string();
+        let address = std::os::unix::net::SocketAddr::from_abstract_name(name.as_encoded_bytes())
+            .expect("abstract address");
+        (
+            std::os::unix::net::UnixListener::bind_addr(&address),
+            name,
+            None,
+        )
+    };
+    #[cfg(not(target_os = "linux"))]
+    let (listener, name, directory) = {
+        let _ = harness;
+        // A private short path fits Darwin's sockaddr_un even with a long TMPDIR.
+        let directory = tempfile::tempdir_in("/private/tmp").expect("private socket directory");
+        let path = directory.path().join("boundary");
+        (
+            std::os::unix::net::UnixListener::bind(&path),
+            path.into_os_string(),
+            Some(directory),
+        )
+    };
+    let listener = listener.expect("boundary listener");
     listener
         .set_nonblocking(true)
         .expect("nonblocking listener");
-    listener
+    (listener, name, directory)
 }
 
 fn await_capacity_boundary(
@@ -3197,16 +3203,13 @@ fn model_capacity_stops_at_the_fourth_attempt() {
 fn fourth_capacity_attempt_signal_keeps_bound_reached() {
     let harness = Harness::new("capacity-bound-signal");
     let run_dir = harness.run_dir("lane");
-    let listener = capacity_boundary(&harness);
+    let (listener, socket, _socket_dir) = capacity_boundary(&harness);
     let mut command = harness.command();
     command
         .env("ORACLE_MODE", "capacity-always")
         .env("CODEX_LANE_TEST_CLOCK", "0")
         .env("CODEX_LANE_TEST_BOUNDARY", "capacity-before-retry")
-        .env(
-            "CODEX_LANE_TEST_BOUNDARY_SOCKET",
-            harness.root().file_name().expect("fixture name"),
-        )
+        .env("CODEX_LANE_TEST_BOUNDARY_SOCKET", socket)
         .args(["-t600", "saved duty"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -3637,10 +3640,13 @@ fn codex_a_driver_asked_to_stop_takes_its_child_with_it() {
     assert_eq!(result.status.code(), Some(1));
     let expected = b"RUN-REPORT lane=lane exit=1 wall=Ns budget=10s verdict=FAILED dir=$RUN_DIR cause=driver-signal-SIGTERM model=fixture-model\n";
     assert_eq!(normalize(&harness, &run_dir, &result.stdout), expected);
+    #[cfg(target_os = "linux")]
     assert!(
         !Path::new("/proc").join(child.to_string()).exists(),
         "child pid {child} outlived the driver it was spawned by"
     );
+    #[cfg(target_os = "macos")]
+    assert_group_gone(child);
     assert!(!run_dir.join("kill-evidence.txt").exists());
 }
 
@@ -4698,4 +4704,45 @@ fn codex_session_ends_with_driver() {
         .expect("arm client");
         client_stop::exercise(&launch, action);
     }
+}
+
+#[cfg(target_os = "macos")]
+fn assert_group_gone(pid: u32) {
+    use nix::{errno::Errno, sys::signal::killpg, unistd::Pid};
+    let group = Pid::from_raw(i32::try_from(pid).expect("positive child"));
+    let start = Instant::now();
+    loop {
+        if killpg(group, None) == Err(Errno::ESRCH) {
+            return;
+        }
+        if start.elapsed() >= Duration::from_secs(5) {
+            let _cleanup = killpg(group, nix::sys::signal::Signal::SIGKILL);
+            panic!("private group {pid} survived driver exit");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn darwin_watcher_stops_the_group_after_abrupt_driver_death() {
+    use nix::unistd::{Pid, getpgid};
+    let harness = Harness::new("driver-death");
+    let child_record = harness.root().join("child-pid");
+    let mut command = harness.command();
+    let mut driver = command
+        .env("ORACLE_MODE", "hang")
+        .env("ORACLE_PID", &child_record)
+        .env("CODEX_LANE_TEST_CLOCK", "0")
+        .args(["-t60", "observe stop"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn_serialized()
+        .expect("driver starts");
+    let child = await_pid(&child_record);
+    let pid = Pid::from_raw(i32::try_from(child).expect("positive child"));
+    assert_eq!(getpgid(Some(pid)).expect("child group"), pid);
+    driver.kill().expect("kill only the fixture driver");
+    driver.wait().expect("reap driver");
+    assert_group_gone(child);
 }

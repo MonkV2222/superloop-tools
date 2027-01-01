@@ -6,9 +6,12 @@ use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+#[cfg(not(target_os = "macos"))]
 use nix::fcntl::{RenameFlags, renameat2};
 use nix::unistd::{Gid, Uid, fchown};
 use serde_json::{Value, json};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{RenameFlags, renameat2};
 
 use super::{
     LaunchRequest, admission, entry_argv_round, launch_environment, lock_mailbox,
@@ -51,18 +54,18 @@ fn thread_evidence(
                 .open(&path)
         },
         |directory| {
-            nix::fcntl::openat2(
+            crate::launch::openat2(
                 directory,
                 "events.jsonl",
-                nix::fcntl::OpenHow::new()
+                crate::launch::OpenHow::new()
                     .flags(
                         nix::fcntl::OFlag::O_RDONLY
                             | nix::fcntl::OFlag::O_CLOEXEC
                             | nix::fcntl::OFlag::O_NONBLOCK,
                     )
                     .resolve(
-                        nix::fcntl::ResolveFlag::RESOLVE_BENEATH
-                            | nix::fcntl::ResolveFlag::RESOLVE_NO_SYMLINKS,
+                        crate::launch::ResolveFlag::RESOLVE_BENEATH
+                            | crate::launch::ResolveFlag::RESOLVE_NO_SYMLINKS,
                     ),
             )
             .map(std::fs::File::from)
@@ -1034,9 +1037,9 @@ impl PreparedRoundRequest {
                 nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW,
             );
             if held.as_ref().is_ok_and(|held| {
-                named
-                    .as_ref()
-                    .is_ok_and(|named| held.dev() == named.st_dev && held.ino() == named.st_ino)
+                named.as_ref().is_ok_and(|named| {
+                    held.dev() == crate::device_number(named.st_dev) && held.ino() == named.st_ino
+                })
             }) {
                 let _removed = nix::unistd::unlinkat(
                     &directory,
@@ -2587,7 +2590,7 @@ pub(crate) mod rollback {
                 nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW,
             )
             .map_err(refusal)?;
-            if (stat.st_dev, stat.st_ino) != self.identity {
+            if (crate::device_number(stat.st_dev), stat.st_ino) != self.identity {
                 return Err(refusal("replacement retained"));
             }
             nix::unistd::unlinkat(
@@ -3314,6 +3317,8 @@ mod tests {
         recover_step_directory, round_end_reason, selected_round_model,
     };
     use crate::plan::Plan;
+    #[cfg(not(target_os = "macos"))]
+    use nix::unistd::getgroups as fixture_groups;
     use serde_json::json;
     use std::fs;
     use std::io::Write as _;
@@ -3402,6 +3407,22 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
+    #[allow(unsafe_code)]
+    fn fixture_groups() -> nix::Result<Vec<nix::unistd::Gid>> {
+        use nix::errno::Errno;
+        // SAFETY: zero requests only the number of supplementary group IDs.
+        let size = Errno::result(unsafe { libc::getgroups(0, std::ptr::null_mut()) })?;
+        if size == 0 {
+            return Ok(Vec::new());
+        }
+        let mut groups = vec![0; usize::try_from(size).map_err(|_| Errno::EINVAL)?];
+        // SAFETY: the live buffer contains exactly size writable gid_t entries.
+        let count = Errno::result(unsafe { libc::getgroups(size, groups.as_mut_ptr()) })?;
+        groups.truncate(usize::try_from(count).map_err(|_| Errno::EINVAL)?);
+        Ok(groups.into_iter().map(nix::unistd::Gid::from_raw).collect())
+    }
+
     fn client_environment_fixture() -> (tempfile::TempDir, Plan) {
         let fixture = tempfile::tempdir().expect("fixture");
         let root = fixture.path().join("runs");
@@ -3435,7 +3456,7 @@ mod tests {
         let environment = format!(
             "HOME={}\0SUPERLOOP_CLIENT_ROOT_DEV={}\0SUPERLOOP_CLIENT_ROOT_INO={}\0SUPERLOOP_CLIENT_SOCKET_NAME=.container-R.sock\0RETAINED=unchanged\0",
             plan.driver_dir.display(),
-            stat.st_dev,
+            crate::device_number(stat.st_dev),
             stat.st_ino,
         );
         fs::write(runtime.join("runtime.env"), environment).expect("saved client environment");
@@ -3677,8 +3698,14 @@ mod tests {
         let expected = String::from_utf8(before)
             .expect("environment text")
             .replace(
-                &format!("SUPERLOOP_CLIENT_ROOT_DEV={}\0", old_stat.st_dev),
-                &format!("SUPERLOOP_CLIENT_ROOT_DEV={}\0", live_stat.st_dev),
+                &format!(
+                    "SUPERLOOP_CLIENT_ROOT_DEV={}\0",
+                    crate::device_number(old_stat.st_dev)
+                ),
+                &format!(
+                    "SUPERLOOP_CLIENT_ROOT_DEV={}\0",
+                    crate::device_number(live_stat.st_dev)
+                ),
             )
             .replace(
                 &format!("SUPERLOOP_CLIENT_ROOT_INO={}\0", old_stat.st_ino),
@@ -3725,7 +3752,7 @@ mod tests {
     #[test]
     fn resume_client_environment_refuses_wrong_loop_group() {
         let owner = nix::unistd::Uid::effective().as_raw();
-        let groups = nix::unistd::getgroups().expect("fixture-supplementary-groups");
+        let groups = fixture_groups().expect("fixture-supplementary-groups");
         let group = (0..u32::MAX)
             .find(|group| {
                 *group != nix::unistd::Gid::effective().as_raw()
@@ -3766,7 +3793,7 @@ mod tests {
     #[ignore = "requires a supplementary group distinct from the primary group"]
     fn resume_client_environment_distinguishes_supplementary_group() {
         let owner = nix::unistd::Uid::effective().as_raw();
-        let group = nix::unistd::getgroups()
+        let group = fixture_groups()
             .expect("fixture-supplementary-groups")
             .into_iter()
             .find(|group| group.as_raw() != owner && *group != nix::unistd::Gid::effective())

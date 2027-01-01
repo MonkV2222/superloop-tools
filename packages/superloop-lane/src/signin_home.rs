@@ -12,10 +12,12 @@ mod repair;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write as _;
-use std::os::fd::{AsRawFd as _, OwnedFd};
-use std::os::unix::fs::{
-    DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _, symlink,
-};
+#[cfg(not(target_os = "macos"))]
+use std::os::fd::AsRawFd as _;
+use std::os::fd::OwnedFd;
+#[cfg(not(target_os = "macos"))]
+use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
@@ -205,6 +207,12 @@ impl RegistryRecord {
         json!({"path":self.path,"mode":0o600,"before":null,"after":self.bytes,"action":"write"})
     }
 
+    #[cfg(target_os = "macos")]
+    fn write(&self, owner: &Path) -> Result<()> {
+        darwin::Registry::prepare(self, owner)?.publish()
+    }
+
+    #[cfg(not(target_os = "macos"))]
     fn write(&self, owner: &Path) -> Result<()> {
         let parent = self
             .path
@@ -1035,15 +1043,368 @@ fn verification_report(settings: &Settings) -> (u8, String) {
     )
 }
 
+#[cfg(target_os = "macos")]
+mod darwin {
+    use super::{RegistryRecord, Result, StagedHome, owner_uid};
+    use nix::errno::Errno;
+    use nix::fcntl::{AtFlags, OFlag, openat, readlinkat};
+    use nix::sys::stat::{Mode, fchmod, fstat, fstatat, mkdirat};
+    use nix::unistd::{UnlinkatFlags, unlinkat};
+    use std::ffi::{OsStr, OsString};
+    use std::fs::File;
+    use std::io::Write as _;
+    use std::os::fd::{AsFd, OwnedFd};
+    use std::path::{Component, Path};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use superloop_cli_common::darwin::{RenameFlags, renameat2};
+
+    pub(super) fn check_directory(fd: &OwnedFd) -> Result<()> {
+        let stat = fstat(fd).map_err(|error| error.to_string())?;
+        if stat.st_uid != owner_uid()
+            || stat.st_mode & libc::S_IFMT != libc::S_IFDIR
+            || stat.st_mode & 0o022 != 0
+            || loop_home::custody::has_extended_acl(fd).map_err(|error| error.to_string())?
+        {
+            return Err("sign-in-parent-owner-mode-type".into());
+        }
+        Ok(())
+    }
+
+    // Validate before creating children, including when a prefix is absent.
+    pub(super) fn parent(owner: &Path, path: &Path) -> Result<OwnedFd> {
+        let relative = path
+            .strip_prefix(owner)
+            .map_err(|_| "sign-in parent outside owner home")?;
+        let mut fd = crate::home::pin_parent(owner, owner_uid()).map_err(|error| error.line())?;
+        check_directory(&fd)?;
+        for component in relative.components() {
+            let Component::Normal(name) = component else {
+                return Err("invalid sign-in parent component".into());
+            };
+            match mkdirat(&fd, name, Mode::S_IRWXU) {
+                Ok(()) | Err(Errno::EEXIST) => {}
+                Err(error) => return Err(error.to_string()),
+            }
+            fd = openat(
+                &fd,
+                name,
+                OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(|error| error.to_string())?;
+            check_directory(&fd)?;
+        }
+        Ok(fd)
+    }
+
+    fn matches(parent: &OwnedFd, name: &OsStr, held: &impl AsFd) -> bool {
+        let Ok(named) = fstatat(parent, name, AtFlags::AT_SYMLINK_NOFOLLOW) else {
+            return false;
+        };
+        fstat(held).is_ok_and(|stat| (stat.st_dev, stat.st_ino) == (named.st_dev, named.st_ino))
+    }
+
+    // Keep each created inode open to prevent inode reuse. Never recursively
+    // remove a directory or unlink an entry that we did not create.
+    pub(super) struct Entry {
+        parent: OwnedFd,
+        name: OsString,
+        object: File,
+    }
+
+    impl Entry {
+        pub(super) fn held(
+            parent: &OwnedFd,
+            name: impl AsRef<OsStr>,
+            object: &OwnedFd,
+        ) -> Result<Self> {
+            Ok(Self {
+                parent: parent.try_clone().map_err(|error| error.to_string())?,
+                name: name.as_ref().to_owned(),
+                object: File::from(object.try_clone().map_err(|error| error.to_string())?),
+            })
+        }
+
+        pub(super) fn link(
+            parent: &OwnedFd,
+            name: impl AsRef<OsStr>,
+            target: &Path,
+        ) -> Result<Self> {
+            let name = name.as_ref();
+            let held = openat(
+                parent,
+                name,
+                OFlag::from_bits_retain(libc::O_SYMLINK) | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK,
+                Mode::empty(),
+            )
+            .map_err(|error| error.to_string())?;
+            let stat = fstat(&held).map_err(|error| error.to_string())?;
+            if stat.st_mode & libc::S_IFMT != libc::S_IFLNK
+                || readlinkat(parent, name).map_err(|error| error.to_string())?
+                    != target.as_os_str()
+                || !matches(parent, name, &held)
+            {
+                return Err("sign-in staging link changed".into());
+            }
+            Self::held(parent, name, &held)
+        }
+
+        fn current(&self) -> bool {
+            matches(&self.parent, &self.name, &self.object)
+        }
+
+        fn remove(&self) {
+            let Ok(stat) = self.object.metadata() else {
+                return;
+            };
+            let flags = if stat.is_dir() {
+                UnlinkatFlags::RemoveDir
+            } else {
+                UnlinkatFlags::NoRemoveDir
+            };
+            if self.current() {
+                let _removed = unlinkat(&self.parent, self.name.as_os_str(), flags);
+            }
+        }
+    }
+
+    impl StagedHome {
+        fn current(&self) -> bool {
+            matches(&self.parent, OsStr::new(&self.name), &self.directory)
+        }
+
+        pub(super) fn check_for_publication(&self) -> Result<()> {
+            let keys = self.created.first().ok_or("sign-in staging keys absent")?;
+            // Count both held directories, then recheck every expected name
+            // against its held inode. An unknown entry must not be published.
+            let mut remaining = self.created.len();
+            for dir in [self.directory.as_fd(), keys.object.as_fd()] {
+                let mut entries = nix::dir::Dir::openat(
+                    dir,
+                    ".",
+                    OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
+                    Mode::empty(),
+                )
+                .map_err(|error| error.to_string())?;
+                for entry in entries.iter() {
+                    let entry = entry.map_err(|error| error.to_string())?;
+                    if !matches!(entry.file_name().to_bytes(), b"." | b"..") {
+                        remaining = remaining
+                            .checked_sub(1)
+                            .ok_or("unknown sign-in staging entry")?;
+                    }
+                }
+            }
+            if remaining != 0 || !self.created.iter().all(Entry::current) || !self.current() {
+                return Err("sign-in staging changed before publication".into());
+            }
+            Ok(())
+        }
+
+        pub(super) fn cleanup(&self) {
+            if !self.current() {
+                return;
+            }
+            // The first tracked entry is keys. If moved, leave its contents alone.
+            if self.created.first().is_some_and(|keys| !keys.current()) {
+                return;
+            }
+            for entry in self.created.iter().rev() {
+                entry.remove();
+            }
+            if self.current() {
+                let _removed = unlinkat(&self.parent, self.name.as_str(), UnlinkatFlags::RemoveDir);
+            }
+        }
+    }
+
+    pub(super) struct Registry {
+        temporary: Entry,
+        name: OsString,
+        published: bool,
+    }
+
+    impl Registry {
+        pub(super) fn prepare(record: &RegistryRecord, owner: &Path) -> Result<Self> {
+            let path = &record.path;
+            let name = path
+                .file_name()
+                .ok_or("registry-record: filename missing")?;
+            let directory = parent(
+                owner,
+                path.parent().ok_or("registry-record: parent missing")?,
+            )
+            .map_err(|error| format!("registry-record: {}: {error}", path.display()))?;
+            Self::stage(directory, name, &record.bytes)
+                .map_err(|error| format!("registry-record: {}: {error}", path.display()))
+        }
+
+        fn stage(directory: OwnedFd, name: &OsStr, bytes: &str) -> std::io::Result<Self> {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            match fstatat(&directory, name, AtFlags::AT_SYMLINK_NOFOLLOW) {
+                Err(Errno::ENOENT) => {}
+                Ok(_) => return Err(Errno::EEXIST.into()),
+                Err(error) => return Err(error.into()),
+            }
+            let temporary = format!(
+                ".registry.{}.{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            );
+            let mode = Mode::S_IRUSR | Mode::S_IWUSR;
+            let file = openat(
+                &directory,
+                temporary.as_str(),
+                OFlag::O_WRONLY
+                    | OFlag::O_CREAT
+                    | OFlag::O_EXCL
+                    | OFlag::O_NOFOLLOW
+                    | OFlag::O_CLOEXEC,
+                mode,
+            )?;
+            let mut registry = Self {
+                temporary: Entry {
+                    parent: directory,
+                    name: temporary.into(),
+                    object: File::from(file),
+                },
+                name: name.to_owned(),
+                published: false,
+            };
+            let file = &mut registry.temporary.object;
+            fchmod(&*file, mode)?;
+            file.write_all(bytes.as_bytes())?;
+            file.sync_all()?;
+            Ok(registry)
+        }
+
+        pub(super) fn publish(mut self) -> Result<()> {
+            let entry = &self.temporary;
+            if !entry.current() {
+                return Err("registry-record: staging file changed".into());
+            }
+            renameat2(
+                &entry.parent,
+                entry.name.as_os_str(),
+                &entry.parent,
+                self.name.as_os_str(),
+                RenameFlags::RENAME_NOREPLACE,
+            )
+            .map_err(|error| format!("registry-record: {error}"))?;
+            self.published = true;
+            Ok(())
+        }
+    }
+
+    impl Drop for Registry {
+        fn drop(&mut self) {
+            if !self.published {
+                self.temporary.remove();
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::fs;
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
+
+        /// ´test:unit:darwin-signin-registry-retains-parent-and-refuses-collisions´
+        #[test]
+        fn darwin_signin_registry_retains_parent_and_refuses_collisions() {
+            let fixture = tempfile::tempdir().unwrap();
+            let owner = fixture.path().canonicalize().unwrap();
+            fs::set_permissions(&owner, fs::Permissions::from_mode(0o700)).unwrap();
+            let rows = owner.join("registry/rows");
+            let record = RegistryRecord {
+                path: rows.join("alpha.env"),
+                bytes: "LOOP_NAME=alpha\n".into(),
+                project: String::new(),
+            };
+            let registry = Registry::prepare(&record, &owner).unwrap();
+            assert!(!record.path.exists());
+            let moved = owner.join("moved");
+            fs::rename(&rows, &moved).unwrap();
+            fs::create_dir(&rows).unwrap();
+            registry.publish().unwrap();
+            let published = moved.join("alpha.env");
+            assert_eq!(fs::read_to_string(&published).unwrap(), record.bytes);
+            assert_eq!(fs::metadata(published).unwrap().mode() & 0o7777, 0o600);
+            assert!(!record.path.exists());
+            let registry = Registry::prepare(&record, &owner).unwrap();
+            fs::write(&record.path, b"existing").unwrap();
+            assert!(registry.publish().is_err());
+            assert_eq!(fs::read(&record.path).unwrap(), b"existing");
+            assert_eq!(fs::read_dir(&rows).unwrap().count(), 1);
+            let target = owner.join("target");
+            fs::create_dir(&target).unwrap();
+            symlink(&target, owner.join("linked")).unwrap();
+            assert!(parent(&owner, &owner.join("linked/child")).is_err());
+            assert!(!target.join("child").exists());
+        }
+
+        /// ´test:unit:darwin-signin-cleanup-retains-substituted-and-unknown-entries´
+        #[test]
+        fn darwin_signin_cleanup_retains_substituted_and_unknown_entries() {
+            let fixture = tempfile::tempdir().unwrap();
+            let owner = fixture.path().canonicalize().unwrap();
+            let root = owner.join("stage");
+            let keys = root.join("keys");
+            fs::create_dir_all(&keys).unwrap();
+            let target = owner.join("source");
+            fs::write(&target, b"source").unwrap();
+            symlink(&target, keys.join("key")).unwrap();
+            symlink(&target, root.join("AGENTS.md")).unwrap();
+            let directory: OwnedFd = File::open(&root).unwrap().into();
+            let held_keys: OwnedFd = File::open(&keys).unwrap().into();
+            let created = vec![
+                Entry::held(&directory, "keys", &held_keys).unwrap(),
+                Entry::link(&held_keys, "key", &target).unwrap(),
+                Entry::link(&directory, "AGENTS.md", &target).unwrap(),
+            ];
+            let stage = StagedHome {
+                parent: File::open(&owner).unwrap().into(),
+                directory,
+                name: "stage".into(),
+                created,
+                published: false,
+            };
+            stage.check_for_publication().unwrap();
+            fs::write(root.join("other"), b"unknown").unwrap();
+            assert!(stage.check_for_publication().is_err());
+            fs::remove_file(root.join("other")).unwrap();
+            fs::remove_file(root.join("AGENTS.md")).unwrap();
+            fs::write(root.join("AGENTS.md"), b"replacement").unwrap();
+            assert!(stage.check_for_publication().is_err());
+            fs::write(root.join("other"), b"unknown").unwrap();
+            drop(stage);
+            assert!(!keys.exists());
+            assert_eq!(fs::read(root.join("AGENTS.md")).unwrap(), b"replacement");
+            assert_eq!(fs::read(root.join("other")).unwrap(), b"unknown");
+            assert_eq!(fs::read(&target).unwrap(), b"source");
+        }
+    }
+}
+
 struct StagedHome {
     parent: OwnedFd,
     directory: OwnedFd,
     name: String,
+    #[cfg(not(target_os = "macos"))]
     path: PathBuf,
+    #[cfg(target_os = "macos")]
+    created: Vec<darwin::Entry>,
+    #[cfg(target_os = "macos")]
+    published: bool,
 }
 
 fn staged_directory(parent: &OwnedFd, name: &str) -> Result<OwnedFd> {
-    use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
+    use nix::fcntl::OFlag;
+    #[cfg(not(target_os = "macos"))]
+    use nix::fcntl::{OpenHow, ResolveFlag, openat2};
+    #[cfg(target_os = "macos")]
+    use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
     let directory = openat2(
         parent,
         name,
@@ -1059,25 +1420,36 @@ fn staged_directory(parent: &OwnedFd, name: &str) -> Result<OwnedFd> {
     {
         return Err("sign-in-stage-owner-mode-type".into());
     }
+    #[cfg(target_os = "macos")]
+    darwin::check_directory(&directory)?;
     Ok(directory)
 }
 
 impl Drop for StagedHome {
     fn drop(&mut self) {
+        #[cfg(not(target_os = "macos"))]
         let _cleanup = fs::remove_dir_all(&self.path);
+        #[cfg(target_os = "macos")]
+        if !self.published {
+            self.cleanup();
+        }
     }
 }
 
 fn stage_home(settings: &Settings) -> Result<StagedHome> {
     static NEXT_STAGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let parent = settings.home.parent().ok_or("home parent missing")?;
+    #[cfg(not(target_os = "macos"))]
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(parent)
         .map_err(|error| error.to_string())?;
+    #[cfg(not(target_os = "macos"))]
     let directory = crate::pinned::open_protected(&settings.owner, parent, owner_uid())
         .map_err(|error| error.line())?;
+    #[cfg(target_os = "macos")]
+    let directory = darwin::parent(&settings.owner, parent)?;
     let metadata = nix::sys::stat::fstat(&directory).map_err(|error| error.to_string())?;
     if metadata.st_uid != owner_uid()
         || metadata.st_mode & libc::S_IFMT != libc::S_IFDIR
@@ -1095,13 +1467,19 @@ fn stage_home(settings: &Settings) -> Result<StagedHome> {
         let name = format!("codex.new.{}.{sequence}", std::process::id());
         match nix::sys::stat::mkdirat(&directory, name.as_str(), nix::sys::stat::Mode::S_IRWXU) {
             Ok(()) => {
+                #[cfg(not(target_os = "macos"))]
                 let path =
                     PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd())).join(&name);
                 return Ok(StagedHome {
                     directory: staged_directory(&directory, &name)?,
                     parent: directory,
                     name,
+                    #[cfg(not(target_os = "macos"))]
                     path,
+                    #[cfg(target_os = "macos")]
+                    created: Vec::new(),
+                    #[cfg(target_os = "macos")]
+                    published: false,
                 });
             }
             Err(nix::errno::Errno::EEXIST) => {}
@@ -1110,11 +1488,17 @@ fn stage_home(settings: &Settings) -> Result<StagedHome> {
     }
 }
 
-fn create(settings: &Settings, enrolled: bool) -> Result<String> {
+fn stage_contents(settings: &Settings) -> Result<(StagedHome, bool)> {
     let staged = stage_home(settings)?;
+    #[cfg(target_os = "macos")]
+    let mut staged = staged;
     nix::sys::stat::mkdirat(&staged.directory, "keys", nix::sys::stat::Mode::S_IRWXU)
         .map_err(|e| e.to_string())?;
     let keys = staged_directory(&staged.directory, "keys")?;
+    #[cfg(target_os = "macos")]
+    staged
+        .created
+        .push(darwin::Entry::held(&staged.directory, "keys", &keys)?);
     let mut ssh = header(settings);
     for node in &settings.nodes {
         ssh.push_str(&worker_stanza(settings, node)?);
@@ -1127,7 +1511,11 @@ fn create(settings: &Settings, enrolled: bool) -> Result<String> {
             crate::routes::known_hosts(&settings.routes),
         ),
     ] {
-        use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
+        use nix::fcntl::OFlag;
+        #[cfg(not(target_os = "macos"))]
+        use nix::fcntl::{OpenHow, ResolveFlag, openat2};
+        #[cfg(target_os = "macos")]
+        use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
         let file = openat2(
             &staged.directory,
             name,
@@ -1143,6 +1531,10 @@ fn create(settings: &Settings, enrolled: bool) -> Result<String> {
                 .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS),
         )
         .map_err(|e| e.to_string())?;
+        #[cfg(target_os = "macos")]
+        staged
+            .created
+            .push(darwin::Entry::held(&staged.directory, name, &file)?);
         nix::sys::stat::fchmod(
             &file,
             nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
@@ -1153,32 +1545,73 @@ fn create(settings: &Settings, enrolled: bool) -> Result<String> {
             .map_err(|e| e.to_string())?;
     }
     if !settings.key.as_os_str().is_empty() {
-        nix::unistd::symlinkat(
-            &settings.key,
-            &keys,
-            settings.key.file_name().ok_or("key filename missing")?,
-        )
-        .map_err(|e| e.to_string())?;
+        let name = settings.key.file_name().ok_or("key filename missing")?;
+        nix::unistd::symlinkat(&settings.key, &keys, name).map_err(|e| e.to_string())?;
+        #[cfg(target_os = "macos")]
+        staged
+            .created
+            .push(darwin::Entry::link(&keys, name, &settings.key)?);
     }
     nix::unistd::symlinkat(&settings.charter, &staged.directory, "AGENTS.md")
         .map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    staged.created.push(darwin::Entry::link(
+        &staged.directory,
+        "AGENTS.md",
+        &settings.charter,
+    )?);
     let linked = canonical_ready(settings)?;
     if linked {
         nix::unistd::symlinkat(&canonical_auth(settings), &staged.directory, "auth.json")
             .map_err(|e| e.to_string())?;
+        #[cfg(target_os = "macos")]
+        staged.created.push(darwin::Entry::link(
+            &staged.directory,
+            "auth.json",
+            &canonical_auth(settings),
+        )?);
     }
     #[cfg(debug_assertions)]
     if std::env::var_os("SUPERLOOP_SIGNIN_TEST_CREATE_FAILURE").is_some() {
         return Err("injected creation failure before publication".into());
     }
-    nix::fcntl::renameat2(
+    Ok((staged, linked))
+}
+
+fn create(settings: &Settings, enrolled: bool) -> Result<String> {
+    #[cfg(not(target_os = "macos"))]
+    use nix::fcntl as platform;
+    #[cfg(target_os = "macos")]
+    use superloop_cli_common::darwin as platform;
+
+    let (staged, linked) = stage_contents(settings)?;
+    #[cfg(target_os = "macos")]
+    let mut staged = staged;
+    #[cfg(target_os = "macos")]
+    let registry = settings
+        .record
+        .as_ref()
+        .map(|record| darwin::Registry::prepare(record, &settings.owner))
+        .transpose()?;
+    #[cfg(target_os = "macos")]
+    staged.check_for_publication()?;
+    platform::renameat2(
         &staged.parent,
         staged.name.as_str(),
         &staged.parent,
         settings.home.file_name().ok_or("home name missing")?,
-        nix::fcntl::RenameFlags::RENAME_NOREPLACE,
+        platform::RenameFlags::RENAME_NOREPLACE,
     )
     .map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    {
+        staged.published = true;
+        if let Some(record) = registry {
+            record
+                .publish()
+                .map_err(|error| format!("{error}; home already published, repeat preparation"))?;
+        }
+    }
     if !enrolled {
         let _written = writeln!(
             std::io::stderr().lock(),
@@ -1414,6 +1847,7 @@ pub fn command(args: &[String], check: bool) -> u8 {
             ));
         }
         let out = create(&settings, enrolled)?;
+        #[cfg(not(target_os = "macos"))]
         if let Some(record) = &settings.record {
             record.write(&settings.owner)?;
         }

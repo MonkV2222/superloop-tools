@@ -16,10 +16,14 @@ use std::process::{Child, Command, Stdio};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use nix::fcntl::{AtFlags, Flock, FlockArg, OFlag, OpenHow, ResolveFlag, openat2, renameat};
+use nix::fcntl::{Flock, FlockArg, OFlag, renameat};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, ResolveFlag, openat2};
 use nix::sys::stat::{SFlag, fstat};
-use nix::unistd::{Gid, Uid, fchownat};
+use nix::unistd::{Gid, Uid};
 use serde_json::{Value, json};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
 
 use crate::build::{self, executable, sha256};
 use crate::container_helper::ProcessPresence;
@@ -32,6 +36,17 @@ use crate::{load_plan, valid_run_name};
 // Fresh Podman preparation has no useful progress signal; this bounds a hang
 // without treating ordinary host-load delay as a failed launch.
 const PREPARATION_HANG_SECONDS: u64 = 600;
+
+// Open a fresh directory stream without resolving a path through /proc.
+fn held_directory(directory: &impl std::os::fd::AsFd) -> nix::Result<nix::dir::Dir> {
+    let fd = nix::fcntl::openat(
+        directory,
+        ".",
+        OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW | OFlag::O_DIRECTORY,
+        nix::sys::stat::Mode::empty(),
+    )?;
+    nix::dir::Dir::from_fd(fd)
+}
 
 /// Read the current host list for the backend bound into a protected plan.
 pub(crate) fn selected_vendor_hosts<'a>(
@@ -1627,9 +1642,9 @@ fn publish_reservation_bytes_at(
             nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW,
         );
         if held.as_ref().is_ok_and(|held| {
-            named
-                .as_ref()
-                .is_ok_and(|named| held.dev() == named.st_dev && held.ino() == named.st_ino)
+            named.as_ref().is_ok_and(|named| {
+                held.dev() == crate::device_number(named.st_dev) && held.ino() == named.st_ino
+            })
         }) {
             let _removed = nix::unistd::unlinkat(
                 &parent,
@@ -4162,6 +4177,9 @@ fn run_with_program(
     on_failure: &mut dyn FnMut(&Value),
     lane_bin: &Path,
 ) -> Result<Value, LaneError> {
+    if !request.dry_run {
+        reaping::require_launch_support()?;
+    }
     if request.round.is_some() {
         return rounds::resume_with_host_root(
             owner_home,
@@ -7120,6 +7138,7 @@ pub fn private_make(
     backend: crate::settings::BoxBackend,
     workspace_declaration: Option<(&str, &str)>,
 ) -> Result<Value, LaneError> {
+    reaping::require_launch_support()?;
     let (mut plan, settings) =
         crate::load_launch_plan(owner_home, loop_name, run, (0, 0), Some(backend))?;
     plan.select_container_program(podman)?;
@@ -7344,7 +7363,11 @@ fn pin_runtime_dir(
     Ok((root_fd, runtime_fd))
 }
 
-fn create_runtime_file(parent: &OwnedFd, name: &str, mode: u32) -> Result<fs::File, LaneError> {
+fn create_runtime_file(
+    parent: &OwnedFd,
+    name: &str,
+    mode: libc::mode_t,
+) -> Result<fs::File, LaneError> {
     nix::fcntl::openat(
         parent,
         name,
@@ -7410,7 +7433,7 @@ fn client_environment_bytes(
             .and_then(|name| name.to_str())
             .ok_or_else(|| LaneError::input("runtime-client", "client socket name is absent"))?;
         format!("HOME={}\0SUPERLOOP_CLIENT_ROOT_DEV={}\0SUPERLOOP_CLIENT_ROOT_INO={}\0SUPERLOOP_CLIENT_SOCKET_NAME={}\0",
-            driver_dir.display(), stat.st_dev, stat.st_ino, name).into_bytes()
+            driver_dir.display(), crate::device_number(stat.st_dev), stat.st_ino, name).into_bytes()
     } else {
         let file = nix::fcntl::openat(
             runtime_dir,
@@ -7437,7 +7460,7 @@ fn client_environment_bytes(
         file.take(65_537)
             .read_to_end(&mut bytes)
             .map_err(|error| LaneError::input("runtime-client", error.to_string()))?;
-        refreshed_client_environment(&bytes, stat.st_dev, stat.st_ino)?
+        refreshed_client_environment(&bytes, crate::device_number(stat.st_dev), stat.st_ino)?
     };
     Ok(bytes)
 }
@@ -7461,6 +7484,17 @@ fn publish_client_environment(
     publish_client_environment_named(runtime_dir, loop_uid, bytes, None)
 }
 
+fn set_runtime_owner(file: &File, owner: u32, group: u32) -> nix::Result<()> {
+    let owner = Some(Uid::from_raw(owner));
+    let group = Some(Gid::from_raw(group));
+    #[cfg(target_os = "macos")]
+    {
+        nix::unistd::fchown(file, owner, group)
+    }
+    #[cfg(not(target_os = "macos"))]
+    nix::unistd::fchownat(file, "", owner, group, nix::fcntl::AtFlags::AT_EMPTY_PATH)
+}
+
 fn publish_client_environment_named(
     runtime_dir: &OwnedFd,
     loop_uid: u32,
@@ -7480,14 +7514,8 @@ fn publish_client_environment_named(
     let result = (|| {
         file.write_all(bytes)
             .map_err(|error| LaneError::operation("runtime-client", error.to_string()))?;
-        fchownat(
-            &file,
-            "",
-            Some(Uid::from_raw(owner)),
-            Some(Gid::from_raw(loop_uid)),
-            AtFlags::AT_EMPTY_PATH,
-        )
-        .map_err(|error| LaneError::operation("runtime-client", error.to_string()))?;
+        set_runtime_owner(&file, owner, loop_uid)
+            .map_err(|error| LaneError::operation("runtime-client", error.to_string()))?;
         file.set_permissions(fs::Permissions::from_mode(0o440))
             .and_then(|()| file.sync_all())
             .map_err(|error| LaneError::operation("runtime-client", error.to_string()))?;
@@ -7637,6 +7665,7 @@ pub fn private_prepare_runtime(
     podman: &Path,
     custody: &crate::runtime_entry::Custody,
 ) -> Result<Value, LaneError> {
+    reaping::require_launch_support()?;
     if !nix::unistd::Uid::effective().is_root() {
         return Err(LaneError::input(
             "namespace-owner",
@@ -7797,14 +7826,8 @@ pub fn private_prepare_runtime(
         .write_all(&client_bytes)
         .and_then(|()| client_file.sync_all())
         .map_err(|error| LaneError::operation("runtime-client", error.to_string()))?;
-    fchownat(
-        &client_file,
-        "",
-        Some(Uid::from_raw(0)),
-        Some(Gid::from_raw(loop_uid)),
-        AtFlags::AT_EMPTY_PATH,
-    )
-    .map_err(|error| LaneError::operation("runtime-client", error.to_string()))?;
+    set_runtime_owner(&client_file, 0, loop_uid)
+        .map_err(|error| LaneError::operation("runtime-client", error.to_string()))?;
     client_file
         .set_permissions(fs::Permissions::from_mode(0o440))
         .map_err(|error| LaneError::operation("runtime-client", error.to_string()))?;
@@ -7880,7 +7903,7 @@ pub(crate) fn check_pins(
             & nix::sys::stat::SFlag::S_IFMT
             != nix::sys::stat::SFlag::S_IFREG
             || metadata.st_uid != owner_uid
-            || metadata.st_mode & 0o7777 != mode
+            || crate::mode_bits(metadata.st_mode) & 0o7777 != mode
         {
             return Err(LaneError::input(
                 "template-pin",

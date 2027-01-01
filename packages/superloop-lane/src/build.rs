@@ -13,7 +13,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[cfg(not(target_os = "macos"))]
 use nix::fcntl::{FcntlArg, SealFlag, fcntl};
+#[cfg(not(target_os = "macos"))]
 use nix::sys::memfd::{MFdFlags, memfd_create};
 use serde_json::{Value, json};
 
@@ -432,6 +434,7 @@ pub(crate) fn refuse_credential_image_input(path: &Path, bytes: &[u8]) -> Result
     Ok(())
 }
 
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn executable_snapshot(bytes: &[u8]) -> Result<fs::File, LaneError> {
     let fd = memfd_create("superloop-codex-snapshot", MFdFlags::MFD_ALLOW_SEALING)
         .map_err(|error| LaneError::operation("build-snapshot", error.to_string()))?;
@@ -445,6 +448,14 @@ pub(crate) fn executable_snapshot(bytes: &[u8]) -> Result<fs::File, LaneError> {
     fcntl(&file, FcntlArg::F_ADD_SEALS(seals))
         .map_err(|error| LaneError::operation("build-snapshot", error.to_string()))?;
     Ok(file)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn executable_snapshot(_bytes: &[u8]) -> Result<fs::File, LaneError> {
+    Err(LaneError::input(
+        "build-snapshot",
+        "sealed executable snapshots require Linux memfd in the guest",
+    ))
 }
 
 #[derive(Clone)]
@@ -755,6 +766,10 @@ impl LiveChild {
         let Ok(group) = i32::try_from(pid) else {
             return false;
         };
+        #[cfg(target_os = "macos")]
+        let absent = nix::sys::signal::kill(nix::unistd::Pid::from_raw(group), None)
+            == Err(nix::errno::Errno::ESRCH);
+        #[cfg(not(target_os = "macos"))]
         let absent = std::fs::symlink_metadata(format!("/proc/{pid}"))
             .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
         absent
@@ -778,6 +793,9 @@ fn run_child_with_end(
     end: &mut ChildEnd,
 ) -> Result<ChildResult, LaneError> {
     *end = ChildEnd::default();
+    if !spec.private_extra_fds.is_empty() || spec.capabilities.is_some() {
+        crate::home::require_namespace("verified-prefix")?;
+    }
     // The version probe executes an inherited, measured descriptor. Every pathname
     // program is checked again at the point where the owner starts it.
     if spec.inherited_fd.is_none() {
@@ -1739,6 +1757,7 @@ fn run_inner(
     request: &BuildRequest,
     pinned: Option<(&Value, &Value)>,
 ) -> Result<Value, LaneError> {
+    crate::home::require_namespace("build-image")?;
     let repair = pinned.is_some();
     let began = Instant::now();
     loop_home::validate_name(&request.loop_name)
@@ -2473,8 +2492,8 @@ mod tests {
     }
 
     use super::{
-        BuildRequest, CODEX_EXEC_OPTIONS, ChildSpec, check_exec_probe, checked_output, child,
-        codex_image_program, executable_snapshot, hash_bytes, hash_spec, parsed_image_id, run,
+        BuildRequest, CODEX_EXEC_OPTIONS, ChildSpec, check_exec_probe, child, codex_image_program,
+        executable_snapshot, hash_bytes, hash_spec, parsed_image_id, run,
         run_checked_with_private_launch, run_child, run_child_with_log, run_child_with_start,
         run_repair, sha256, source_bytes, standalone_codex,
     };
@@ -2489,6 +2508,20 @@ mod tests {
     use std::sync::{Arc, Mutex, mpsc};
     use std::time::{Duration, Instant};
     use tempfile::TempDir;
+
+    #[cfg(target_os = "macos")]
+    const TEST_BASH: &str = "/bin/bash";
+    #[cfg(not(target_os = "macos"))]
+    const TEST_BASH: &str = "/usr/bin/bash";
+    #[cfg(target_os = "macos")]
+    const TEST_SLEEP: &str = "/bin/sleep 600";
+    #[cfg(not(target_os = "macos"))]
+    const TEST_SLEEP: &str = "sleep infinity";
+
+    #[cfg(target_os = "macos")]
+    const TEST_FDS: &str = "/dev/fd";
+    #[cfg(not(target_os = "macos"))]
+    const TEST_FDS: &str = "/proc/self/fd";
 
     fn executable(path: &std::path::Path, body: &str) {
         crate::fixture_exec::write_executable(path, format!("#!/bin/sh\n{body}\n").as_bytes())
@@ -2557,7 +2590,7 @@ mod tests {
         let listener_fd = spec.private_extra_fds[0].as_raw_fd();
         assert!(directory_fd >= 5 && listener_fd >= 5);
         let check = format!(
-            "test ! -e /proc/self/fd/{directory_fd} && test ! -e /proc/self/fd/{listener_fd}"
+            "test -d {TEST_FDS} && test ! -e {TEST_FDS}/{directory_fd} && test ! -e {TEST_FDS}/{listener_fd}"
         );
         let status = Command::new("/bin/sh")
             .arg("-c")
@@ -2577,6 +2610,16 @@ mod tests {
             program: fs::canonicalize("/bin/sh").expect("resolve the POSIX shell"),
             argv: vec![
                 "-c".into(),
+                #[cfg(target_os = "macos")]
+                r#"test -d /dev/fd/0 || exit 1
+for fd in /dev/fd/*; do
+  test "$fd" = /dev/fd/0 && continue
+  test "$fd" -ef /dev/fd/0 && exit 1
+done
+exit 0
+"#
+                .into(),
+                #[cfg(not(target_os = "macos"))]
                 r#"test -d /proc/self/fd/0 || exit 1
 root=$(/usr/bin/stat -Lc '%d:%i' /proc/self/fd/0)
 for fd in /proc/self/fd/*; do
@@ -2682,7 +2725,9 @@ done
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join(" ");
-        let check = format!("for fd in {words}; do test ! -e /proc/self/fd/$fd || exit 1; done");
+        let check = format!(
+            "test -d {TEST_FDS} || exit 1; for fd in {words}; do test ! -e {TEST_FDS}/$fd || exit 1; done"
+        );
         let status = Command::new("/bin/sh")
             .arg("-c")
             .arg(check)
@@ -2778,9 +2823,19 @@ done
             &runs,
             &runs_fd,
             Some((&letters, &letter_fd)),
-        )
-        .expect("inherited external directory descriptors");
-        assert_eq!(output, "bound\n");
+        );
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(
+            output.expect("inherited external directory descriptors"),
+            "bound\n"
+        );
+        #[cfg(target_os = "macos")]
+        assert!(
+            output
+                .expect_err("private launch requires a Linux guest")
+                .detail
+                .contains("Linux user namespace")
+        );
     }
 
     fn fixture() -> (TempDir, BuildRequest) {
@@ -3344,7 +3399,7 @@ done
             .expect("protected fixture");
         let program = temp.path().join("child");
         let spec = |seconds| ChildSpec {
-            program: PathBuf::from("/usr/bin/bash"),
+            program: PathBuf::from(TEST_BASH),
             argv: vec![program.display().to_string()],
             environment: BTreeMap::new(),
             cwd: temp.path().to_path_buf(),
@@ -3355,33 +3410,73 @@ done
             capabilities: None,
             private_extra_fds: Vec::new(),
         };
-        executable(&program, "head -c 2097153 /dev/zero");
+        #[cfg(target_os = "macos")]
+        let overflow = "/bin/dd if=/dev/zero bs=2097153 count=1";
+        #[cfg(not(target_os = "macos"))]
+        let overflow = "head -c 2097153 /dev/zero";
+        executable(&program, overflow);
         assert!(
             run_child(&spec(30), None)
                 .expect_err("stdout limit")
                 .line()
                 .contains("output limit")
         );
-        executable(&program, "head -c 2097153 /dev/zero >&2");
+        executable(&program, &format!("{overflow} >&2"));
         assert!(
             run_child(&spec(30), None)
                 .expect_err("stderr limit")
                 .line()
                 .contains("output limit")
         );
-        executable(&program, "sleep infinity");
+        executable(&program, TEST_SLEEP);
         assert!(
             run_child(&spec(1), None)
                 .expect_err("time limit")
                 .line()
                 .contains("time limit")
         );
-        executable(&program, "sleep infinity & exit 0");
+        executable(&program, &format!("{TEST_SLEEP} & exit 0"));
         exited_child_pipe_bound(spec(1));
     }
 
+    #[cfg(not(target_os = "macos"))]
+    fn observe_exit(child: nix::unistd::Pid) -> nix::Result<nix::sys::wait::WaitStatus> {
+        use nix::sys::wait::{Id, WaitPidFlag, waitid};
+        waitid(
+            Id::Pid(child),
+            WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG | WaitPidFlag::WNOWAIT,
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    #[allow(unsafe_code)]
+    fn observe_exit(child: nix::unistd::Pid) -> nix::Result<nix::sys::wait::WaitStatus> {
+        use nix::errno::Errno;
+        use nix::sys::wait::WaitStatus;
+        let id = libc::id_t::try_from(child.as_raw()).map_err(|_| Errno::EINVAL)?;
+        // SAFETY: zero is a valid empty siginfo_t. WNOHANG may leave it unchanged.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: info remains writable for the call. WNOWAIT leaves reaping to the runner.
+        let status = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                id,
+                &raw mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        Errno::result(status)?;
+        if info.si_pid == 0 {
+            Ok(WaitStatus::StillAlive)
+        } else if info.si_pid == child.as_raw() && info.si_code == libc::CLD_EXITED {
+            Ok(WaitStatus::Exited(child, info.si_status))
+        } else {
+            Err(Errno::ECHILD)
+        }
+    }
+
     fn exited_child_pipe_bound(spec: ChildSpec) {
-        use nix::sys::wait::{Id, WaitPidFlag, WaitStatus, waitid};
+        use nix::sys::wait::WaitStatus;
         use std::sync::atomic::Ordering;
         let pid = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let runner_pid = Arc::clone(&pid);
@@ -3398,11 +3493,7 @@ done
                         nix::unistd::Pid::from_raw(i32::try_from(child).expect("child PID"));
                     let bound = Instant::now() + Duration::from_secs(180);
                     loop {
-                        let status = waitid(
-                            Id::Pid(child),
-                            WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG | WaitPidFlag::WNOWAIT,
-                        )
-                        .map_err(|error| {
+                        let status = observe_exit(child).map_err(|error| {
                             crate::error::LaneError::operation("fixture", error.to_string())
                         })?;
                         if matches!(status, WaitStatus::Exited(_, 0)) {
@@ -3447,6 +3538,10 @@ done
     }
 
     /// ´test:unit:build-runner-bounds-retained-pipe-after-stop´
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "reopens a child pipe through Linux procfs"
+    )]
     #[test]
     fn build_runner_bounds_retained_pipe_after_stop() {
         let temp = TempDir::new_in(std::env::temp_dir()).expect("fixture");
@@ -3464,7 +3559,7 @@ done
             ("TEST_RELEASE".into(), release.display().to_string()),
         ]);
         let spec = ChildSpec {
-            program: PathBuf::from("/usr/bin/bash"),
+            program: PathBuf::from(TEST_BASH),
             argv: vec![script.display().to_string()],
             environment,
             cwd: temp.path().to_path_buf(),
@@ -3539,9 +3634,12 @@ done
         fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o700))
             .expect("protected fixture");
         let program = temp.path().join("child");
-        executable(&program, "printf 'before deadline\\n'; sleep infinity");
+        executable(
+            &program,
+            &format!("printf 'before deadline\\n'; {TEST_SLEEP}"),
+        );
         let spec = ChildSpec {
-            program: PathBuf::from("/usr/bin/bash"),
+            program: PathBuf::from(TEST_BASH),
             argv: vec![program.display().to_string()],
             environment: BTreeMap::new(),
             cwd: temp.path().to_path_buf(),
@@ -3605,7 +3703,16 @@ done
         );
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn darwin_refuses_unsealable_executable_snapshot() {
+        let error = executable_snapshot(b"fixture").expect_err("no unsealed fallback");
+        assert_eq!(error.kind, "build-snapshot");
+        assert!(error.detail.contains("Linux memfd"));
+    }
+
     /// ´test:unit:build-version-executes-the-measured-snapshot´
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn build_version_executes_the_measured_snapshot() {
         let temp = TempDir::new_in("/tmp").expect("fixture");
@@ -3625,7 +3732,7 @@ done
         );
         spec.inherited_fd = Some(snapshot.as_raw_fd());
         assert_eq!(
-            checked_output(&spec, None).expect("snapshot version"),
+            super::checked_output(&spec, None).expect("snapshot version"),
             "codex-cli 0.1.0\n"
         );
     }

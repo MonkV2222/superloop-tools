@@ -1380,6 +1380,10 @@ fn main() -> std::process::ExitCode {
         option_env!("SUPERLOOP_TOOLS_COMMIT"),
     );
     let raw = std::env::args_os().skip(1).collect::<Vec<_>>();
+    #[cfg(target_os = "macos")]
+    if raw.len() == 1 && raw[0] == "_darwin-session-watch" {
+        return lane_lifecycle::darwin_session::watch();
+    }
     if raw.first().is_some_and(|word| {
         word == "_codex-pool-login-private"
             || word == "_codex-pool-renew-private"
@@ -1452,6 +1456,10 @@ fn main() -> std::process::ExitCode {
             command == "check-signin-home",
         ));
     }
+    run_launch()
+}
+
+fn run_launch() -> std::process::ExitCode {
     let started = Instant::now();
     if let Err(error) = launch::reaping::announce_scope_start() {
         let _written = writeln!(

@@ -1184,6 +1184,7 @@ fn run_inner(
     install_guard: &crate::install::InstallGuard,
     checkpoint: RefreshCheckpoint,
 ) -> Result<Value, LaneError> {
+    crate::home::require_namespace("install-private")?;
     let started = Instant::now();
     install_guard.verify(&owner_home.join(".config/loops").join(loop_name), dry_run)?;
     let rows = expected_payload_rows(

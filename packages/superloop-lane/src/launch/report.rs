@@ -4,15 +4,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{Read as _, Write as _};
-use std::os::fd::{AsRawFd as _, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::path::Path;
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::OFlagExt as _;
 
 use nix::fcntl::AtFlags;
-use nix::fcntl::{OFlag, OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
+use nix::fcntl::OFlag;
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
 use nix::sys::stat::{SFlag, fstat, fstatat};
 use nix::unistd::{Uid, UnlinkatFlags, unlinkat};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
 
 use crate::{error::LaneError, home, plan::Plan, valid_run_name};
 
@@ -877,18 +883,21 @@ fn report_inventory(
     owner: u32,
 ) -> Result<ReportInventory, LaneError> {
     let mut names = BTreeSet::new();
-    for entry in std::fs::read_dir(format!("/proc/self/fd/{}", runs.as_raw_fd()))
-        .map_err(|error| rewrite_refusal(error.to_string()))?
-    {
+    let mut directory =
+        super::held_directory(runs).map_err(|error| rewrite_refusal(error.to_string()))?;
+    for entry in directory.iter() {
+        let entry = entry.map_err(|error| rewrite_refusal(error.to_string()))?;
+        let name = entry.file_name();
+        if matches!(name.to_bytes(), b"." | b"..") {
+            continue;
+        }
         if names.len() >= 65_536 {
             return Err(rewrite_refusal("runs inventory exceeds 65536 entries"));
         }
-        let entry = entry.map_err(|error| rewrite_refusal(error.to_string()))?;
-        let filename = entry
-            .file_name()
-            .into_string()
+        let filename = name
+            .to_str()
             .map_err(|_| rewrite_refusal("runs inventory name is not UTF-8"))?;
-        names.insert(filename);
+        names.insert(filename.to_owned());
     }
     let mut reports = ReportInventory::new();
     for filename in &names {

@@ -1,9 +1,13 @@
 //! Measured settlement for a reservation that lost its process identities.
 
 use super::*;
-use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
+use nix::fcntl::OFlag;
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, ResolveFlag, openat2};
 use std::os::unix::ffi::OsStrExt as _;
 use superloop_cli_common::bound_roots::{ProcessObservation, lock_holders, pid_live_from_proc};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
 
 pub(in crate::launch) fn needed(record: &Value) -> bool {
     if !matches!(

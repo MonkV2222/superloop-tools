@@ -5,8 +5,12 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use nix::errno::Errno;
-use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
+use nix::fcntl::OFlag;
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, ResolveFlag, openat2};
 use nix::sys::stat::fstat;
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
 
 use crate::error::LaneError;
 use crate::home::{pin_parent, pin_parent_beneath};
@@ -881,7 +885,9 @@ impl Settings {
                 format!("{}: {error}", parent_path.display()),
             )
         })?;
-        if parent_stat.st_mode & 0o7777 != loop_home::mail::acl::preserved_mode(&parent, 0o700) {
+        if crate::mode_bits(parent_stat.st_mode) & 0o7777
+            != loop_home::mail::acl::preserved_mode(&parent, 0o700)
+        {
             return Err(LaneError::input(
                 "settings-owner",
                 format!(

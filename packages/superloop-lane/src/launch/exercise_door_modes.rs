@@ -933,6 +933,7 @@ mod tests {
     }
 
     /// ´test:unit:door-agent-case-uses-production-handler-and-names-unmeasured-vendor´
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn door_agent_case_uses_production_handler_and_names_unmeasured_vendor() {
         if std::env::var_os("SUPERLOOP_DOOR_AGENT_ENV_CASE").is_none() {
@@ -1428,6 +1429,8 @@ mod tests {
         }
     }
 
+    // The three callers require the Linux tmpfs and protected runner contracts.
+    #[cfg(not(target_os = "macos"))]
     fn protected_agent_fixture() -> (Fixture, tempfile::TempDir) {
         // The child owns this root independently of its caller's cwd and TMPDIR.
         // Request writers sync while holding their per-home lock. Keep this small
@@ -1468,6 +1471,7 @@ mod tests {
         (fixture, executables)
     }
 
+    #[cfg(not(target_os = "macos"))]
     fn configured_agent_fixture(canonical: bool) -> (Fixture, tempfile::TempDir) {
         let (fixture, executables) = protected_agent_fixture();
         let entry = executables.path().join("configured-entry");
@@ -1512,6 +1516,7 @@ mod tests {
     }
 
     /// ´test:unit:door-agent-configured-call-refuses-absent-canonical-root´
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn door_agent_configured_call_refuses_absent_canonical_root() {
         let (fixture, _executables) = configured_agent_fixture(false);
@@ -1528,6 +1533,7 @@ mod tests {
     }
 
     /// ´test:unit:door-agent-configured-call-failure-keeps-allow-and-effort´
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn door_agent_configured_call_failure_keeps_allow_and_effort() {
         use crate::requests::{Mode, modes::ModeTarget};

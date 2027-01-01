@@ -14,8 +14,12 @@ struct BootClock;
 
 impl Clock for BootClock {
     fn now(&self) -> io::Result<Duration> {
-        let value = nix::time::clock_gettime(nix::time::ClockId::CLOCK_BOOTTIME)
-            .map_err(io::Error::other)?;
+        #[cfg(not(target_os = "macos"))]
+        let clock = nix::time::ClockId::CLOCK_BOOTTIME;
+        // On Darwin CLOCK_MONOTONIC advances during system sleep.
+        #[cfg(target_os = "macos")]
+        let clock = nix::time::ClockId::CLOCK_MONOTONIC;
+        let value = nix::time::clock_gettime(clock).map_err(io::Error::other)?;
         Ok(Duration::new(
             u64::try_from(value.tv_sec()).map_err(io::Error::other)?,
             u32::try_from(value.tv_nsec()).map_err(io::Error::other)?,

@@ -1,8 +1,8 @@
 //! Resolve an owner-side launch from the registered effective runs root.
 
-use nix::fcntl::{
-    AtFlags, OFlag, OpenHow, RenameFlags, ResolveFlag, openat2, readlinkat, renameat2,
-};
+use nix::fcntl::{AtFlags, OFlag, readlinkat};
+#[cfg(not(target_os = "macos"))]
+use nix::fcntl::{OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
 use nix::sys::stat::{Mode, SFlag, fstat, fstatat, mkdirat};
 use nix::unistd::symlinkat;
 use std::ffi::OsString;
@@ -10,6 +10,8 @@ use std::fmt::Write as _;
 use std::io::Read;
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
+use superloop_cli_common::darwin::{OpenHow, RenameFlags, ResolveFlag, openat2, renameat2};
 
 fn previous(selected: &Path) -> bool {
     selected

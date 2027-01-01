@@ -552,7 +552,11 @@ impl RequestWait {
 
 /// Observe admission locks without waiting or claiming that later arrivals are excluded.
 pub(crate) fn restart_probe(home: &Path, loop_name: &str) -> Result<Value, LaneError> {
-    use nix::fcntl::{Flock, FlockArg, OFlag, OpenHow, ResolveFlag, openat2};
+    use nix::fcntl::{Flock, FlockArg, OFlag};
+    #[cfg(not(target_os = "macos"))]
+    use nix::fcntl::{OpenHow, ResolveFlag, openat2};
+    #[cfg(target_os = "macos")]
+    use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
     let owner = nix::unistd::Uid::effective().as_raw();
     let directory =
         crate::home::pin_parent_beneath(&home.join(".config/loops").join(loop_name), home, owner)?;
@@ -868,7 +872,11 @@ impl RequestGuard {
         class: &str,
         shared: bool,
     ) -> io::Result<Option<nix::fcntl::Flock<File>>> {
-        use nix::fcntl::{Flock, FlockArg, OFlag, OpenHow, ResolveFlag, openat2};
+        use nix::fcntl::{Flock, FlockArg, OFlag};
+        #[cfg(not(target_os = "macos"))]
+        use nix::fcntl::{OpenHow, ResolveFlag, openat2};
+        #[cfg(target_os = "macos")]
+        use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
         loop_home::validate_name(&registration.loop_name).map_err(io::Error::other)?;
         let owner = nix::unistd::Uid::effective().as_raw();
         // Callers supply the registered owner home, also inside the private
@@ -2005,6 +2013,20 @@ fn request_frame_read_until(
     Ok((value, bytes))
 }
 
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub(crate) fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
+    let mut uid = 0;
+    let mut gid = 0;
+    // SAFETY: the connected socket and both output slots remain valid through the call.
+    if unsafe { libc::getpeereid(stream.as_raw_fd(), &raw mut uid, &raw mut gid) } == 0 {
+        Ok(uid)
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 #[allow(unsafe_code)]
 fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
     let mut cred = libc::ucred {
@@ -5018,7 +5040,7 @@ fn socket_group_child(
             &nix::unistd::dup(listener)
                 .map_err(|error| LaneError::operation("fixture-socket", error.to_string()))?,
             loop_uid,
-            before.st_dev,
+            crate::device_number(before.st_dev),
             before.st_ino,
             0,
             Some((0, 0, loop_uid)),
@@ -5035,7 +5057,7 @@ fn socket_group_child(
         service_word,
         "_set-socket-group".into(),
         loop_uid.to_string(),
-        before.st_dev.to_string(),
+        crate::device_number(before.st_dev).to_string(),
         before.st_ino.to_string(),
     ];
     let spec = crate::build::child(
@@ -5088,6 +5110,7 @@ fn decode_socket_group_report(
 ///
 /// Refuses malformed arguments, mismatched descriptors or a changed socket.
 pub fn run_socket_group_private(args: &[String]) -> Result<String, LaneError> {
+    crate::home::require_namespace("door-socket-private")?;
     if !nix::unistd::Uid::effective().is_root() {
         return Err(LaneError::input(
             "door-socket-private",
@@ -5176,7 +5199,7 @@ fn private_set_socket_group(
         .map_err(|error| LaneError::input("door-socket-private", error.to_string()))?
         .ok_or_else(|| LaneError::input("door-socket-private", "socket entry is absent"))?;
     if before.st_mode & libc::S_IFMT != libc::S_IFSOCK
-        || (before.st_dev, before.st_ino) != (device, inode)
+        || (crate::device_number(before.st_dev), before.st_ino) != (device, inode)
     {
         return Err(LaneError::input(
             "door-socket-private",
@@ -5204,7 +5227,7 @@ fn private_set_socket_group(
         .metadata()
         .map_err(|error| LaneError::operation("door-socket-private", error.to_string()))?
         .ok_or_else(|| LaneError::operation("door-socket-private", "socket vanished"))?;
-    if (after.st_dev, after.st_ino) != (device, inode)
+    if (crate::device_number(after.st_dev), after.st_ino) != (device, inode)
         || fixture_view.map_or(after.st_uid, |view| view.1) != namespace_owner
         || fixture_view.map_or(after.st_gid, |view| view.2) != group
         || after.st_mode & 0o7777 != 0o660
@@ -5268,6 +5291,7 @@ fn completed_door_group(generation: &Value, loop_name: &str) -> Result<u32, Lane
 ///
 /// Refuses an absent installation, unprotected path, changed socket or service failure.
 pub fn run_service(loop_name: &str) -> Result<(), LaneError> {
+    crate::home::require_namespace("door-socket")?;
     run_service_with_snapshot(loop_name, |home, name| {
         Store::open(home, name, true)?
             .publish_snapshot()
@@ -6326,9 +6350,13 @@ fn fixture_agent_call_once(
     runner_override: Option<Arc<dyn transport::Runner>>,
     agent: Option<Arc<dyn agent::AgentRunner>>,
 ) -> Result<Value, LaneError> {
-    use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
+    use nix::fcntl::OFlag;
+    #[cfg(not(target_os = "macos"))]
+    use nix::fcntl::{OpenHow, ResolveFlag, openat2};
     use nix::sys::stat::{Mode, fchmod, mkdirat};
     use std::ffi::OsString;
+    #[cfg(target_os = "macos")]
+    use superloop_cli_common::darwin::{OpenHow, ResolveFlag, openat2};
     #[cfg(test)]
     FIXTURE_ADMISSION_CLOCK.with(|slot| {
         if let Some(clock) = slot.borrow().as_ref() {
@@ -6608,6 +6636,20 @@ mod tests {
         store::{FixtureFault, Store, fixture_fault, fixture_file_cap, tests::Fixture},
         tests::waiting,
     };
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn darwin_door_observes_connected_peer_uid() {
+        let dir = tempfile::TempDir::new_in("/tmp").expect("short socket path");
+        let socket = dir.path().join("door.sock");
+        let listener = UnixListener::bind(&socket).expect("bind");
+        let _client = UnixStream::connect(&socket).expect("connect");
+        let (peer, _) = listener.accept().expect("accept");
+        assert_eq!(
+            peer_uid(&peer).expect("socket credentials"),
+            nix::unistd::Uid::effective().as_raw()
+        );
+    }
 
     /// ´test:unit:door-workspace-deadline-announces-the-ordinary-bound´
     #[test]
@@ -8154,7 +8196,7 @@ mod tests {
                 nix::unistd::dup(&directory).expect("directory duplicate"),
                 &nix::unistd::dup(&listener).expect("listener duplicate"),
                 41001,
-                stat.st_dev,
+                crate::device_number(stat.st_dev),
                 stat.st_ino,
                 0,
                 Some((caller, caller, 41001)),
@@ -8170,7 +8212,7 @@ mod tests {
         .expect("send held descriptors");
         let words = [
             "41001".to_owned(),
-            stat.st_dev.to_string(),
+            crate::device_number(stat.st_dev).to_string(),
             stat.st_ino.to_string(),
         ];
         super::socket_group_entry(&words, &child, Some((0, 0, 41001)))
@@ -8183,7 +8225,7 @@ mod tests {
             nix::unistd::dup(&directory).expect("directory duplicate"),
             &nix::unistd::dup(&listener).expect("listener duplicate"),
             41001,
-            stat.st_dev,
+            crate::device_number(stat.st_dev),
             stat.st_ino + 1,
             0,
             Some((0, 0, 41001)),
@@ -8195,7 +8237,7 @@ mod tests {
             nix::unistd::dup(&directory).expect("directory duplicate"),
             &nix::unistd::dup(&listener).expect("listener duplicate"),
             41001,
-            stat.st_dev,
+            crate::device_number(stat.st_dev),
             stat.st_ino,
             0,
             Some((0, 0, 41001)),
@@ -8207,7 +8249,7 @@ mod tests {
             nix::unistd::dup(&directory).expect("directory duplicate"),
             &directory,
             41001,
-            stat.st_dev,
+            crate::device_number(stat.st_dev),
             stat.st_ino,
             0,
             Some((0, 0, 41001)),
@@ -8225,7 +8267,7 @@ mod tests {
             nix::unistd::dup(&directory).expect("directory duplicate"),
             &nix::unistd::dup(&listener).expect("listener duplicate"),
             41001,
-            stat.st_dev,
+            crate::device_number(stat.st_dev),
             stat.st_ino,
             0,
             Some((0, 0, 41001)),
@@ -8253,7 +8295,7 @@ mod tests {
             nix::unistd::dup(&directory).expect("directory duplicate"),
             &nix::unistd::dup(&listener).expect("listener duplicate"),
             41001,
-            stat.st_dev,
+            crate::device_number(stat.st_dev),
             stat.st_ino,
             0,
             Some((0, 0, 41001)),
