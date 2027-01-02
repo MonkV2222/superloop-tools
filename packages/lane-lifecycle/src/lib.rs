@@ -5291,8 +5291,13 @@ fn run_child(
                     );
                     std::thread::sleep(std::time::Duration::from_secs(2));
                 }
-                stop_child(&mut child, backend.isolate_process_group())
-                    .map_err(|error| format!("stop {program}: {error}"))?;
+                let stopped = stop_child(&mut child, backend.isolate_process_group());
+                #[cfg(target_os = "macos")]
+                {
+                    // stop_child may already have reaped the leader.
+                    group.enabled = false;
+                }
+                stopped.map_err(|error| format!("stop {program}: {error}"))?;
                 group.finish()?;
             }
             finish_context(
@@ -5542,12 +5547,14 @@ fn stop_child(
     child: &mut Child,
     isolate_process_group: bool,
 ) -> Result<Option<ExitStatus>, String> {
-    if isolate_process_group {
-        let _ignored = nix::sys::signal::killpg(
+    let group_signal = isolate_process_group.then(|| {
+        nix::sys::signal::killpg(
             nix::unistd::Pid::from_raw(child.id().cast_signed()),
             nix::sys::signal::Signal::SIGKILL,
-        );
-    }
+        )
+    });
+    #[cfg(not(target_os = "macos"))]
+    let _ignored = group_signal;
     let kill_sent = child.kill().is_ok();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     let status = loop {
@@ -5563,6 +5570,16 @@ fn stop_child(
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     };
+    #[cfg(target_os = "macos")]
+    if let Some(Err(error)) = group_signal
+        && error != nix::errno::Errno::ESRCH
+        && nix::sys::signal::killpg(nix::unistd::Pid::from_raw(child.id().cast_signed()), None)
+            != Err(nix::errno::Errno::ESRCH)
+    {
+        // An all-zombie group can reject the signal. Only an absent group
+        // clears the error after reap. Never send another signal to that ID.
+        return Err(incomplete_group(child.id().cast_signed(), None));
+    }
     if !kill_sent {
         return Ok(Some(status));
     }
