@@ -200,8 +200,9 @@ mod workspace_stub_tests {
                     observed
                         .recv_timeout(Duration::from_secs(5))
                         .expect("door closed before request write");
-                    stream
-                        .shutdown(Shutdown::Write)
+                    // Darwin may have already closed both halves. Still
+                    // prove the write fails before reading the queued final.
+                    finish_stdin(stream)
                         .expect("force a request write failure while retaining the queued final");
                     assert_eq!(
                         std::io::Write::write(stream, b"x")
@@ -3038,6 +3039,18 @@ fn update_wait_credit(frame: &Value, credit: &std::sync::atomic::AtomicU64) -> i
     Ok(())
 }
 
+fn finish_stdin(writer: &UnixStream) -> io::Result<()> {
+    // Darwin can report a disconnected socket if the peer already closed.
+    // Only the final half-close is redundant. Local input errors still win,
+    // and the receiver must independently validate the peer's final frame.
+    match writer.shutdown(Shutdown::Write) {
+        Err(error) if cfg!(target_os = "macos") && error.raw_os_error() == Some(libc::ENOTCONN) => {
+            Ok(())
+        }
+        result => result,
+    }
+}
+
 /// Stream exact stdin while independently draining output and final status.
 ///
 /// # Errors
@@ -3250,9 +3263,17 @@ where
                     "door stdin deadline",
                 ));
             }
-            super::write_all_until(&mut writer, &buffer[..read], deadline)?;
+            super::write_all_until(&mut writer, &buffer[..read], deadline).map_err(|error| {
+                // Only a socket write can become a benign broken pipe after
+                // a validated final frame. Local reader failures stay fatal.
+                if cfg!(target_os = "macos") && error.raw_os_error() == Some(libc::ENOTCONN) {
+                    io::Error::new(io::ErrorKind::BrokenPipe, error)
+                } else {
+                    error
+                }
+            })?;
         }
-        writer.shutdown(Shutdown::Write)
+        finish_stdin(&writer)
     });
     let mut received_out = 0_usize;
     let mut received_err = preflight_stderr;
@@ -4193,6 +4214,49 @@ mod tests {
         let output = ssh_fixture_output(&mut Command::new(&script)).expect("retrying SSH fixture");
         release.join().expect("writer release");
         assert!(output.status.success());
+    }
+
+    /// ´test:unit:darwin-door-stdin-close-after-peer-eof-is-redundant´
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn darwin_door_stdin_close_after_peer_eof_is_redundant() {
+        let (mut sender, peer) = UnixStream::pair().expect("socket pair");
+        drop(peer);
+        assert_eq!(sender.read(&mut [0]).expect("peer EOF"), 0);
+        super::finish_stdin(&sender).expect("already closed");
+    }
+
+    /// ´test:unit:door-stub-keeps-local-disconnection-over-successful-final-frame´
+    #[test]
+    fn door_stub_keeps_local_disconnection_over_successful_final_frame() {
+        struct Disconnected;
+        impl io::Read for Disconnected {
+            fn read(&mut self, _buffer: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::from_raw_os_error(libc::ENOTCONN))
+            }
+        }
+        let fixture = tempfile::tempdir_in("/tmp").expect("short socket directory");
+        let socket = fixture.path().join("input.sock");
+        let listener = UnixListener::bind(&socket).expect("fixture listener");
+        let server = thread::spawn(move || {
+            let mut peer = FixtureServer::accept(&listener).expect("fixture accept");
+            let _request = fixture_request(&mut peer).expect("request");
+            let reply = json!({"schema":2,"type":"final","status":0,"reason":"door-complete",
+                "ref_check":"not-applicable","stdout_bytes":0,"stderr_bytes":0,
+                "queue_state":"no-queue","queue_wall_seconds":null,
+                "mediation_wall_seconds":0.0,"compute_wall_seconds":0.0});
+            frame_write_until(&mut peer, &reply, Instant::now() + FIXTURE_HANG)
+                .expect("success frame");
+        });
+        let result = stub_call_stream(
+            &socket,
+            &[OsString::from("door-attribution-probe")],
+            Disconnected,
+            io::sink(),
+            io::sink(),
+        );
+        server.join().expect("fixture server");
+        assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::ENOTCONN));
     }
 
     /// ´test:unit:door-stub-keeps-input-failures-over-successful-final-frame´

@@ -1750,8 +1750,26 @@ fn write_all_until(stream: &mut UnixStream, mut bytes: &[u8], deadline: Instant)
                 "door command deadline",
             ));
         }
-        stream.set_write_timeout(Some(deadline.saturating_duration_since(Instant::now())))?;
-        let written = match stream.write(bytes) {
+        let result = match stream
+            .set_write_timeout(Some(deadline.saturating_duration_since(Instant::now())))
+        {
+            Ok(()) => stream.write(bytes),
+            // As for reads, Darwin can reject a timeout change after peer
+            // close. Observe the actual socket error without blocking.
+            #[cfg(target_os = "macos")]
+            Err(error) if error.raw_os_error() == Some(libc::EINVAL) => {
+                if Instant::now() >= deadline {
+                    continue;
+                }
+                let sent = send_now(stream, bytes);
+                if matches!(&sent, Err(cause) if cause.kind() == io::ErrorKind::WouldBlock) {
+                    return Err(error);
+                }
+                sent
+            }
+            Err(error) => return Err(error),
+        };
+        let written = match result {
             Ok(written) => written,
             // Timed socket calls can return EINTR after a stop and continue.
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -1772,9 +1790,26 @@ fn frame_write_until(stream: &mut UnixStream, value: &Value, deadline: Instant) 
     frame_write_checked(stream, value, deadline, true)
 }
 
+#[allow(unsafe_code)]
+fn send_now(stream: &UnixStream, bytes: &[u8]) -> io::Result<usize> {
+    // SAFETY: the live socket and borrowed frame bytes remain valid for send.
+    // Per-call flags preserve the concurrent reader's descriptor settings.
+    let sent = unsafe {
+        libc::send(
+            stream.as_raw_fd(),
+            bytes.as_ptr().cast(),
+            bytes.len(),
+            libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
+        )
+    };
+    if sent < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    usize::try_from(sent).map_err(io::Error::other)
+}
+
 // A terminal frame gets the remaining request lifetime. Even at expiry one
 // nonblocking attempt can deliver the stop; waiting never renews the budget.
-#[allow(unsafe_code)]
 fn frame_write_final(
     stream: &mut UnixStream,
     value: &Value,
@@ -1795,40 +1830,32 @@ fn frame_write_final(
     let result = (|| {
         let mut bytes = bytes.as_slice();
         while !bytes.is_empty() {
-            // SAFETY: the live socket and borrowed frame bytes remain valid for send.
-            let sent = unsafe {
-                libc::send(
-                    stream.as_raw_fd(),
-                    bytes.as_ptr().cast(),
-                    bytes.len(),
-                    libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
-                )
-            };
-            if sent < 0 {
-                let error = io::Error::last_os_error();
-                if error.kind() == io::ErrorKind::Interrupted {
+            let sent = match send_now(stream, bytes) {
+                Ok(sent) => sent,
+                Err(error) => {
+                    if error.kind() == io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    if error.kind() != io::ErrorKind::WouldBlock {
+                        return Err(error);
+                    }
+                    let left = remaining()?;
+                    #[cfg(test)]
+                    FINAL_BLOCKED.with(|slot| {
+                        if let Some(action) = slot.borrow_mut().take() {
+                            action(left);
+                        }
+                    });
+                    if left.is_zero() || remaining()?.is_zero() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "door final lifetime expired",
+                        ));
+                    }
+                    thread::sleep(Duration::from_millis(5));
                     continue;
                 }
-                if error.kind() != io::ErrorKind::WouldBlock {
-                    return Err(error);
-                }
-                let left = remaining()?;
-                #[cfg(test)]
-                FINAL_BLOCKED.with(|slot| {
-                    if let Some(action) = slot.borrow_mut().take() {
-                        action(left);
-                    }
-                });
-                if left.is_zero() || remaining()?.is_zero() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "door final lifetime expired",
-                    ));
-                }
-                thread::sleep(Duration::from_millis(5));
-                continue;
-            }
-            let sent = usize::try_from(sent).map_err(io::Error::other)?;
+            };
             if sent == 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::WriteZero,
@@ -1927,6 +1954,25 @@ fn frame_read(stream: &mut UnixStream) -> io::Result<Value> {
     frame_read_until(stream, Instant::now() + PEER_DEADLINE)
 }
 
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn recv_queued(stream: &UnixStream, bytes: &mut [u8]) -> io::Result<usize> {
+    // SAFETY: the live socket and writable slice cover this one recv.
+    // MSG_DONTWAIT leaves the concurrent sender's descriptor flags alone.
+    let received = unsafe {
+        libc::recv(
+            stream.as_raw_fd(),
+            bytes.as_mut_ptr().cast(),
+            bytes.len(),
+            libc::MSG_DONTWAIT,
+        )
+    };
+    if received < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    usize::try_from(received).map_err(io::Error::other)
+}
+
 fn read_exact_until(
     stream: &mut UnixStream,
     mut bytes: &mut [u8],
@@ -1939,8 +1985,26 @@ fn read_exact_until(
                 "door command deadline",
             ));
         }
-        stream.set_read_timeout(Some(deadline.saturating_duration_since(Instant::now())))?;
-        let read = match stream.read(bytes) {
+        let result = match stream
+            .set_read_timeout(Some(deadline.saturating_duration_since(Instant::now())))
+        {
+            Ok(()) => stream.read(bytes),
+            // Darwin can refuse SO_RCVTIMEO after the peer closes even when
+            // the complete reply is queued. Never wait without a timeout.
+            #[cfg(target_os = "macos")]
+            Err(error) if error.raw_os_error() == Some(libc::EINVAL) => {
+                if Instant::now() >= deadline {
+                    continue;
+                }
+                let queued = recv_queued(stream, bytes);
+                if matches!(&queued, Err(cause) if cause.kind() == io::ErrorKind::WouldBlock) {
+                    return Err(error);
+                }
+                queued
+            }
+            Err(error) => return Err(error),
+        };
+        let read = match result {
             Ok(read) => read,
             // Timed socket calls can return EINTR after a stop and continue.
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -12618,6 +12682,63 @@ mod tests {
             assert_eq!(response["reason"], reason);
             assert_eq!(response["peer_uid"], peer);
             assert_eq!(client.answer(), as_sent(&response));
+        }
+    }
+
+    /// ´test:unit:door-frame-write-preserves-deadline-and-disconnect´
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn door_frame_write_preserves_deadline_and_disconnect() {
+        let (mut client, peer) = UnixStream::pair().expect("frame pair");
+        drop(peer);
+        let expired = super::write_all_until(&mut client, b"x", Instant::now()).unwrap_err();
+        assert_eq!(expired.kind(), io::ErrorKind::TimedOut);
+        let closed =
+            super::write_all_until(&mut client, b"x", Instant::now() + FIXTURE_HANG).unwrap_err();
+        assert!(
+            matches!(
+                closed.kind(),
+                io::ErrorKind::BrokenPipe
+                    | io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::NotConnected
+            ),
+            "{closed}"
+        );
+    }
+
+    /// ´test:unit:door-frame-survives-peer-close-without-renewing-deadline´
+    #[test]
+    fn door_frame_survives_peer_close_without_renewing_deadline() {
+        let (mut client, mut peer) = UnixStream::pair().expect("frame pair");
+        let reply = json!({"schema":2, "type":"final", "status":125, "reason":"refused"});
+        super::frame_write_no_drain(&mut peer, &reply).expect("queued frame");
+        drop(peer);
+        assert_eq!(
+            super::frame_read_until(&mut client, Instant::now())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::TimedOut
+        );
+        assert_eq!(super::frame_read(&mut client).expect("queued reply"), reply);
+        assert_eq!(
+            super::frame_read(&mut client).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    }
+
+    /// ´test:unit:door-frame-rejects-corruption-after-peer-close´
+    #[test]
+    fn door_frame_rejects_corruption_after_peer_close() {
+        for (length, body, expected) in [
+            (2_u32, b"{".as_slice(), io::ErrorKind::UnexpectedEof),
+            (1, b"!", io::ErrorKind::InvalidData),
+            (u32::MAX, b"", io::ErrorKind::InvalidData),
+        ] {
+            let (mut client, mut peer) = UnixStream::pair().expect("frame pair");
+            peer.write_all(&length.to_be_bytes()).expect("header");
+            peer.write_all(body).expect("partial body");
+            drop(peer);
+            assert_eq!(super::frame_read(&mut client).unwrap_err().kind(), expected);
         }
     }
 
