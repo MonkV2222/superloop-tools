@@ -26,8 +26,14 @@ fn private_reader_keeps_unverified_driver_path_literal() {
         .duration_since(UNIX_EPOCH)
         .expect("clock")
         .as_nanos();
+    // The host verifier deliberately refuses the macOS /var symlink.
+    let parent = if cfg!(target_os = "macos") {
+        "/private/tmp"
+    } else {
+        "/var/tmp"
+    };
     let fixture = Fixture(
-        PathBuf::from("/var/tmp").join(format!("worker-settings-{}-{stamp}", std::process::id())),
+        PathBuf::from(parent).join(format!("worker-settings-{}-{stamp}", std::process::id())),
     );
     fs::create_dir(&fixture.0).expect("fixture root");
     fs::set_permissions(&fixture.0, fs::Permissions::from_mode(0o700)).expect("private root");
