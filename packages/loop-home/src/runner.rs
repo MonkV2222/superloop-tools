@@ -352,9 +352,10 @@ impl ProcessRunner {
                     signals.stop_report = stop_report.map(Path::to_path_buf);
                     signals.relay = watched.is_some();
                     signals.renew_grace = renew_grace;
-                    signals.prepare(&mut command);
+                    // Finish child descriptor setup before handing over the tty.
                     request.descriptors.configure(&mut command)?;
-                    signals.wait(command.spawn()?)
+                    let child = signals.spawn(command)?;
+                    signals.wait(child)
                 })();
                 let status = result.map_err(|error: io::Error| RunError {
                     detail: error.to_string(),

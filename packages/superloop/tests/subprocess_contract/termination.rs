@@ -104,6 +104,7 @@ try:
     reaped = True
     signal.alarm(0)
     assert os.waitstatus_to_exitcode(status) == 0, status
+    assert os.tcgetpgrp(0) == entry, 'private group retained terminal after foreground resume'
     print('JOB-DONE', flush=True)
 finally:
     signal.alarm(0)
@@ -960,6 +961,7 @@ fn darwin_relay_refuses_before_launch() {
 fn darwin_runner_reads_foreground_terminal() {
     use loop_home::{CommandDescriptors, CommandSpec, IoMode, ProcessRunner, Runner as _};
     use nix::fcntl::{FcntlArg, FdFlag, fcntl};
+    use nix::sys::termios::{LocalFlags, SetArg, tcgetattr, tcsetattr};
     use nix::unistd::{getpgrp, getpid, tcgetpgrp};
 
     const CHILD: &str = "SUPERLOOP_TEST_RUNNER_TERMINAL";
@@ -967,25 +969,32 @@ fn darwin_runner_reads_foreground_terminal() {
         assert_eq!(getpgrp(), getpid(), "isolated process group");
         nix::unistd::tcsetpgrp(std::io::stdin(), getpid()).expect("claim terminal");
         assert_eq!(tcgetpgrp(std::io::stdin()).expect("foreground"), getpid());
-        let command = CommandSpec {
+        let mut command = CommandSpec {
             label: "host-terminal".into(),
-            argv: vec![
-                "/bin/sh".into(),
-                "-c".into(),
-                r#"test -t 0 && read -r answer && printf 'host-read=%s\n' "$answer""#.into(),
-            ],
+            argv: vec!["/dev/null/cannot-exec".into()],
             io: IoMode::Inherit,
             descriptors: CommandDescriptors::default(),
         };
+        let error = ProcessRunner.run(&command).expect_err("exec must fail");
+        assert_eq!(
+            error.detail,
+            std::io::Error::from_raw_os_error(libc::ENOTDIR).to_string()
+        );
+        assert_eq!(tcgetpgrp(std::io::stdin()), Ok(getpgrp()), "failed exec");
+        command.argv = vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            r#"test -t 0 && read -r answer && printf 'host-read=%s\n' "$answer""#.into(),
+        ];
         let result = ProcessRunner.run(&command).expect("host terminal command");
         assert_eq!(result.status, 0);
+        assert_eq!(tcgetpgrp(std::io::stdin()), Ok(getpgrp()), "normal exit");
         return;
     }
 
     let pty = nix::pty::openpty(None, None).expect("terminal");
     // Darwin drains queued terminal output on the last close. The fixture
     // captures stdout separately and must not leave an unread echo behind.
-    use nix::sys::termios::{LocalFlags, SetArg, tcgetattr, tcsetattr};
     let mut modes = tcgetattr(&pty.slave).expect("terminal modes");
     modes.local_flags.remove(LocalFlags::ECHO);
     tcsetattr(&pty.slave, SetArg::TCSANOW, &modes).expect("disable echo");

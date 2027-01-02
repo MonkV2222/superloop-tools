@@ -1,6 +1,7 @@
 use std::io;
 use std::io::Write as _;
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+use std::os::unix::net::UnixDatagram;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
@@ -273,14 +274,34 @@ impl Signals {
         Signal::try_from(number).map(Some).map_err(io_error)
     }
 
+    pub(super) fn spawn(&self, mut command: Command) -> io::Result<Child> {
+        let Some(owner) = self.foreground else {
+            self.prepare(&mut command, None);
+            return command.spawn();
+        };
+        // On failed exec, spawn reaps the child without returning its PID.
+        // Keep a private close-on-exec record of the attempted tty handoff.
+        let (reader, writer) = UnixDatagram::pair()?;
+        reader.set_nonblocking(true)?;
+        self.prepare(&mut command, Some((writer, owner)));
+        command
+            .spawn()
+            .map_err(|error| match restore_failed_spawn(&reader, owner) {
+                Ok(()) => error,
+                Err(cause) => io::Error::new(
+                    error.kind(),
+                    format!("{error} (restore foreground: {cause})"),
+                ),
+            })
+    }
+
     #[allow(unsafe_code)]
-    pub(super) fn prepare(&self, command: &mut Command) {
+    fn prepare(&self, command: &mut Command, handoff: Option<(UnixDatagram, Pid)>) {
         let previous = self.previous;
         let watched = self.watched;
-        let foreground = self.foreground.is_some();
         command.process_group(0);
-        // SAFETY: the post-fork callback uses only signal and terminal
-        // syscalls. It performs no allocation and touches no Rust locks.
+        // SAFETY: the post-fork callback uses signal and terminal syscalls
+        // and one fixed-size write. It neither allocates nor takes Rust locks.
         unsafe {
             command.pre_exec(move || {
                 // Undo only the asynchronous shell job's INT/QUIT artifact,
@@ -292,13 +313,25 @@ impl Signals {
                         return Err(io::Error::last_os_error());
                     }
                 }
-                if foreground {
+                if let Some((writer, owner)) = &handoff {
                     let mut blocked = SigSet::empty();
                     blocked.add(Signal::SIGTTOU);
                     pthread_sigmask(SigmaskHow::SIG_BLOCK, Some(&blocked), None)
                         .map_err(io_error)?;
-                    // The private group must still be able to read inherited stdin.
-                    if libc::tcsetpgrp(libc::STDIN_FILENO, libc::getpgrp()) < 0 {
+                    let group = libc::getpgrp();
+                    let bytes = group.to_ne_bytes();
+                    if nix::unistd::write(writer, &bytes).map_err(io_error)? != bytes.len() {
+                        return Err(io_error(nix::errno::Errno::EIO));
+                    }
+                    // The shell may have given another job the terminal.
+                    let current = libc::tcgetpgrp(libc::STDIN_FILENO);
+                    if current < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    if current != owner.as_raw() {
+                        return Err(io_error(nix::errno::Errno::EBUSY));
+                    }
+                    if libc::tcsetpgrp(libc::STDIN_FILENO, group) < 0 {
                         return Err(io::Error::last_os_error());
                     }
                 }
@@ -340,10 +373,7 @@ impl Signals {
 
     fn restore_foreground(&mut self) -> io::Result<()> {
         if let (Some(owner), Some(group)) = (self.foreground, self.child_group) {
-            let current = tcgetpgrp(io::stdin()).map_err(io_error)?;
-            if current == group || current.as_raw() == 0 {
-                set_foreground(owner)?;
-            }
+            restore_if_owned(owner, group)?;
         }
         self.child_group = None;
         Ok(())
@@ -453,8 +483,11 @@ impl Signals {
                         signal
                     };
                     killpg(getpgrp(), stop).map_err(io_error)?;
-                    if tcgetpgrp(io::stdin()).ok() == Some(getpgrp()) {
+                    let owner = getpgrp();
+                    if tcgetpgrp(io::stdin()).ok() == Some(owner) {
                         set_foreground(group)?;
+                        // The job may have started in the background.
+                        self.foreground = Some(owner);
                     }
                 }
                 killpg(group, Signal::SIGCONT).map_err(io_error)?;
@@ -600,6 +633,30 @@ fn orphaned_group() -> io::Result<bool> {
     Ok(true)
 }
 
+fn restore_failed_spawn(reader: &UnixDatagram, owner: Pid) -> io::Result<()> {
+    let mut bytes = [0; size_of::<libc::pid_t>()];
+    match reader.recv(&mut bytes) {
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+        Err(error) => return Err(error),
+        Ok(length) if length != bytes.len() => return Err(io::Error::other("short tty handoff")),
+        Ok(_) => {}
+    }
+    let group = Pid::from_raw(libc::pid_t::from_ne_bytes(bytes));
+    // The failed child has been reaped. Leave any reused or uncertain ID alone.
+    if group.as_raw() > 1 && killpg(group, None) == Err(nix::errno::Errno::ESRCH) {
+        restore_if_owned(owner, group)?;
+    }
+    Ok(())
+}
+
+fn restore_if_owned(owner: Pid, group: Pid) -> io::Result<()> {
+    let current = tcgetpgrp(io::stdin()).map_err(io_error)?;
+    if current == group || current.as_raw() == 0 {
+        set_foreground(owner)?;
+    }
+    Ok(())
+}
+
 fn set_foreground(group: Pid) -> io::Result<()> {
     let mut blocked = SigSet::empty();
     blocked.add(Signal::SIGTTOU);
@@ -673,6 +730,30 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
+    fn check_unrelated_owner(exited: Pid) {
+        let owner = getpgrp();
+        let mut job = ChildGroup::new(
+            Command::new("/bin/cat")
+                .stdin(std::process::Stdio::piped())
+                .process_group(0)
+                .spawn()
+                .expect("unrelated job"),
+        );
+        let (reader, writer) = UnixDatagram::pair().expect("handoff");
+        reader.set_nonblocking(true).expect("bounded read");
+        set_foreground(job.group).expect("give terminal to unrelated job");
+        for group in [exited, job.group] {
+            writer
+                .send(&group.as_raw().to_ne_bytes())
+                .expect("handoff record");
+            restore_failed_spawn(&reader, owner).expect("check handoff");
+            assert_eq!(tcgetpgrp(io::stdin()), Ok(job.group));
+        }
+        set_foreground(owner).expect("reclaim test terminal");
+        job.cleanup().expect("reap unrelated job");
+    }
+
     /// A malformed owner stop report fails while both a leader and a helper
     /// are running. Only the isolated test subprocess takes a controlling tty.
     /// ´test:unit:darwin-runner-error-reaps-and-restores-terminal´
@@ -742,8 +823,7 @@ mod tests {
             ])
             .arg(&marker)
             .arg(&ready);
-        signals.prepare(&mut command);
-        let child = command.spawn().expect("stopping leader");
+        let child = signals.spawn(command).expect("stopping leader");
         let leader = Pid::from_raw(child.id().cast_signed());
         let started = Instant::now();
         let error = signals.wait(child).expect_err("malformed stop report");
@@ -759,6 +839,7 @@ mod tests {
             Err(nix::errno::Errno::ECHILD),
         );
         assert_eq!(killpg(leader, None), Err(nix::errno::Errno::ESRCH));
+        check_unrelated_owner(leader);
         assert_eq!(
             nix::sys::signal::kill(Pid::from_raw(helper), None),
             Err(nix::errno::Errno::ESRCH)
@@ -835,8 +916,7 @@ mod tests {
             .arg("sh")
             .arg(&ready)
             .arg(&survived);
-        signals.prepare(&mut entered);
-        let child = entered.spawn().expect("entered client");
+        let child = signals.spawn(entered).expect("entered client");
         for _ in 0..100 {
             if ready.exists() {
                 break;
