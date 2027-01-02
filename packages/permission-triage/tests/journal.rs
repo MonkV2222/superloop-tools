@@ -783,6 +783,196 @@ fn journal_degraded_response_preserves_model_wall_time() -> Result<(), Box<dyn s
     Ok(())
 }
 
+// The Mac hook refuses nested classification. Exercise the production journal
+// from independent processes with an already validated synthetic model result.
+#[cfg(target_os = "macos")]
+mod native_journal {
+    use std::fs::{self, File, FileTimes};
+    use std::io::{self, Read as _, Write as _};
+    use std::os::fd::{AsFd as _, OwnedFd};
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    use std::os::unix::net::UnixStream;
+    use std::path::Path;
+    use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant, UNIX_EPOCH};
+
+    use permission_triage::{
+        EscalationSink as _, FastLane, HookTiming, Journal, JournalError, ModelStage, adapt_hook,
+        decode_request,
+    };
+    use serde_json::json;
+
+    use super::{
+        FixtureDirectory, hook_command, hook_reason, journal_values, request, run,
+        support::SerializedCommand as _,
+    };
+
+    const TIMEOUT: Duration = Duration::from_secs(20);
+    const COMMAND: &str = "TRIAGE_JOURNAL_WRITER_COMMAND";
+    const MARKER: &str = ".journal-writer-parent";
+    const BLOCKED: &str = "printf live-holder";
+
+    struct Writer {
+        child: Child,
+        gate: UnixStream,
+    }
+
+    impl Drop for Writer {
+        fn drop(&mut self) {
+            if !matches!(self.child.try_wait(), Ok(Some(_))) {
+                let _killed = self.child.kill();
+                let _reaped = self.child.wait();
+            }
+        }
+    }
+
+    fn rendezvous(gate: &mut UnixStream, timeout: Duration, expected: u8) -> io::Result<()> {
+        gate.set_read_timeout(Some(timeout))?;
+        let mut byte = [0];
+        gate.read_exact(&mut byte)?;
+        assert_eq!(byte, [expected]);
+        Ok(())
+    }
+
+    pub fn write_all(
+        directory: &FixtureDirectory,
+        commands: impl IntoIterator<Item = String>,
+    ) -> io::Result<()> {
+        let executable = std::env::current_exe()?;
+        fs::write(
+            directory.path().join(MARKER),
+            std::process::id().to_string(),
+        )?;
+        let mut writers = Vec::new();
+        let deadline = Instant::now() + TIMEOUT;
+        for command in commands {
+            let (gate, peer) = UnixStream::pair()?;
+            let child = Command::new(&executable)
+                .args(["--exact", "native_journal::writer", "--nocapture"])
+                .env_clear()
+                .env("TMPDIR", directory.path())
+                .env("HOME", directory.path())
+                .env(COMMAND, command)
+                .current_dir(directory.path())
+                .stdin(OwnedFd::from(peer))
+                .stdout(Stdio::null())
+                .spawn_serialized()?;
+            writers.push(Writer { child, gate });
+        }
+        // A missing child test must fail the handshake even if libtest exits zero.
+        for writer in &mut writers {
+            rendezvous(
+                &mut writer.gate,
+                deadline.saturating_duration_since(Instant::now()),
+                b'R',
+            )?;
+        }
+        for writer in &mut writers {
+            writer.gate.write_all(b"G")?;
+        }
+        for writer in &mut writers {
+            loop {
+                if let Some(status) = writer.child.try_wait()? {
+                    assert!(status.success(), "journal writer failed with {status}");
+                    break;
+                }
+                assert!(Instant::now() < deadline, "journal writer timed out");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        Ok(())
+    }
+
+    fn append(root: &Path, command: &str) -> Result<(), JournalError> {
+        let decoded = decode_request(&request(command));
+        let model = execute_command::triage::parse_hook(&json!({
+            "classification": "suspicious", "reason": "fixture", "scope": "estate"
+        }))
+        .expect("valid synthetic model response");
+        let outcome = adapt_hook(
+            &decoded,
+            Some(&FastLane::ToModel),
+            ModelStage::Result(&model),
+            HookTiming::default(),
+        );
+        let mut journal = Journal::from_state_root(root);
+        if command == BLOCKED {
+            journal.set_lock_budget(Duration::from_millis(200));
+        }
+        journal.record(outcome.escalation().expect("suspicious response escalates"))
+    }
+
+    #[test]
+    fn writer() -> Result<(), Box<dyn std::error::Error>> {
+        let Ok(command) = std::env::var(COMMAND) else {
+            let directory = FixtureDirectory::new("single-writer");
+            let root = directory.state_root();
+            fs::create_dir(&root)?;
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
+            append(&root, "printf single")?;
+            let records = journal_values(&root);
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0]["schema"], 2);
+            assert_eq!(records[0]["event"], "escalated");
+            assert_eq!(records[0]["command"], "printf single");
+            return Ok(());
+        };
+        let directory = std::env::current_dir()?;
+        assert_eq!(
+            fs::read_to_string(directory.join(MARKER))?,
+            nix::unistd::getppid().to_string()
+        );
+        let mut gate = UnixStream::from(io::stdin().as_fd().try_clone_to_owned()?);
+        gate.write_all(b"R")?;
+        rendezvous(&mut gate, TIMEOUT, b'G')?;
+        let result = append(&directory.join("local/state"), &command);
+        if command == BLOCKED {
+            assert!(matches!(result, Err(JournalError::Lock { source, .. })
+                if source.kind() == io::ErrorKind::WouldBlock));
+        } else {
+            result?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn live_holder_retains_aged_lock() -> io::Result<()> {
+        let directory = FixtureDirectory::new("live-holder");
+        let root = directory.state_root();
+        fs::create_dir(&root)?;
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
+        let lock = root.join("escalations.lock");
+        let owner = format!("{}\n", std::process::id());
+        fs::write(&lock, &owner)?;
+        fs::set_permissions(&lock, fs::Permissions::from_mode(0o600))?;
+        let holder = File::options().write(true).open(&lock)?;
+        holder.set_times(FileTimes::new().set_modified(UNIX_EPOCH))?;
+        let before = holder.metadata()?;
+        write_all(&directory, [BLOCKED.to_owned()])?;
+        let after = fs::symlink_metadata(&lock)?;
+        assert_eq!((after.dev(), after.ino()), (before.dev(), before.ino()));
+        assert_eq!(after.modified()?, before.modified()?);
+        assert_eq!(fs::read_to_string(&lock)?, owner);
+        assert_eq!(fs::read_dir(&root)?.count(), 1, "only the lock remains");
+        Ok(())
+    }
+
+    #[test]
+    fn hook_refuses_nested_classification() {
+        let directory = FixtureDirectory::new("classifier-refusal");
+        let capture = directory.path().join("capture");
+        let output = run(
+            hook_command(&capture, "suspicious", Some(&directory.state_root())),
+            &request("printf identical-process-command"),
+        );
+        assert_eq!(
+            hook_reason(&output),
+            "infrastructure-failure: model runner failed: the classifier process could not be launched; no policy judgment was made"
+        );
+        assert!(!capture.with_extension("argv").exists());
+    }
+}
+
 /// ´test:integration:sixteen-process-identical-appends-produce-distinct-event-identifiers´
 #[test]
 fn sixteen_process_identical_appends_produce_distinct_event_identifiers() {
@@ -790,23 +980,38 @@ fn sixteen_process_identical_appends_produce_distinct_event_identifiers() {
     let root = directory.state_root();
     fs::create_dir(&root).expect("shared state root is created");
     fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).expect("shared root mode is set");
-    let mut children = Vec::new();
-    for index in 0..16 {
-        children.push(spawn_hook(
-            hook_command(
-                &directory.path().join(format!("capture-{index}")),
-                "suspicious",
-                Some(&root),
-            ),
-            &request("printf identical-process-command"),
-        ));
-    }
-    for child in children {
-        let output = child.wait_with_output().expect("hook process exits");
-        assert!(hook_reason(&output).starts_with("escalation:"));
+    #[cfg(target_os = "macos")]
+    native_journal::write_all(
+        &directory,
+        (0..16).map(|_| "printf identical-process-command".to_owned()),
+    )
+    .expect("all identical writers exit");
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut children = Vec::new();
+        for index in 0..16 {
+            children.push(spawn_hook(
+                hook_command(
+                    &directory.path().join(format!("capture-{index}")),
+                    "suspicious",
+                    Some(&root),
+                ),
+                &request("printf identical-process-command"),
+            ));
+        }
+        for child in children {
+            let output = child.wait_with_output().expect("hook process exits");
+            assert!(hook_reason(&output).starts_with("escalation:"));
+        }
     }
     let records = journal_values(&root);
     assert_eq!(records.len(), 16);
+    #[cfg(target_os = "macos")]
+    assert!(
+        records
+            .iter()
+            .all(|record| record["command"] == "printf identical-process-command")
+    );
     let mut identifiers = records
         .iter()
         .map(|record| record["event_id"].as_str().expect("event id"))
@@ -834,21 +1039,29 @@ fn concurrent_processes_claim_one_stale_lock_without_losing_records()
         .set_times(FileTimes::new().set_modified(UNIX_EPOCH))?;
 
     // Every contender checks recovery on its first collision with the planted stale lock.
-    let mut children = Vec::new();
-    for index in 0..CONTENDERS {
-        children.push(spawn_hook(
-            hook_command(
-                &directory.path().join(format!("stale-capture-{index}")),
-                "suspicious",
-                Some(&root),
-            ),
-            &request(&format!("printf stale-process-{index}")),
-        ));
-    }
-    for child in children {
-        let output = child.wait_with_output()?;
-        let reason = hook_reason(&output);
-        assert!(reason.starts_with("escalation:"), "reason: {reason}");
+    #[cfg(target_os = "macos")]
+    native_journal::write_all(
+        &directory,
+        (0..CONTENDERS).map(|index| format!("printf stale-process-{index}")),
+    )?;
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut children = Vec::new();
+        for index in 0..CONTENDERS {
+            children.push(spawn_hook(
+                hook_command(
+                    &directory.path().join(format!("stale-capture-{index}")),
+                    "suspicious",
+                    Some(&root),
+                ),
+                &request(&format!("printf stale-process-{index}")),
+            ));
+        }
+        for child in children {
+            let output = child.wait_with_output()?;
+            let reason = hook_reason(&output);
+            assert!(reason.starts_with("escalation:"), "reason: {reason}");
+        }
     }
 
     let bytes = fs::read(root.join("escalations.jsonl"))?;
@@ -894,19 +1107,16 @@ fn concurrent_processes_claim_one_stale_lock_without_losing_records()
     Ok(())
 }
 
-/// ´test:integration:a-zombie-lock-holder-is-dead-for-stale-recovery´
-#[test]
-fn a_zombie_lock_holder_is_dead_for_stale_recovery() -> Result<(), Box<dyn std::error::Error>> {
-    let directory = FixtureDirectory::new("zombie-holder");
-    let root = directory.state_root();
-    fs::create_dir(&root)?;
-    fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
-    let mut zombie = Command::new("sh")
-        .args(["-c", "exit 0"])
-        .spawn_serialized()?;
-    let zombie_pid = zombie.id();
-    // Wait for the shell to exit without reaping it. The kernel event, not a short wall window,
-    // establishes the zombie state that the lock recovery must recognise.
+struct UnreapedHolder(Child);
+
+impl Drop for UnreapedHolder {
+    fn drop(&mut self) {
+        let _reaped = self.0.wait();
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn observe_zombie(zombie_pid: u32) -> Result<(), Box<dyn std::error::Error>> {
     nix::sys::wait::waitid(
         nix::sys::wait::Id::Pid(nix::unistd::Pid::from_raw(i32::try_from(zombie_pid)?)),
         nix::sys::wait::WaitPidFlag::WEXITED | nix::sys::wait::WaitPidFlag::WNOWAIT,
@@ -916,6 +1126,55 @@ fn a_zombie_lock_holder_is_dead_for_stale_recovery() -> Result<(), Box<dyn std::
         .rsplit_once(") ")
         .and_then(|(_, fields)| fields.split_whitespace().next());
     assert_eq!(state, Some("Z"), "the unreaped holder must be a zombie");
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn observe_zombie(zombie_pid: u32) -> std::io::Result<()> {
+    use nix::libc;
+
+    // SAFETY: zero is a valid empty siginfo_t.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    loop {
+        // SAFETY: info is writable and WNOWAIT leaves this child for the holder to reap.
+        let result = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                zombie_pid,
+                &raw mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        if result == 0 {
+            break;
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+    assert_eq!(info.si_pid, zombie_pid.cast_signed());
+    assert_eq!(info.si_code, libc::CLD_EXITED);
+    assert_eq!(info.si_status, 0);
+    Ok(())
+}
+
+/// ´test:integration:a-zombie-lock-holder-is-dead-for-stale-recovery´
+#[test]
+fn a_zombie_lock_holder_is_dead_for_stale_recovery() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = FixtureDirectory::new("zombie-holder");
+    let root = directory.state_root();
+    fs::create_dir(&root)?;
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
+    let mut zombie = UnreapedHolder(
+        Command::new("sh")
+            .args(["-c", "exit 0"])
+            .spawn_serialized()?,
+    );
+    let zombie_pid = zombie.0.id();
+    // Keep the observed PID waitable until the writer has checked the lock.
+    observe_zombie(zombie_pid)?;
     let lock = root.join("escalations.lock");
     fs::write(&lock, format!("{zombie_pid}\n"))?;
     fs::set_permissions(&lock, fs::Permissions::from_mode(0o600))?;
@@ -924,6 +1183,9 @@ fn a_zombie_lock_holder_is_dead_for_stale_recovery() -> Result<(), Box<dyn std::
         .open(&lock)?
         .set_times(FileTimes::new().set_modified(UNIX_EPOCH))?;
 
+    #[cfg(target_os = "macos")]
+    native_journal::write_all(&directory, ["printf zombie-recovered".to_owned()])?;
+    #[cfg(not(target_os = "macos"))]
     let output = run(
         hook_command(
             &directory.path().join("zombie-capture"),
@@ -932,8 +1194,9 @@ fn a_zombie_lock_holder_is_dead_for_stale_recovery() -> Result<(), Box<dyn std::
         ),
         &request("printf zombie-recovered"),
     );
-    zombie.wait()?;
+    assert!(zombie.0.wait()?.success());
 
+    #[cfg(not(target_os = "macos"))]
     assert!(hook_reason(&output).starts_with("escalation:"));
     assert_eq!(journal_values(&root).len(), 1);
     assert!(!lock.exists());

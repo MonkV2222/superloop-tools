@@ -134,6 +134,9 @@ pub fn read_proc_stat(pid: u32) -> io::Result<Vec<u8>> {
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 pub fn read_proc_stat(pid: u32) -> io::Result<Vec<u8>> {
+    // A default lookup omits zombies even while kill(pid, 0) succeeds.
+    // Ask for them explicitly to distinguish a dead owner from a hidden one.
+    const INCLUDE_ZOMBIES: u64 = 1;
     let target = i32::try_from(pid)
         .ok()
         .filter(|value| *value > 0)
@@ -147,7 +150,7 @@ pub fn read_proc_stat(pid: u32) -> io::Result<Vec<u8>> {
         libc::proc_pidinfo(
             target,
             libc::PROC_PIDTBSDINFO,
-            0,
+            INCLUDE_ZOMBIES,
             info.as_mut_ptr().cast(),
             size,
         )
