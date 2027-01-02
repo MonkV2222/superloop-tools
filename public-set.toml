@@ -76,6 +76,9 @@ pattern = "LICENSE-CODE"
 pattern = "LICENSE-DOCS"
 
 [[include.rows]]
+pattern = "MACOS.md"
+
+[[include.rows]]
 pattern = "README.md"
 
 [[include.rows]]
@@ -242,6 +245,27 @@ pattern = "infra/steward/tests/run.sh"
 
 [[include.rows]]
 pattern = "infra/steward/transcript-export"
+
+[[include.rows]]
+pattern = "macos/README.md"
+
+[[include.rows]]
+pattern = "macos/build.py"
+
+[[include.rows]]
+pattern = "macos/smoke.py"
+
+[[include.rows]]
+pattern = "macos/stage.py"
+
+[[include.rows]]
+pattern = "macos/test_build.py"
+
+[[include.rows]]
+pattern = "macos/test_smoke.py"
+
+[[include.rows]]
+pattern = "macos/test_stage.py"
 
 [[include.rows]]
 pattern = "meson.build"
@@ -491,6 +515,9 @@ pattern = "packages/lane-lifecycle/README.md"
 
 [[include.rows]]
 pattern = "packages/lane-lifecycle/meson.build"
+
+[[include.rows]]
+pattern = "packages/lane-lifecycle/src/darwin_session.rs"
 
 [[include.rows]]
 pattern = "packages/lane-lifecycle/src/dead_pid.rs"
@@ -776,6 +803,9 @@ pattern = "packages/loop-home/tests/reply_custody.rs"
 
 [[include.rows]]
 pattern = "packages/loop-home/tests/support/bounded.rs"
+
+[[include.rows]]
+pattern = "packages/loop-home/tests/support/reply_arguments.rs"
 
 [[include.rows]]
 pattern = "packages/permission-triage/Cargo.toml"
@@ -1684,6 +1714,9 @@ pattern = "packages/superloop-cli-common/meson.build"
 pattern = "packages/superloop-cli-common/src/bound_roots.rs"
 
 [[include.rows]]
+pattern = "packages/superloop-cli-common/src/darwin.rs"
+
+[[include.rows]]
 pattern = "packages/superloop-cli-common/src/driver_arguments.rs"
 
 [[include.rows]]
@@ -1904,6 +1937,9 @@ pattern = "packages/superloop-credential-custody/tests/support/campaign_evidence
 
 [[include.rows]]
 pattern = "packages/superloop-credential-custody/tests/support/confinement_probe.rs"
+
+[[include.rows]]
+pattern = "packages/superloop-credential-custody/tests/support/darwin_refusal.rs"
 
 [[include.rows]]
 pattern = "packages/superloop-credential-custody/tests/support/manager_native.rs"
@@ -2270,6 +2306,9 @@ pattern = "packages/superloop-install/meson.build"
 
 [[include.rows]]
 pattern = "packages/superloop-install/src/bin/superloop-install.rs"
+
+[[include.rows]]
+pattern = "packages/superloop-install/src/darwin_destinations.rs"
 
 [[include.rows]]
 pattern = "packages/superloop-install/src/lib.rs"

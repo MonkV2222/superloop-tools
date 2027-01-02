@@ -46,6 +46,8 @@ The design of an operation that can outlive a few seconds says how its caller wa
 
 ## Build · `sec:publictools:build`
 
+The [macOS host guide](MACOS.md) covers builds, checks and platform limits on Apple silicon.
+
 Start in the workspace root. Cargo 1.100 and later skip registry versions younger than seven days here. This gives people time to spot faults before macros and build scripts run on your machine. Git repositories and the compiler follow their own release schedules. An older Cargo can silently ignore the delay. Make and check the lock with current Cargo first, then copy it to the same source tree and use the last command with your older toolchain. If a dependency requires a newer rustc, upgrade Rust or make a compatible lock with ``CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo generate-lockfile`` on the current toolchain and check it before copying it.
 
 For a personal build we recommend verifying the tag signature and checking dependencies before compilation. Remove any previous lock because Cargo keeps versions it has already selected.

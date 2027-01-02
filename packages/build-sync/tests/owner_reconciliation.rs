@@ -5,7 +5,7 @@
 //!
 //! | Test | Area | Claim |
 //! |------|------|-------|
-//! | [`the_repository_owner_surface_reconciles_in_both_directions`] | owners | The declared partition attributes every live path exactly once to the 34 manifest owners and the crateless repository owner, with the declared shape exclusions and imported owners added without partitions; its 62 crate-to-crate may-cite rows equal internal path dependencies, its eleven edges to imported owners are declaration-authoritative and reach no partition of this tree, thirteen edges reach the crateless repository owner, and no imported owner receives a manifest edge. |
+//! | [`the_repository_owner_surface_reconciles_in_both_directions`] | owners | The declared partition attributes every live path exactly once to the 34 manifest owners and the crateless repository owner, with the declared shape exclusions and imported owners added without partitions; its 64 crate-to-crate may-cite rows equal internal path dependencies, its eleven edges to imported owners are declaration-authoritative and reach no partition of this tree, fourteen edges reach the crateless repository owner, and no imported owner receives a manifest edge. |
 //! | [`conditional_tables_are_host_independent`] | owners | All dependency kinds contribute across target conditions. |
 
 //! Repository owner-partition and manifest-reach integration tests.
@@ -280,9 +280,9 @@ fn add_member_edges(
 /// The declared partition attributes every live path exactly once to the
 /// 34 manifest owners and the crateless repository owner, with the declared shape
 /// exclusions and imported owners added without partitions;
-/// its 62 crate-to-crate may-cite rows equal internal path dependencies,
+/// its 64 crate-to-crate may-cite rows equal internal path dependencies,
 /// its eleven edges to imported owners are declaration-authoritative and reach no partition of this
-/// tree, thirteen edges reach the crateless repository owner, and no imported owner
+/// tree, fourteen edges reach the crateless repository owner, and no imported owner
 /// receives a manifest edge.
 ///
 /// # Panics
@@ -380,11 +380,10 @@ fn the_repository_owner_surface_reconciles_in_both_directions() {
             "SUPERLOOPGATESUBMIT".to_owned(),
             REPOSITORY_OWNER.to_owned(),
         ),
-        ("SUPERLOOPLANE".to_owned(), REPOSITORY_OWNER.to_owned()),
     ]);
     assert_eq!(repository_reach, expected_repository_reach);
     assert_eq!(
         declared_reach.len(),
-        62 + imported_reach.len() + repository_reach.len()
+        64 + imported_reach.len() + repository_reach.len()
     );
 }

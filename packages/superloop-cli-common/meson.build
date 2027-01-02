@@ -1,5 +1,6 @@
 pkg_superloop_cli_common_rust = files(
   'src/bound_roots.rs',
+  'src/darwin.rs',
   'src/driver_arguments.rs',
   'src/foreign_git.rs',
   'src/host_priority.rs',

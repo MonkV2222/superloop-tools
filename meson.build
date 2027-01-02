@@ -169,6 +169,8 @@ excluded_pattern = '(^|/)meson[.](build|options)$|^packages/[^/]+/(src/)?tests/(
 
 prose_files = files(
   'README.md',
+  'MACOS.md',
+  'macos/README.md',
   'CONTRIBUTING.md',
   'SECURITY.md',
   'CHANGELOG.md',
@@ -231,6 +233,12 @@ declaration_files = files(
   'packages/superloop-lane/Cargo.toml',
   'tests/meson-paths.in',
   'ci/test_docstring_carrier.py',
+  'macos/build.py',
+  'macos/smoke.py',
+  'macos/stage.py',
+  'macos/test_build.py',
+  'macos/test_smoke.py',
+  'macos/test_stage.py',
 )
 
 foreach path : source_paths
