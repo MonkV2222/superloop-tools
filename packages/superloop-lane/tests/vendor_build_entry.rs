@@ -3,11 +3,57 @@
 #[path = "support/vendor_fixture.rs"]
 mod vendor_fixture;
 use serde_json::{Value, json};
+#[cfg(not(target_os = "macos"))]
 use std::fs;
+#[cfg(not(target_os = "macos"))]
 use std::path::PathBuf;
+#[cfg(not(target_os = "macos"))]
 use vendor_fixture::{Fixture, file, successful};
 
+/// ´test:integration:darwin-vendor-build-refuses-before-engine´
+#[cfg(target_os = "macos")]
+#[test]
+fn darwin_vendor_build_refuses_before_engine() {
+    vendor_fixture::darwin::guest_boundary("build", "build-image");
+}
+
+/// ´test:integration:darwin-vendor-report-binds-image-and-program´
+#[cfg(target_os = "macos")]
+#[test]
+fn darwin_vendor_report_binds_image_and_program() {
+    use superloop_lane::build::{image_program_from_report, payload::check_claude_report};
+    let report = vendor_fixture::darwin::report();
+    check_claude_report(&report, true).expect("complete synthetic record");
+    assert_eq!(
+        image_program_from_report(&report).unwrap(),
+        "/usr/libexec/superloop/codex"
+    );
+    for (pointer, replacement) in [
+        ("/claude_version", Value::Null),
+        ("/claude_sha256", json!("f".repeat(64))),
+        ("/claude_image_program", json!("/different")),
+        ("/build_environment/claude_bin", json!("relative")),
+        ("/claude_exec_probe/stdout", json!("--help")),
+        ("/claude_exec_probe/required_options", json!([])),
+        ("/claude_exec_probe/image_digest", json!("different")),
+        ("/claude_runtime/image_digest", json!("different")),
+        ("/claude_runtime/libraries", json!([])),
+        ("/claude_runtime/interpreter/sha256", json!("bad")),
+    ] {
+        let mut changed = report.clone();
+        *changed.pointer_mut(pointer).expect("known field") = replacement;
+        assert!(check_claude_report(&changed, true).is_err(), "{pointer}");
+        assert!(image_program_from_report(&changed).is_err(), "{pointer}");
+    }
+    for program in [Value::Null, json!("relative"), json!("/a/../b")] {
+        let mut changed = report.clone();
+        changed["codex_image_program"] = program;
+        assert!(image_program_from_report(&changed).is_err());
+    }
+}
+
 /// ´test:integration:vendor-build-entry-preserves-rendered-codex-program´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn vendor_build_entry_preserves_rendered_codex_program() {
     let mut fixture = Fixture::new(true, false);
@@ -47,6 +93,7 @@ fn vendor_build_entry_preserves_rendered_codex_program() {
 }
 
 /// ´test:integration:vendor-build-entry-codex-claude-and-both´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn vendor_build_entry_codex_claude_and_both() {
     for (codex, claude) in [(true, false), (false, true), (true, true)] {
@@ -93,6 +140,7 @@ fn vendor_build_entry_codex_claude_and_both() {
 }
 
 /// ´test:integration:vendor-build-entry-refuses-incomplete-image-evidence´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn vendor_build_entry_refuses_incomplete_image_evidence() {
     for field in ["sha256", "version", "help", "libraries", "interpreter"] {
@@ -132,6 +180,7 @@ fn vendor_build_entry_refuses_incomplete_image_evidence() {
 }
 
 /// ´test:integration:vendor-build-entry-refuses-wrapper-and-pin-mismatch´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn vendor_build_entry_refuses_wrapper_and_pin_mismatch() {
     let mut fixture = Fixture::new(false, true);
@@ -150,6 +199,7 @@ fn vendor_build_entry_refuses_wrapper_and_pin_mismatch() {
 }
 
 /// ´test:integration:vendor-build-entry-enforces-help-bound-and-image-binding´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn vendor_build_entry_enforces_help_bound_and_image_binding() {
     let fixture = Fixture::new(false, true);
@@ -170,6 +220,7 @@ fn vendor_build_entry_enforces_help_bound_and_image_binding() {
 }
 
 /// ´test:integration:vendor-build-entry-reports-executed-claude-probe´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn vendor_build_entry_reports_executed_claude_probe() {
     let fixture = Fixture::new(false, true);
@@ -239,6 +290,7 @@ fn vendor_build_entry_reports_executed_claude_probe() {
 }
 
 /// ´test:integration:vendor-build-entry-reuses-complete-base-record´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn vendor_build_entry_reuses_complete_base_record() {
     let fixture = Fixture::new(true, false);

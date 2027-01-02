@@ -9,13 +9,95 @@ use entry::retry_busy_entry;
 mod vendor_fixture;
 
 use serde_json::{Value, json};
+#[cfg(not(target_os = "macos"))]
 use std::fs;
+#[cfg(not(target_os = "macos"))]
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+#[cfg(not(target_os = "macos"))]
+use std::path::Path;
+use std::process::Command;
+#[cfg(not(target_os = "macos"))]
+use std::process::Output;
+#[cfg(not(target_os = "macos"))]
 use superloop_lane::build::payload::{self, CODEX};
+#[cfg(not(target_os = "macos"))]
 use vendor_fixture::{Fixture, file, successful};
 
+/// ´test:integration:darwin-vendor-install-refuses-before-engine´
+#[cfg(target_os = "macos")]
+#[test]
+fn darwin_vendor_install_refuses_before_engine() {
+    vendor_fixture::darwin::guest_boundary("install", "install-private");
+}
+
+/// ´test:integration:darwin-vendor-generation-requires-complete-pins´
+#[cfg(target_os = "macos")]
+#[test]
+fn darwin_vendor_generation_requires_complete_pins() {
+    use superloop_lane::build::payload::check_claude_generation;
+    let report = vendor_fixture::darwin::report();
+    let valid = json!({
+        "image_digest":report["image_digest"],
+        "claude_sha256":report["claude_sha256"],
+        "claude_image_program":report["claude_image_program"],
+        "claude_template_dir":format!("/fixture/runner-templates/claude/{}", "b".repeat(64)),
+    });
+    check_claude_generation(&valid).expect("complete generation");
+    check_claude_generation(&json!({"codex_sha256":"a".repeat(64)})).expect("legacy generation");
+    for key in [
+        "claude_sha256",
+        "claude_image_program",
+        "claude_template_dir",
+    ] {
+        let mut partial = valid.clone();
+        partial.as_object_mut().unwrap().remove(key);
+        assert!(check_claude_generation(&partial).is_err(), "{key}");
+    }
+    for (vendor, hash) in [("codex", "b"), ("claude", "c")] {
+        let mut changed = valid.clone();
+        changed["claude_template_dir"] = json!(format!(
+            "/fixture/runner-templates/{vendor}/{}",
+            hash.repeat(64)
+        ));
+        assert!(check_claude_generation(&changed).is_err());
+    }
+}
+
+/// ´test:integration:darwin-vendor-repair-refuses-bad-image-pin´
+#[cfg(target_os = "macos")]
+#[test]
+fn darwin_vendor_repair_refuses_bad_image_pin() {
+    use vendor_fixture::darwin::{command, fixture, refused};
+    let root = fixture();
+    let home = root.path();
+    let config = home.join(".config/loops/alpha");
+    let path = config.join("image-build.json");
+    for (pin, cause) in [
+        (Value::Null, "image_digest is absent"),
+        (json!(""), "image_digest is absent"),
+        (
+            json!("sha256:bad"),
+            "pinned image ID is not a lowercase sha256 value",
+        ),
+    ] {
+        let report = json!({"schema":1,"command":"build","image_digest":pin,
+            "codex_image_program":"/usr/libexec/superloop/codex"});
+        let bytes = serde_json::to_vec(&report).unwrap();
+        vendor_fixture::file(&path, &bytes, 0o600);
+        refused(
+            &command(home, "repair")
+                .arg("--dry-run")
+                .output()
+                .expect("repair"),
+            &format!("repair-build-report: {cause}"),
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert!(!config.join("install-generation.json").exists());
+        assert!(!home.join("called").exists());
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 fn command(fixture: &Fixture, args: &[&str]) -> Output {
     let entry = fixture.root.path().join("superloop-lane");
     if !entry.exists() {
@@ -59,6 +141,7 @@ fn fixture_entry_retries_only_text_busy() {
     assert_eq!(attempts, 1);
 }
 
+#[cfg(not(target_os = "macos"))]
 fn prepare(fixture: &Fixture, worker: u32) {
     let home = fixture.root.path();
     assert_ne!(worker, 41001);
@@ -92,6 +175,7 @@ fn prepare(fixture: &Fixture, worker: u32) {
     assert_eq!(current.configures("claude"), fixture.claude);
 }
 
+#[cfg(not(target_os = "macos"))]
 fn install(fixture: &Fixture, pilot: bool) -> Output {
     let home = fixture.root.path();
     let mut args = vec!["install", "alpha", "--dry-run", "--podman-bin"];
@@ -108,6 +192,7 @@ fn install(fixture: &Fixture, pilot: bool) -> Output {
 /// # Panics
 /// Panics only if fixture setup or the public entry violates the selected-program contract.
 /// ´test:integration:vendor-install-entry-holder-uses-selected-program´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn vendor_install_entry_holder_uses_selected_program() {
     use nix::fcntl::{Flock, FlockArg};
@@ -176,6 +261,7 @@ fn vendor_install_entry_holder_uses_selected_program() {
 /// # Panics
 /// Panics only if fixture setup or the public entry violates the omitted-program contract.
 /// ´test:integration:vendor-install-entry-omitted-program-keeps-presence-unknown´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn vendor_install_entry_omitted_program_keeps_presence_unknown() {
     use nix::fcntl::{Flock, FlockArg};
@@ -233,6 +319,7 @@ fn vendor_install_entry_omitted_program_keeps_presence_unknown() {
 /// # Panics
 /// Panics only if fixture setup or repair violates the recorded-program contract.
 /// ´test:integration:vendor-repair-entry-keeps-mismatched-presence-unknown´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn vendor_repair_entry_keeps_mismatched_presence_unknown() {
     use nix::fcntl::{Flock, FlockArg};
@@ -287,6 +374,7 @@ fn vendor_repair_entry_keeps_mismatched_presence_unknown() {
 /// # Panics
 /// Panics only if fixture setup fails or an empty pinned program reaches the install preflight.
 /// ´test:integration:vendor-repair-entry-refuses-empty-pinned-program-before-preflight´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn vendor_repair_entry_refuses_empty_pinned_program_before_preflight() {
     use nix::fcntl::{Flock, FlockArg};
@@ -340,6 +428,7 @@ fn vendor_repair_entry_refuses_empty_pinned_program_before_preflight() {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn build_record(fixture: &Fixture) -> Value {
     serde_json::from_slice(
         &fs::read(
@@ -353,6 +442,7 @@ fn build_record(fixture: &Fixture) -> Value {
     .expect("record JSON")
 }
 
+#[cfg(not(target_os = "macos"))]
 fn write_record(fixture: &Fixture, record: &Value) {
     file(
         &fixture
@@ -365,6 +455,7 @@ fn write_record(fixture: &Fixture, record: &Value) {
 }
 
 /// ´test:integration:vendor-install-entry-admits-configurations-before-host-custody´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn vendor_install_entry_admits_configurations_before_host_custody() {
     for worker in [3000, 3001] {
@@ -387,6 +478,7 @@ fn vendor_install_entry_admits_configurations_before_host_custody() {
 }
 
 /// ´test:integration:vendor-install-entry-refuses-partial-or-changed-claude-evidence´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn vendor_install_entry_refuses_partial_or_changed_claude_evidence() {
     for worker in [3000, 3001] {
@@ -432,6 +524,7 @@ fn vendor_install_entry_refuses_partial_or_changed_claude_evidence() {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn restore_directories(path: &Path) {
     if path.is_dir() {
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).expect("cleanup mode");
@@ -442,6 +535,7 @@ fn restore_directories(path: &Path) {
 }
 
 /// ´test:integration:vendor-private-writer-snapshots-all-payloads-and-repeats´
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[allow(clippy::too_many_lines)]
 fn vendor_private_writer_snapshots_all_payloads_and_repeats() {
@@ -580,6 +674,7 @@ fn vendor_private_writer_snapshots_all_payloads_and_repeats() {
 }
 
 /// ´test:integration:vendor-generation-refuses-partial-and-wrong-vendor-directory´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn vendor_generation_refuses_partial_and_wrong_vendor_directory() {
     payload::check_claude_generation(
@@ -610,9 +705,11 @@ fn vendor_generation_refuses_partial_and_wrong_vendor_directory() {
     assert!(payload::check_claude_generation(&generation).is_err());
 }
 
+#[cfg(target_os = "linux")]
 fn private_entry(fixture: &Fixture, expected: Option<&str>) -> Output {
     use std::os::fd::{AsRawFd as _, OwnedFd};
     use std::os::unix::net::UnixStream;
+    use std::path::PathBuf;
     use std::process::Stdio;
     let home = fixture.root.path();
     let built = build_record(fixture);
@@ -691,6 +788,7 @@ fn private_entry(fixture: &Fixture, expected: Option<&str>) -> Output {
 }
 
 /// ´test:integration:vendor-private-entry-installs-configured-payloads-for-two-workers´
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "node account: unshare refused, no podman or newuidmap; run with --ignored in a provisioned namespace root with loop uid 41001 and worker uids 3000/3001 mapped"]
 fn vendor_private_entry_installs_configured_payloads_for_two_workers() {
@@ -780,6 +878,7 @@ fn vendor_private_entry_installs_configured_payloads_for_two_workers() {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn private_entry_counts_sign_in_repairs(fixture: &Fixture) {
     let sign_in = fixture.root.path().join(".config/loops/alpha/lanes/codex");
     assert_eq!(nix::unistd::Gid::effective().as_raw(), 0);

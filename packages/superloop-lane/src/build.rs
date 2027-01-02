@@ -1350,10 +1350,33 @@ fn hash_spec(cwd: &Path) -> ChildSpec {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn hash_preview(cwd: &Path) -> Value {
     hash_spec(cwd).preview()
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn hash_preview(_cwd: &Path) -> Value {
+    json!({"algorithm":"sha256","implementation":"in-process"})
+}
+
+#[cfg(target_os = "macos")]
+fn hash_bytes(bytes: &[u8], spec: &ChildSpec) -> Result<String, LaneError> {
+    use sha2::{Digest as _, Sha256};
+    use std::fmt::Write as _;
+    // An active private operation still requires its declared capability.
+    // Ordinary host hashing does not resolve or execute a guest program.
+    if let Some(grant) = crate::container_entry::check(&spec.program) {
+        grant?;
+    }
+    let mut digest = String::with_capacity(64);
+    for byte in Sha256::digest(bytes) {
+        write!(&mut digest, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    Ok(digest)
+}
+
+#[cfg(not(target_os = "macos"))]
 fn hash_bytes(bytes: &[u8], spec: &ChildSpec) -> Result<String, LaneError> {
     crate::pinned::owner_executable(&spec.program, nix::unistd::Uid::effective().as_raw())
         .map_err(|error| {
@@ -1403,10 +1426,7 @@ pub(crate) fn sha256_bytes(bytes: &[u8], cwd: &Path) -> Result<String, LaneError
 /// Refuses an unsafe source, an oversize file, or a failed hash command.
 pub fn sha256(path: &Path) -> Result<String, LaneError> {
     let bytes = source_bytes(path, "hash input", MAX_CODEX_BYTES, false)?;
-    hash_bytes(
-        &bytes,
-        &hash_spec(path.parent().unwrap_or_else(|| Path::new("/"))),
-    )
+    sha256_bytes(&bytes, path.parent().unwrap_or_else(|| Path::new("/")))
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), LaneError> {
@@ -2222,15 +2242,14 @@ fn run_inner(
         }
     }
     let mut hash_checks = vec![
-        json!({"input":template_path,"spec":hash_command.preview()}),
-        json!({"input":init_path,"spec":hash_command.preview()}),
+        json!({"input":template_path,"spec":hash_preview(home)}),
+        json!({"input":init_path,"spec":hash_preview(home)}),
     ];
     for vendor in &programs.vendors {
-        hash_checks.push(
-            json!({"input":programs.environment[vendor.bin_key],"spec":hash_command.preview()}),
-        );
+        hash_checks
+            .push(json!({"input":programs.environment[vendor.bin_key],"spec":hash_preview(home)}));
         if *vendor == payload::CODEX {
-            hash_checks.push(json!({"input":request.codex_host_bin,"spec":hash_command.preview()}));
+            hash_checks.push(json!({"input":request.codex_host_bin,"spec":hash_preview(home)}));
         }
     }
     let mut inputs = json!({"base_image":request.base_image,"base_sha256":request.base_image.rsplit_once("@sha256:").map(|(_, hash)| hash),"template_sha256":template_hash,"init_sha256":init_hash});
@@ -2737,6 +2756,7 @@ done
     }
 
     /// ´test:unit:hash-pin-refusal-hides-symlink-kernel-detail´
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn hash_pin_refusal_hides_symlink_kernel_detail() {
         let fixture = TempDir::new_in("/tmp").expect("fixture");
@@ -3813,6 +3833,47 @@ esac
             right_result.expect("second build")["image_digest"],
             format!("sha256:{}", "c".repeat(64))
         );
+    }
+
+    /// ´test:unit:darwin-hashes-bounded-inputs-in-process´
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn darwin_hashes_bounded_inputs_in_process() {
+        let fixture = TempDir::new().expect("digest fixture");
+        let root = fixture.path();
+        let path = root.join("source");
+        for (bytes, expected) in [
+            (
+                b"".as_slice(),
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            ),
+            (
+                b"abc".as_slice(),
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            ),
+            (
+                b"\0".as_slice(),
+                "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d",
+            ),
+        ] {
+            fs::write(&path, bytes).unwrap();
+            assert_eq!(super::sha256_bytes(bytes, root).unwrap(), expected);
+            assert_eq!(sha256(&path).unwrap(), expected);
+        }
+        assert_eq!(
+            super::hash_preview(root),
+            json!({"algorithm":"sha256","implementation":"in-process"})
+        );
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(sha256(&link).is_err());
+        assert!(sha256(root).is_err());
+        assert!(source_bytes(&path, "source", 0, false).is_err());
+        let reserved = root.join("auth.json");
+        fs::write(&reserved, b"{}").unwrap();
+        assert!(sha256(&reserved).is_err());
+        fs::write(&path, br#"{"tokens":{"access_token":"synthetic"}}"#).unwrap();
+        assert!(sha256(&path).is_err());
     }
 
     /// ´test:unit:build-stages-the-hashed-snapshot´

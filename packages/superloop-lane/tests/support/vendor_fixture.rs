@@ -1,10 +1,13 @@
 //! Vendor image fixtures enter through the production lane executable.
 
 use serde_json::{Value, json};
+#[cfg(not(target_os = "macos"))]
 use std::fmt::Write as _;
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(not(target_os = "macos"))]
+use std::path::PathBuf;
 use std::process::{Command, Output};
 
 pub fn file(path: &Path, bytes: &[u8], mode: u32) {
@@ -12,8 +15,129 @@ pub fn file(path: &Path, bytes: &[u8], mode: u32) {
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("fixture mode");
 }
 
+#[cfg(target_os = "macos")]
+pub mod darwin {
+    use super::{Command, Output, Path, Value, file, fs, json};
+    use std::os::unix::fs::PermissionsExt as _;
+    use superloop_lane::build::payload::{CLAUDE_EXEC_OPTIONS, CLAUDE_IMAGE_PROGRAM};
+
+    pub fn fixture() -> tempfile::TempDir {
+        let root = tempfile::TempDir::new_in("/private/tmp").expect("physical home");
+        let home = root.path();
+        for name in ["", ".config", ".config/loops", ".config/loops/alpha"] {
+            let path = home.join(name);
+            fs::create_dir_all(&path).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        file(
+            &home.join(".config/loops/alpha/workers.toml"),
+            b"vendor_hosts = { claude = [] }\n",
+            0o600,
+        );
+        superloop_test_support::publish_new(
+            &home.join("podman"),
+            b"#!/bin/sh\n: > \"$HOME/called\"\nexit 99\n",
+            0o700,
+        )
+        .expect("engine marker");
+        root
+    }
+
+    pub fn command(home: &Path, verb: &str) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_superloop-lane"));
+        command
+            .env_clear()
+            .env("HOME", home)
+            .env("PATH", home)
+            .current_dir(home)
+            .args([verb, "alpha"]);
+        command
+    }
+
+    pub fn refused(output: &Output, cause: &str) {
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let diagnostic = std::str::from_utf8(&output.stderr).unwrap();
+        let (detail, wall) = diagnostic
+            .trim_end()
+            .rsplit_once(" wall_seconds=")
+            .expect("timed refusal");
+        assert_eq!(detail, cause);
+        assert!(wall.parse::<f64>().unwrap() >= 0.0);
+    }
+
+    pub fn guest_boundary(verb: &str, operation: &str) {
+        let root = fixture();
+        let home = root.path();
+        let config = home.join(".config/loops/alpha");
+        let settings = config.join("workers.toml");
+        let before = fs::read(&settings).unwrap();
+        for preview in [true, false] {
+            let mut invocation = command(home, verb);
+            invocation.arg("--podman-bin").arg(home.join("podman"));
+            if verb == "build" {
+                invocation
+                    .arg("--claude-bin")
+                    .arg(home.join("absent"))
+                    .args([
+                        "--claude-version",
+                        "0.1.0",
+                        "--claude-source",
+                        "https://fixture.invalid/claude",
+                        "--claude-sha256",
+                        &"a".repeat(64),
+                        "--base-image",
+                        &format!("fixture.invalid/base@sha256:{}", "b".repeat(64)),
+                    ]);
+            } else {
+                invocation.arg("--proxy-bin").arg(home.join("absent"));
+            }
+            if preview {
+                invocation.arg("--dry-run");
+            }
+            refused(
+                &invocation.output().expect("vendor command"),
+                &format!(
+                    "{operation}: this operation requires a Linux user namespace in the guest"
+                ),
+            );
+            assert_eq!(fs::read(&settings).unwrap(), before);
+            assert_eq!(fs::read_dir(&config).unwrap().count(), 1);
+            assert_eq!(fs::read_dir(home).unwrap().count(), 2);
+            assert!(!home.join("called").exists());
+            assert!(!config.join("image-build.json").exists());
+            assert!(!config.join("install-generation.json").exists());
+        }
+    }
+
+    // Schema fixtures only. No executable image is built or admitted here.
+    pub fn report() -> Value {
+        let image = format!("sha256:{}", "b".repeat(64));
+        let hash = "a".repeat(64);
+        let help = format!(
+            "{}\nstream-json bypassPermissions acceptEdits plan\n",
+            CLAUDE_EXEC_OPTIONS.join("\n")
+        );
+        json!({
+            "schema":1, "command":"build", "image_digest":image,
+            "codex_image_program":"/usr/libexec/superloop/codex",
+            "claude_version":"0.1.0", "claude_sha256":hash,
+            "claude_source":"https://fixture.invalid/claude",
+            "claude_image_program":CLAUDE_IMAGE_PROGRAM,
+            "build_environment":{"claude_bin":"/fixture/claude"},
+            "claude_runtime":{"image_digest":image,
+                "interpreter":{"path":"/lib64/ld-linux.so","sha256":"c".repeat(64)},
+                "libraries":[{"path":"/lib64/libc.so.6","sha256":"d".repeat(64)}]},
+            "claude_exec_probe":{"argv":["--help"],"stdout":help,
+                "required_options":CLAUDE_EXEC_OPTIONS,"claude_sha256":hash,
+                "image_digest":image,"companions":[]}
+        })
+    }
+}
+
 // A static x86-64 fixture emits version at argc=2 and help at argc=3. It has
 // no interpreter, libraries, shell or host installation dependency.
+#[cfg(not(target_os = "macos"))]
 fn codex_program() -> Vec<u8> {
     let mut bytes = vec![0_u8; 120];
     bytes[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
@@ -57,6 +181,7 @@ fn codex_program() -> Vec<u8> {
     bytes
 }
 
+#[cfg(not(target_os = "macos"))]
 pub struct Fixture {
     pub root: tempfile::TempDir,
     pub codex: bool,
@@ -65,6 +190,7 @@ pub struct Fixture {
     pub template: PathBuf,
 }
 
+#[cfg(not(target_os = "macos"))]
 impl Fixture {
     pub fn new(codex: bool, claude: bool) -> Self {
         let root = tempfile::TempDir::new_in("/tmp").expect("small protected program fixture");
@@ -211,6 +337,7 @@ else:
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 pub fn successful(output: &Output) -> Value {
     assert!(
         output.status.success(),
