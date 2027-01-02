@@ -11,6 +11,8 @@ pub struct Child {
     finished: bool,
 }
 
+/// # Errors
+/// Returns the launch or nonblocking pipe setup error.
 pub fn spawn(command: &mut Command, name: &str, limit: Duration) -> Result<Child, String> {
     let mut process = command
         .process_group(0)
@@ -46,6 +48,8 @@ pub fn spawn(command: &mut Command, name: &str, limit: Duration) -> Result<Child
     })
 }
 
+/// # Errors
+/// Returns a launch, output, wait or deadline error.
 pub fn output(command: &mut Command, name: &str, limit: Duration) -> Result<Output, String> {
     // Output never gives the child input: a configured stdin is replaced by the null device.
     spawn(command.stdin(Stdio::null()), name, limit)?.wait()
@@ -77,6 +81,8 @@ fn drain<R: std::io::Read>(pipe: &mut Option<R>, bytes: &mut Vec<u8>) -> Result<
 }
 
 impl Child {
+    /// # Errors
+    /// Returns an output, wait or deadline error.
     pub fn wait(mut self) -> Result<Output, String> {
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         loop {
@@ -157,6 +163,8 @@ impl Drop for Child {
     }
 }
 
+/// # Panics
+/// Panics on cleanup failure unless already unwinding.
 pub fn cleanup_failure(path: &std::path::Path, error: &str) {
     let _reported = writeln!(
         std::io::stderr().lock(),
@@ -167,7 +175,11 @@ pub fn cleanup_failure(path: &std::path::Path, error: &str) {
 }
 
 pub trait CommandOutput {
+    /// # Errors
+    /// Returns the same errors as [`output`].
     fn fixture_output(&mut self, name: &str, limit: Duration) -> Result<Output, String>;
+    /// # Errors
+    /// Returns the same errors as [`spawn`].
     fn fixture_spawn(&mut self, name: &str, limit: Duration) -> Result<Child, String>;
 }
 impl CommandOutput for Command {
@@ -268,12 +280,12 @@ mod tests {
         }
         let mut command =
             Command::new(std::env::current_exe().expect("bounded fixture executable"));
+        // This helper is shared by the library and integration targets.
+        // Libtest omits the crate component from its exact test names.
+        let (_, module) = module_path!().split_once("::").expect("nested test module");
         command
-            .args([
-                "mail::directory::tests::bounded::tests::cleanup_failure_is_visible",
-                "--exact",
-                "--nocapture",
-            ])
+            .arg(format!("{module}::cleanup_failure_is_visible"))
+            .args(["--exact", "--nocapture"])
             .env(PHASE, "1");
         let output = output(&mut command, "cleanup refusal", Duration::from_secs(10))
             .expect("bounded cleanup refusal");

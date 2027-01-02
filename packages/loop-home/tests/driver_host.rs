@@ -13,6 +13,22 @@ use serde_json::Value;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(not(target_os = "macos"))]
+const CHECK_SESSION: &str = r#"
+    read -r pid comm state parent group sid rest < /proc/$$/stat
+    test "$sid" = "$$" || exit 96
+    cat "$WAIT_FILE" > "$WAIT_COPY" || exit 98
+"#;
+
+// Keep this exact process alive while the test reads its kernel session ID.
+// The socket closes if the test fails before releasing the driver.
+#[cfg(target_os = "macos")]
+const CHECK_SESSION: &str = r#"
+    cat "$WAIT_FILE" > "$WAIT_COPY" || exit 98
+    printf '%s\n' "$$" >&0 || exit 96
+    IFS= read -r reply && test "$reply" = observed || exit 96
+"#;
+
 /// A host request can replace a configured Codex with agy, but a saved driver that names agy or an unknown backend fails validation.
 ///
 /// # Panics
@@ -124,12 +140,20 @@ impl Fixture {
         let codex = home.join("host-codex");
         let claude = home.join("host-claude");
         let agy = home.join("host-agy");
-        superloop_test_support::publish_new(
-            &driver,
-            b"#!/bin/sh\nif [ -n \"$WAIT_FILE\" ]; then read -r pid comm state parent group sid rest < /proc/$$/stat; test \"$sid\" = \"$$\" || exit 96; cat \"$WAIT_FILE\" > \"$WAIT_COPY\" || exit 98; fi\nprintf 'called\\n' > \"$INVOCATION_MARKER\"\nprintf '%s\\n' \"$@\" > \"$ARGV_LOG\"\nprintf '%s\\n' \"$LANE_SETTINGS_EVIDENCE\" > \"$EVIDENCE_LOG\"\nprintf '%s\\n' \"${CODEX_HOME:-}\" \"${CLAUDE_CONFIG_DIR:-}\" \"$LANE_RUNS_ROOT\" \"$TMPDIR\" \"${AGY_HOME:-}\" > \"$ENV_LOG\"\nif [ -n \"${STDIN_LOG:-}\" ]; then cat > \"$STDIN_LOG\"; fi\nexec \"$BACKEND_PROGRAM\"\n",
-            0o700,
-        )
-        .expect("publish driver stand-in");
+        let script = [
+            "#!/bin/sh\nif [ -n \"$WAIT_FILE\" ]; then\n",
+            CHECK_SESSION,
+            r#"fi
+printf 'called\n' > "$INVOCATION_MARKER"
+printf '%s\n' "$@" > "$ARGV_LOG"
+printf '%s\n' "$LANE_SETTINGS_EVIDENCE" > "$EVIDENCE_LOG"
+printf '%s\n' "$CODEX_HOME" "$CLAUDE_CONFIG_DIR" "$LANE_RUNS_ROOT" "$TMPDIR" "$AGY_HOME" > "$ENV_LOG"
+if [ -n "$STDIN_LOG" ]; then cat > "$STDIN_LOG"; fi
+exec "$BACKEND_PROGRAM"
+"#,
+        ].concat();
+        superloop_test_support::publish_new(&driver, script.as_bytes(), 0o700)
+            .expect("publish driver stand-in");
         let child = b"#!/bin/sh\nprintf '%s\\n' \"${HOST_NICENESS_CHAIN:-}\" > \"$CHAIN_LOG\"\nprintf 'host stdout\\n'\nprintf 'host stderr\\n' >&2\nexit 37\n";
         superloop_test_support::publish_new(&codex, child, 0o700).expect("publish codex stand-in");
         superloop_test_support::publish_new(&claude, child, 0o700)
@@ -230,6 +254,8 @@ impl Fixture {
             .env("LANE_DRIVER_ARGV", "inherited")
             .env("LANE_BACKEND_ARGV", "inherited")
             .env("LANE_SETTINGS_EVIDENCE", "inherited")
+            .env_remove("WAIT_FILE")
+            .env_remove("WAIT_COPY")
             .env("CODEX_HOME", "/inherited/codex")
             .env("CLAUDE_CONFIG_DIR", "/inherited/claude")
             .env("AGY_HOME", "/inherited/agy")
@@ -842,13 +868,21 @@ fn named_launch_precedes_driver_entry() {
     let fixture = Fixture::new();
     let copy = fixture.home.join("at-entry");
     fs::write(fixture.home.join("worker.out"), b"old\n").expect("log prefix");
-    let result = fixture
-        .named()
+    let mut launch = fixture.named();
+    launch
         .env("WAIT_FILE", fixture.wait_path())
-        .env("WAIT_COPY", &copy)
-        .output()
-        .expect("named launch");
+        .env("WAIT_COPY", &copy);
+    #[cfg(target_os = "macos")]
+    let session = {
+        let (observer, driver) = std::os::unix::net::UnixStream::pair().expect("session probe");
+        launch.stdin(std::os::fd::OwnedFd::from(driver));
+        observer
+    };
+    let result = launch.output().expect("named launch");
+    drop(launch);
     assert!(result.status.success(), "{result:?}");
+    #[cfg(target_os = "macos")]
+    observe_driver_session(session);
     assert!(
         String::from_utf8_lossy(&result.stdout)
             .starts_with("recorded build.x build.x first   deadline ")
@@ -891,6 +925,24 @@ fn named_launch_precedes_driver_entry() {
         fs::metadata(fixture.wait_path()).expect("wait").mode() & 0o777,
         0o600
     );
+}
+
+#[cfg(target_os = "macos")]
+fn observe_driver_session(mut session: std::os::unix::net::UnixStream) {
+    use nix::unistd::{Pid, getpgid, getsid};
+    use std::io::{BufRead as _, BufReader};
+    session
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .expect("bounded session probe");
+    let mut line = String::new();
+    BufReader::new(&session)
+        .read_line(&mut line)
+        .expect("driver PID");
+    let pid = Pid::from_raw(line.trim().parse().expect("live driver PID"));
+    assert!(pid.as_raw() > 1);
+    assert_eq!(getsid(Some(pid)).expect("Darwin driver session"), pid);
+    assert_eq!(getpgid(Some(pid)).expect("Darwin driver group"), pid);
+    session.write_all(b"observed\n").expect("release driver");
 }
 
 /// When two callers ask to wait for the same step, one gets the registration and the other hears who is already awaited, with one copy of the output.
@@ -1019,6 +1071,7 @@ fn check_registration_words() {
 /// Panics if the real entry cuts off a renewing child before its guarded write ends.
 /// ´claim:loophome:codex-renew-entry-finishes-guarded-write´
 /// ´test:integration:codex-renew-entry-finishes-guarded-write-after-stop´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn codex_renew_entry_finishes_guarded_write_after_stop() {
     let binary = std::env::var_os("SUPERLOOP_TEST_BINARY").expect("entry binary");
@@ -1059,4 +1112,29 @@ fn codex_renew_entry_finishes_guarded_write_after_stop() {
     assert_eq!(status.code(), Some(143));
     assert!(complete.exists(), "guarded write was cut off");
     fs::remove_dir_all(root).expect("fixture cleanup");
+}
+
+/// ´test:integration:darwin-codex-renewal-refuses-before-guest-write´
+#[cfg(target_os = "macos")]
+#[test]
+fn darwin_codex_renewal_refuses_before_guest_write() {
+    let fixture = Fixture::new();
+    let stop = fixture.home.join("stop");
+    let output = Command::new(std::env::var_os("SUPERLOOP_TEST_BINARY").expect("entry binary"))
+        .env_clear()
+        .env("HOME", &fixture.home)
+        .args(["_supervise-command", "16391"])
+        .arg(&stop)
+        .args(["--codex-renew-grace", "/usr/bin/touch"])
+        .arg(&fixture.marker)
+        .output()
+        .expect("renewal entry");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(output.stdout, b"");
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("entered commands require Linux namespaces")
+    );
+    assert!(!stop.try_exists().expect("report lookup"));
+    assert!(!fixture.marker.try_exists().expect("marker lookup"));
 }

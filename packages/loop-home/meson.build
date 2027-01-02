@@ -87,6 +87,7 @@ pkg_loop_home_rust = files(
   'tests/driver_host.rs',
   'tests/reply_custody.rs',
   'tests/support/bounded.rs',
+  'tests/support/reply_arguments.rs',
 )
 
 pkg_loop_home_prose = files(

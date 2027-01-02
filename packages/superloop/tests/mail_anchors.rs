@@ -1,21 +1,125 @@
-//! Exercise the production mail launcher and receiver under a real partial UID map.
+//! Exercise the production mail boundary and the Linux receiver under a real partial UID map.
+#[cfg(target_os = "macos")]
+#[path = "../../loop-home/tests/support/bounded.rs"]
+pub mod bounded;
+
+#[cfg(not(target_os = "macos"))]
 use loop_home::anchor::{HostVerifier, Kind, Manifest, ModePolicy, Owner, Policy, Transport};
+#[cfg(not(target_os = "macos"))]
 use std::ffi::OsString;
 use std::fs;
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::os::unix::fs::PermissionsExt as _;
+#[cfg(not(target_os = "macos"))]
+use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixStream;
+#[cfg(not(target_os = "macos"))]
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+#[cfg(not(target_os = "macos"))]
+use std::process::Stdio;
+use std::process::{Command, Output};
 
 const fn binary() -> &'static str {
     env!("CARGO_BIN_EXE_superloop-mail")
 }
+
+#[cfg(target_os = "macos")]
+fn check_acl_refusal(arguments: &[&str]) {
+    use std::io::{Read as _, Write as _};
+    use std::time::Duration;
+
+    let fixture = tempfile::tempdir().expect("private fixture");
+    let root = fixture.path().canonicalize().expect("physical fixture");
+    let home = root.join("home");
+    fs::create_dir(&home).expect("empty owner home");
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).expect("private home");
+    let marker = root.join("engine-started");
+    let engine = root.join("podman");
+    fs::write(&engine, b"#!/bin/sh\n: > \"$ENGINE_MARKER\"\nexit 91\n").expect("engine stand-in");
+    fs::set_permissions(&engine, fs::Permissions::from_mode(0o700)).expect("marker executable");
+    let (mut peer, mut input) = UnixStream::pair().expect("private input");
+    peer.write_all(b"m").expect("queued marker");
+    peer.shutdown(std::net::Shutdown::Write)
+        .expect("bounded input");
+    let mut command = Command::new(binary());
+    command
+        .env_clear()
+        .current_dir(&home)
+        .env("HOME", &home)
+        .env("TMPDIR", &home)
+        .env("PATH", &root)
+        .env("ENTER_LOOP_PODMAN", &engine)
+        .env("ENGINE_MARKER", &marker)
+        .stdin(OwnedFd::from(input.try_clone().expect("retained input")));
+    for word in arguments {
+        if *word == "HOME" {
+            command.arg(&home);
+        } else {
+            command.arg(word);
+        }
+    }
+    let output = bounded::spawn(&mut command, arguments[0], Duration::from_secs(8))
+        .and_then(bounded::Child::wait)
+        .expect("mail entry");
+    assert_eq!(output.stdout, b"", "{arguments:?}");
+    refusal(
+        output,
+        "unsafe-storage: mail requires Linux POSIX ACL enforcement",
+    );
+    assert!(
+        !marker.try_exists().expect("engine lookup"),
+        "{arguments:?}"
+    );
+    assert_eq!(
+        fs::read_dir(&home).expect("owner inventory").count(),
+        0,
+        "{arguments:?}"
+    );
+    let mut byte = [0];
+    input
+        .read_exact(&mut byte)
+        .expect("stdin was left untouched");
+    assert_eq!(&byte, b"m", "{arguments:?}");
+}
+
+/// ´test:integration:darwin-public-mail-refuses-before-namespace-or-storage´
+#[cfg(target_os = "macos")]
+#[test]
+fn darwin_public_mail_refuses_before_namespace_or_storage() {
+    for mode in ["initialize", "scan", "serve"] {
+        check_acl_refusal(&[mode, "HOME"]);
+    }
+    check_acl_refusal(&["migrate"]);
+    for mode in ["prepare", "apply", "verify", "rollback", "reconcile"] {
+        check_acl_refusal(&["migrate", mode, "state", "plan"]);
+    }
+}
+
+/// ´test:integration:darwin-private-mail-refuses-before-rights-or-identity-change´
+#[cfg(target_os = "macos")]
+#[test]
+fn darwin_private_mail_refuses_before_rights_or_identity_change() {
+    check_acl_refusal(&["_serve", "--check-ancestry", "HOME"]);
+    check_acl_refusal(&["_serve", "HOME", "--anchor-manifest", "{}"]);
+    for mode in [
+        "_mail-migration-inventory",
+        "_mail-configure",
+        "_mail-journal",
+    ] {
+        check_acl_refusal(&[mode, "HOME", "42000"]);
+    }
+    for mode in ["_mail-worker-state", "_mail-worker-pins"] {
+        check_acl_refusal(&[mode, "HOME", "42000", "alpha", "worker", "43000", "fixture"]);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 fn namespace() -> Vec<OsString> {
     ["/usr/bin/unshare", "--user", "--map-root-user"]
         .map(OsString::from)
         .to_vec()
 }
+#[cfg(not(target_os = "macos"))]
 fn fixture() -> tempfile::TempDir {
     let root = tempfile::tempdir().expect("fixture");
     for path in [
@@ -53,6 +157,7 @@ fn refusal(output: Output, name: &str) -> String {
     assert!(error.contains(name), "expected {name}: {error}");
     error
 }
+#[cfg(not(target_os = "macos"))]
 fn partial_map() {
     let result = Command::new("/usr/bin/unshare")
         .args([
@@ -79,10 +184,12 @@ assert os.geteuid() == 0 and os.stat('/').st_uid == overflow
         String::from_utf8_lossy(&result.stderr)
     );
 }
+#[cfg(not(target_os = "macos"))]
 fn launch(home: &Path) -> Command {
     loop_home::mail::command::serve_command(home, Path::new(binary()), &namespace())
         .expect("production host launcher")
 }
+#[cfg(not(target_os = "macos"))]
 fn private(home: &Path) -> Command {
     let mut command = Command::new("/usr/bin/unshare");
     command
@@ -97,6 +204,7 @@ fn private(home: &Path) -> Command {
 /// Panics on unavailable namespaces (unmeasured), or an unexpected production endpoint.
 /// ´claim:superloop:mail-entry-holds-configuration-across-a-partial-map´
 /// ´test:integration:mail-entry-holds-configuration-across-a-partial-map´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn mail_entry_holds_configuration_across_a_partial_map() {
     partial_map();
@@ -157,6 +265,7 @@ fn mail_entry_holds_configuration_across_a_partial_map() {
     );
 }
 
+#[cfg(not(target_os = "macos"))]
 fn raw(home: &Path, change: impl FnOnce(&mut Manifest, &mut Vec<OwnedFd>)) -> Command {
     let host = HostVerifier::current().expect("host map");
     let config = host
@@ -204,6 +313,7 @@ fn raw(home: &Path, change: impl FnOnce(&mut Manifest, &mut Vec<OwnedFd>)) -> Co
     command
 }
 
+#[cfg(not(target_os = "macos"))]
 fn substituted_entry(home: &Path) -> Command {
     let other = home.join("other-entry");
     fs::copy(binary(), &other).expect("different entry inode");
@@ -233,6 +343,7 @@ fn substituted_entry(home: &Path) -> Command {
 /// Panics if a malformed private handoff acquires configuration authority.
 /// ´claim:superloop:mail-entry-refuses-missing-substituted-and-misdeclared-anchors´
 /// ´test:integration:mail-entry-refuses-missing-substituted-and-misdeclared-anchors´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn mail_entry_refuses_missing_substituted_and_misdeclared_anchors() {
     partial_map();
@@ -331,6 +442,7 @@ fn mail_entry_refuses_missing_substituted_and_misdeclared_anchors() {
 /// Panics if a relative escape or a settings link reaches service entry.
 /// ´claim:superloop:mail-entry-refuses-configuration-escapes´
 /// ´test:integration:mail-entry-refuses-configuration-escapes´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn mail_entry_refuses_configuration_escapes() {
     partial_map();
@@ -356,6 +468,7 @@ fn mail_entry_refuses_configuration_escapes() {
 /// Panics if an inexact mail bundle reaches configuration reads.
 /// ´claim:superloop:mail-entry-requires-exact-records-and-rights-before-configuration´
 /// ´test:integration:mail-entry-requires-exact-records-and-rights-before-configuration´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn mail_entry_requires_exact_records_and_rights_before_configuration() {
     partial_map();

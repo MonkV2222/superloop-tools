@@ -1,22 +1,99 @@
 //! Dedicated receiver through the actual package image, with parent-owned namespace cleanup.
+#[cfg(target_os = "macos")]
+#[test]
+fn darwin_private_door_dispatch_refuses_before_launch() {
+    struct NoLaunch;
+    impl loop_home::Runner for NoLaunch {
+        fn run(
+            &mut self,
+            _: &loop_home::CommandSpec,
+        ) -> Result<loop_home::CommandOutput, loop_home::RunError> {
+            panic!("private door must refuse before launch")
+        }
+    }
+
+    let root = std::env::temp_dir().join(format!("door-refusal-{}", std::process::id()));
+    std::fs::create_dir(&root).expect("private fixture");
+    for (word, purpose) in [
+        ("_door-rubric", "door-entry"),
+        ("_door-agent", "door-entry"),
+        ("_door-metadata", "door-entry"),
+        ("_door-consumer", "parent-watch"),
+    ] {
+        let mut output = Vec::new();
+        let mut error = Vec::new();
+        let status = loop_home::enter_loop_entry(
+            std::ffi::OsStr::new("superloop"),
+            [std::ffi::OsStr::new(word), root.as_os_str()],
+            &mut NoLaunch,
+            &mut output,
+            &mut error,
+            &mut |_, _| panic!("private door must refuse before priority changes"),
+        );
+        assert_eq!(status, 2);
+        assert_eq!(output, b"");
+        let operation = word.trim_start_matches('_');
+        let detail = String::from_utf8(error).expect("door diagnostic");
+        assert!(
+            detail.contains(&format!(
+                "operation={operation} purpose={purpose} requires Linux"
+            )),
+            "{detail}"
+        );
+    }
+    std::fs::remove_dir(root).expect("no files created");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn darwin_door_checks_size_before_seal_availability() {
+    use loop_home::door_frame::{INVOCATION_LIMIT, Operation, invocation};
+    let bytes = vec![0; INVOCATION_LIMIT + 1];
+    for operation in [Operation::Rubric, Operation::Agent, Operation::Metadata] {
+        let oversized = invocation(operation, &bytes).expect_err("oversize invocation");
+        assert!(oversized.message().contains("check=byte-bound"));
+        let bounded = invocation(operation, &bytes[..INVOCATION_LIMIT])
+            .expect_err("immutable invocation required");
+        assert!(bounded.message().contains("memfd seals"));
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 use loop_home::anchor::{self, HostPin, HostVerifier, Manifest, Owner, Transport};
+#[cfg(not(target_os = "macos"))]
 use loop_home::door_entry::Invocation;
+#[cfg(not(target_os = "macos"))]
 use loop_home::door_frame::{self, Operation};
+#[cfg(not(target_os = "macos"))]
 use nix::sys::memfd::{MFdFlags, memfd_create};
+#[cfg(not(target_os = "macos"))]
 use serde_json::{Value, json};
+#[cfg(not(target_os = "macos"))]
 use std::fs::{self, File};
+#[cfg(not(target_os = "macos"))]
 use std::io::{Read as _, Seek as _, Write as _};
+#[cfg(not(target_os = "macos"))]
 use std::os::fd::{AsFd as _, AsRawFd as _};
+#[cfg(not(target_os = "macos"))]
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+#[cfg(not(target_os = "macos"))]
 use std::os::unix::net::UnixStream;
+#[cfg(not(target_os = "macos"))]
 use std::os::unix::process::CommandExt as _;
+#[cfg(not(target_os = "macos"))]
 use std::path::{Path, PathBuf};
+#[cfg(not(target_os = "macos"))]
 use std::process::{Command, Output, Stdio};
+#[cfg(not(target_os = "macos"))]
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(not(target_os = "macos"))]
 use std::time::{Duration, Instant};
 
+#[cfg(not(target_os = "macos"))]
 const HANG: Duration = Duration::from_secs(120);
+#[cfg(not(target_os = "macos"))]
 const UID: u32 = 41001;
+#[cfg(not(target_os = "macos"))]
 const MEASURE: &str = r"
 import json,os,pwd,sys
 mask=os.umask(0o077);os.umask(mask)
@@ -36,6 +113,7 @@ print(json.dumps(dict(uid=os.getuid(),euid=os.geteuid(),gid=os.getgid(),groups=o
  cwd=[current.st_dev,current.st_ino],umask=mask,nnp=int(status['NoNewPrivs']),
  account=account,fds=sorted(fds),expected=sys.argv[-1],loop=sys.argv[-2])))
 ";
+#[cfg(not(target_os = "macos"))]
 const MOUNT: &str = r"
 import ctypes,os,pathlib,sys
 root,entry=sys.argv[1:3]
@@ -72,7 +150,9 @@ os.setgroups([42000]);os.umask(0o022)
 os.execv('/proc/self/fd/'+str(image),[entry,*sys.argv[3:]])
 ";
 
+#[cfg(not(target_os = "macos"))]
 struct Child(std::process::Child, bool);
+#[cfg(not(target_os = "macos"))]
 impl Drop for Child {
     fn drop(&mut self) {
         if !self.1 {
@@ -87,6 +167,7 @@ impl Drop for Child {
         }
     }
 }
+#[cfg(not(target_os = "macos"))]
 fn output(command: &mut Command, mut event: impl FnMut(u32)) -> Output {
     let mut stdout = File::from(memfd_create("door-fixture-out", MFdFlags::MFD_CLOEXEC).unwrap());
     let mut stderr = File::from(memfd_create("door-fixture-err", MFdFlags::MFD_CLOEXEC).unwrap());
@@ -126,6 +207,7 @@ fn output(command: &mut Command, mut event: impl FnMut(u32)) -> Output {
         stderr: err,
     }
 }
+#[cfg(not(target_os = "macos"))]
 fn namespace(script: &str, root: &Path) -> Command {
     let mut command = Command::new("/usr/bin/podman");
     command
@@ -135,11 +217,14 @@ fn namespace(script: &str, root: &Path) -> Command {
         .env_remove("_CONTAINERS_ROOTLESS_UID");
     command
 }
+#[cfg(not(target_os = "macos"))]
 fn file(path: &Path, bytes: &[u8], mode: u32) {
     fs::write(path, bytes).expect("fixture file");
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("fixture mode");
 }
+#[cfg(not(target_os = "macos"))]
 struct Fixture(PathBuf);
+#[cfg(not(target_os = "macos"))]
 impl Fixture {
     fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -191,6 +276,7 @@ open(p,'w').write('{}');os.chown(p,41001,41001);os.chmod(p,0o600)
         self.0.join(".var/loops/alpha/private")
     }
 }
+#[cfg(not(target_os = "macos"))]
 impl Drop for Fixture {
     fn drop(&mut self) {
         let result = output(
@@ -208,6 +294,7 @@ impl Drop for Fixture {
         }
     }
 }
+#[cfg(not(target_os = "macos"))]
 fn pins(
     fixture: &Fixture,
     entry: &Path,
@@ -248,6 +335,7 @@ fn pins(
     );
     pins
 }
+#[cfg(not(target_os = "macos"))]
 fn invocation(case: &str, fixture: &Fixture) -> Invocation {
     let mut result = Invocation {
         source: MEASURE.into(),
@@ -349,6 +437,7 @@ fn invocation(case: &str, fixture: &Fixture) -> Invocation {
     result
 }
 
+#[cfg(not(target_os = "macos"))]
 fn runner_source(case: &str) -> String {
     let source = include_str!("../src/runner/agent_runner.py");
     if case == "cancellation-second-signal" {
@@ -362,6 +451,7 @@ fn runner_source(case: &str) -> String {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn vendor_case(case: &str) -> bool {
     matches!(
         case,
@@ -369,6 +459,7 @@ fn vendor_case(case: &str) -> bool {
     )
 }
 
+#[cfg(not(target_os = "macos"))]
 fn completed_cancellation(fixture: &Fixture, signalled: bool) {
     assert!(signalled, "vendor readiness must precede cancellation");
     let until = Instant::now() + HANG;
@@ -411,6 +502,7 @@ fn completed_cancellation(fixture: &Fixture, signalled: bool) {
     .expect("fixture result");
 }
 
+#[cfg(not(target_os = "macos"))]
 fn unsealed(invocation: &Invocation) -> HostPin {
     let mut writable = File::from(
         memfd_create(
@@ -436,6 +528,7 @@ fn unsealed(invocation: &Invocation) -> HostPin {
         .unwrap()
 }
 
+#[cfg(not(target_os = "macos"))]
 fn frame(
     case: &str,
     operation: Operation,
@@ -511,6 +604,7 @@ fn frame(
     (pins, manifest)
 }
 
+#[cfg(not(target_os = "macos"))]
 fn run(case: &str, operation: Operation) {
     let fixture = Fixture::new();
     let package = PathBuf::from(
@@ -583,6 +677,7 @@ fn run(case: &str, operation: Operation) {
     check_result(case, &fixture, &result);
 }
 
+#[cfg(not(target_os = "macos"))]
 fn check_result(case: &str, fixture: &Fixture, result: &Output) {
     let stderr = String::from_utf8_lossy(&result.stderr);
     let expected = match case {
@@ -657,6 +752,7 @@ fn check_result(case: &str, fixture: &Fixture, result: &Output) {
 ///
 /// ´claim:loophome:door-receiver-retains-entry-and-isolates-consumer´
 /// ´test:integration:door-receiver-retains-entry-and-measures-consumer´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn door_receiver_retains_entry_and_measures_consumer() {
     for case in [

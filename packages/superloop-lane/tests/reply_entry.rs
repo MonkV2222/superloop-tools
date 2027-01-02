@@ -1,16 +1,146 @@
 //! Actual package acceptance shares only fixture setup with the library session target.
+#[cfg(target_os = "macos")]
+#[path = "../../loop-home/tests/support/reply_arguments.rs"]
+mod arguments;
+#[cfg(target_os = "macos")]
+#[path = "../../loop-home/tests/support/bounded.rs"]
+pub mod bounded;
+#[cfg(not(target_os = "macos"))]
 #[path = "../../loop-home/tests/reply_custody.rs"]
 pub mod fixture;
+#[cfg(not(target_os = "macos"))]
 use fixture::bounded::CommandOutput as _;
+#[cfg(not(target_os = "macos"))]
 use loop_home::anchor::{self, Manifest, Transport};
+#[cfg(not(target_os = "macos"))]
 use std::fs::{self, File};
 use std::io::Write as _;
+#[cfg(not(target_os = "macos"))]
 use std::os::fd::OwnedFd;
+#[cfg(not(target_os = "macos"))]
 use std::os::unix::fs::PermissionsExt as _;
+#[cfg(not(target_os = "macos"))]
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+#[cfg(target_os = "macos")]
+fn main() -> std::process::ExitCode {
+    arguments::run(&[
+        ("darwin_reply_refuses_before_input", || {
+            check_private_binding("_bind-reply", false, "mail-binding");
+        }),
+        ("darwin_mail_bind_refuses_before_input", || {
+            check_private_binding("_bind-mail", false, "mail-bind");
+        }),
+        ("darwin_mail_verify_refuses_before_input", || {
+            check_private_binding("_bind-mail", true, "mail-verify");
+        }),
+    ])
+}
+
+#[cfg(target_os = "macos")]
+fn declaration(operation: &str, count: usize) -> String {
+    use loop_home::anchor::{Kind, Manifest, Record, Transport};
+    use loop_home::mail::steering::REPLY_PURPOSES;
+
+    // Only the declaration travels. No descriptor or account is granted.
+    let records = REPLY_PURPOSES
+        .into_iter()
+        .take(count)
+        .enumerate()
+        .map(|(slot, purpose)| Record {
+            purpose: purpose.into(),
+            slot: u32::try_from(slot).expect("bounded slot"),
+            kind: if purpose.ends_with("-executable") {
+                Kind::File
+            } else {
+                Kind::Directory
+            },
+            device: 1,
+            inode: u64::try_from(slot + 1).expect("fixture inode"),
+            verifier_uid: 501,
+            owner_uid: 501,
+        })
+        .collect();
+    serde_json::to_string(&Manifest {
+        version: 1,
+        transport: Transport::Rights,
+        operation: operation.into(),
+        loop_name: "alpha".into(),
+        records,
+    })
+    .expect("fixture manifest")
+}
+
+#[cfg(target_os = "macos")]
+fn check_private_binding(word: &str, verify: bool, operation: &str) {
+    use std::io::Read as _;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    use std::process::Stdio;
+
+    let fixture = tempfile::tempdir().expect("private owner");
+    let home = fixture.path();
+    for (purpose, count) in [
+        ("registry-override", None),
+        ("manifest", None),
+        ("count", Some(7)),
+        ("rights", Some(8)),
+    ] {
+        let (mut peer, mut input) = UnixStream::pair().expect("private input");
+        peer.write_all(b"m").expect("queued marker");
+        peer.shutdown(std::net::Shutdown::Write)
+            .expect("bounded input");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_superloop-lane"));
+        command
+            .env_clear()
+            .env("HOME", home)
+            .current_dir(home)
+            .args([word, "alpha", "R", "--owner-home"])
+            .arg(home)
+            .args(["--step", "review", "--delivery", "2026-01-01T00:00:00.001Z"])
+            .stdin(Stdio::from(OwnedFd::from(
+                input.try_clone().expect("held input"),
+            )));
+        if verify {
+            command.arg("--verify-only");
+        }
+        if purpose == "registry-override" {
+            command.env("ENTER_LOOP_REGISTRY", "");
+        }
+        if let Some(count) = count {
+            command
+                .arg("--verified-runs-root")
+                .arg(home.join("runs"))
+                .arg("--anchor-manifest")
+                .arg(declaration(operation, count));
+        }
+        let result = bounded::spawn(
+            &mut command,
+            "private binding refusal",
+            Duration::from_secs(8),
+        )
+        .and_then(bounded::Child::wait)
+        .expect("private entry");
+        assert_eq!(result.status.code(), Some(2), "{result:?}");
+        assert!(result.stdout.is_empty(), "{result:?}");
+        let diagnostic = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            diagnostic.contains(&format!("operation={operation} purpose={purpose}")),
+            "{diagnostic}"
+        );
+        if purpose == "rights" {
+            assert!(diagnostic.contains("MSG_CMSG_CLOEXEC"), "{diagnostic}");
+        }
+        let mut byte = [0];
+        input.read_exact(&mut byte).expect("unconsumed marker");
+        assert_eq!(&byte, b"m");
+        assert_eq!(std::fs::read_dir(home).expect("owner inventory").count(), 0);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 fn binary() -> PathBuf {
     std::env::current_exe()
         .expect("image")
@@ -19,6 +149,7 @@ fn binary() -> PathBuf {
         .find(|p| p.is_file())
         .expect("build the package binary in this profile before this acceptance")
 }
+#[cfg(not(target_os = "macos"))]
 fn seed(home: &Path, reply: bool) {
     fixture::configuration(home);
     let result = fixture::child_command(home, "seed")
@@ -74,6 +205,7 @@ fn seed(home: &Path, reply: bool) {
         "{result:?}"
     );
 }
+#[cfg(not(target_os = "macos"))]
 fn plan(home: &Path, entry: &Path) {
     let config = home.join(".config/loops/alpha");
     fs::create_dir(&config).expect("config");
@@ -115,6 +247,7 @@ fn plan(home: &Path, entry: &Path) {
     fs::write(&path, serde_json::to_vec(&record).expect("record")).expect("reservation");
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).expect("reservation mode");
 }
+#[cfg(not(target_os = "macos"))]
 fn request(home: &Path, entry: &Path) -> loop_home::CommandSpec {
     let argv = vec![
         "unshare".into(),
@@ -140,6 +273,7 @@ fn request(home: &Path, entry: &Path) -> loop_home::CommandSpec {
     )
     .expect("production composer")
 }
+#[cfg(not(target_os = "macos"))]
 fn run(spec: &loop_home::CommandSpec) -> std::process::Output {
     let mut command = Command::new(&spec.argv[0]);
     command
@@ -155,10 +289,12 @@ fn run(spec: &loop_home::CommandSpec) -> std::process::Output {
         .wait()
         .expect("entry output")
 }
+#[cfg(not(target_os = "macos"))]
 struct Replacement {
     original: PathBuf,
     retained: PathBuf,
 }
+#[cfg(not(target_os = "macos"))]
 impl Replacement {
     fn new(path: &Path) -> Self {
         let retained = path.with_file_name(format!(
@@ -174,6 +310,7 @@ impl Replacement {
         }
     }
 }
+#[cfg(not(target_os = "macos"))]
 impl Drop for Replacement {
     fn drop(&mut self) {
         fs::remove_dir(&self.original).expect("replacement remains empty");
@@ -184,6 +321,7 @@ impl Drop for Replacement {
 /// Panics if the production binding loses custody or admits a named substitution.
 /// (´claim:superlooplane:reply-entry-retains-custody´)
 // Executed by the custom main, outside the libtest census.
+#[cfg(not(target_os = "macos"))]
 fn reply_entry_retains_custody(kind: &str) {
     if kind.ends_with("override-unseeded") {
         unseeded_override(kind);
@@ -261,6 +399,7 @@ fn reply_entry_retains_custody(kind: &str) {
     );
     assert!(result.status.success(), "{kind}: {result:?}");
 }
+#[cfg(not(target_os = "macos"))]
 fn public_route(home: &Path, entry: &Path) {
     let request = superloop_lane::launch::steering::Request::parse(&[
         "alpha".into(),
@@ -295,6 +434,7 @@ fn public_route(home: &Path, entry: &Path) {
     );
     assert!(output.status.success(), "{output:?}");
 }
+#[cfg(not(target_os = "macos"))]
 fn unseeded_override(kind: &str) {
     let fixture = fixture::Fixture::new();
     let home = &fixture.0;
@@ -319,6 +459,7 @@ fn unseeded_override(kind: &str) {
         "override must precede the missing plan: {result:?}"
     );
 }
+#[cfg(not(target_os = "macos"))]
 fn inbound_override(kind: &str) {
     let fixture = fixture::Fixture::new();
     let home = &fixture.0;
@@ -337,6 +478,7 @@ fn inbound_override(kind: &str) {
         before
     );
 }
+#[cfg(not(target_os = "macos"))]
 fn inbound_route(kind: &str) {
     let fixture = fixture::Fixture::new();
     let home = &fixture.0;
@@ -420,6 +562,7 @@ fn inbound_route(kind: &str) {
     }
     inbound_selected(home, &entry, kind, &first, &before);
 }
+#[cfg(not(target_os = "macos"))]
 fn forged_binding(
     home: &Path,
     request: &superloop_lane::launch::steering::Request,
@@ -446,6 +589,7 @@ fn forged_binding(
             .contains(expected)
     );
 }
+#[cfg(not(target_os = "macos"))]
 fn inbound_selected(
     home: &Path,
     entry: &Path,
@@ -539,6 +683,7 @@ fn inbound_selected(
     assert_eq!(fs::read(reservation).expect("no publication"), before);
 }
 
+#[cfg(not(target_os = "macos"))]
 fn legacy_pin_for_resume(home: &Path, entry: &Path) -> serde_json::Value {
     let binding = legacy_binding(home, false, false, "review");
     let path = home.join("runs/.reservation-R.json");
@@ -555,6 +700,7 @@ fn legacy_pin_for_resume(home: &Path, entry: &Path) -> serde_json::Value {
     resume_route(home, entry, "inbound-resume-apply");
     binding
 }
+#[cfg(not(target_os = "macos"))]
 fn legacy_entry(home: &Path) -> ! {
     use std::os::fd::AsRawFd as _;
     use std::os::unix::process::CommandExt as _;
@@ -587,6 +733,7 @@ fn legacy_entry(home: &Path) -> ! {
     let error = std::process::Command::new(&path).args(args).exec();
     panic!("base entry exec: {error}");
 }
+#[cfg(not(target_os = "macos"))]
 fn legacy_binding(home: &Path, verify: bool, new_entry: bool, step: &str) -> serde_json::Value {
     let image = if new_entry {
         binary()
@@ -655,6 +802,7 @@ fn legacy_binding(home: &Path, verify: bool, new_entry: bool, step: &str) -> ser
         serde_json::from_slice(&result.stdout).expect("base record")
     }
 }
+#[cfg(not(target_os = "macos"))]
 fn mixed_new_old(home: &Path, verify: bool) {
     let image = PathBuf::from(std::env::var_os("LANE_MAIL_OLD_BINARY").expect("0.4.2 image"));
     let mode = if verify {
@@ -705,6 +853,7 @@ fn mixed_new_old(home: &Path, verify: bool) {
     .expect("mixed-version refusal");
 }
 
+#[cfg(not(target_os = "macos"))]
 fn evidence_snapshot(home: &Path) -> Vec<u8> {
     let result = namespace(
         home,
@@ -718,6 +867,7 @@ fn evidence_snapshot(home: &Path) -> Vec<u8> {
     assert!(result.status.success(), "{result:?}");
     result.stdout
 }
+#[cfg(not(target_os = "macos"))]
 fn forged_entry(home: &Path, binding: &serde_json::Value, field: &str) -> PathBuf {
     let mut forged = binding.clone();
     forged[field] = 999.into();
@@ -728,6 +878,7 @@ fn forged_entry(home: &Path, binding: &serde_json::Value, field: &str) -> PathBu
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("entry mode");
     path
 }
+#[cfg(not(target_os = "macos"))]
 fn resume_plan(home: &Path, runtime: &Path) -> (PathBuf, Vec<u8>) {
     let probe = home.join("entry-probe");
     fs::write(
@@ -788,6 +939,7 @@ fn resume_plan(home: &Path, runtime: &Path) -> (PathBuf, Vec<u8>) {
     fs::write(&path, &bytes).expect("settled record");
     (path, bytes)
 }
+#[cfg(not(target_os = "macos"))]
 fn incomplete_resume_plan_refuses(
     result: Result<serde_json::Value, superloop_lane::error::LaneError>,
 ) {
@@ -805,6 +957,7 @@ fn incomplete_resume_plan_refuses(
     );
 }
 
+#[cfg(not(target_os = "macos"))]
 fn resume_route(home: &Path, entry: &Path, kind: &str) {
     let runtime = home.join("resume-runtime");
     let source = if kind == "inbound-resume-apply" {
@@ -901,6 +1054,7 @@ fn resume_route(home: &Path, entry: &Path, kind: &str) {
     assert!(output.status.success(), "{output:?}");
 }
 
+#[cfg(not(target_os = "macos"))]
 fn public_reply(home: &Path, entry: &Path, kind: &str) -> std::process::Output {
     Command::new(entry)
         .args([
@@ -928,6 +1082,7 @@ fn public_reply(home: &Path, entry: &Path, kind: &str) -> std::process::Output {
         .fixture_output("public reply command", Duration::from_secs(60))
         .expect("public binding")
 }
+#[cfg(not(target_os = "macos"))]
 fn namespace(home: &Path, source: &str) -> std::process::Output {
     Command::new("/usr/bin/podman")
         .args(["unshare", "/usr/bin/python3", "-I", "-c", source])
@@ -937,6 +1092,7 @@ fn namespace(home: &Path, source: &str) -> std::process::Output {
         .fixture_output("reply namespace control", Duration::from_secs(30))
         .expect("control")
 }
+#[cfg(not(target_os = "macos"))]
 fn evidence_change(home: &Path, kind: &str) {
     let action = match kind {
         "evidence-link" => "p.symlink_to('/dev/null')",
@@ -956,6 +1112,7 @@ fn evidence_change(home: &Path, kind: &str) {
 
 // A separate process owns the admission lock and starts an independent receipt waiter.
 // The pipe protocol, not a delay, orders the observations against the real entry.
+#[cfg(not(target_os = "macos"))]
 fn lock_order(home: &Path, spec: &loop_home::CommandSpec) -> std::process::Output {
     use std::io::{Read as _, Write as _};
     let (mut control, child) = std::os::unix::net::UnixStream::pair().expect("lock control");
@@ -999,6 +1156,7 @@ fn lock_order(home: &Path, spec: &loop_home::CommandSpec) -> std::process::Outpu
     assert!(String::from_utf8_lossy(&observed.stdout).contains("receipt-after-entry"));
     result
 }
+#[cfg(not(target_os = "macos"))]
 const LOCK_ORDER: &str = r"import os,sys,fcntl,time,select
 root=sys.argv[1]
 j=os.open(root+'/.var/loops/.mail-service',os.O_RDONLY|os.O_DIRECTORY)
@@ -1032,6 +1190,7 @@ os.write(0,b'A')
 print('receipt-after-entry',flush=True)
 ";
 
+#[cfg(not(target_os = "macos"))]
 fn refusal(kind: &str) -> Option<&'static str> {
     match kind {
         "home" => Some("purpose=owner-home"),
@@ -1051,6 +1210,7 @@ fn refusal(kind: &str) -> Option<&'static str> {
         _ => None,
     }
 }
+#[cfg(not(target_os = "macos"))]
 fn alter_frame(spec: &mut loop_home::CommandSpec, home: &Path, entry: &Path, kind: &str) {
     if kind == "not-socket" {
         spec.descriptors = loop_home::CommandDescriptors::default()
@@ -1140,8 +1300,10 @@ fn alter_frame(spec: &mut loop_home::CommandSpec, home: &Path, entry: &Path, kin
     anchor::transport::send(&sender, &fds).expect("frame");
     spec.descriptors = loop_home::CommandDescriptors::default().with_input(input.into());
 }
+#[cfg(not(target_os = "macos"))]
 const NAME: &str = "reply_entry_retains_custody";
 
+#[cfg(not(target_os = "macos"))]
 fn main() -> std::process::ExitCode {
     if std::env::var("LOOP_HOME_REPLY_PHASE").as_deref() == Ok("inbound-legacy-entry") {
         legacy_entry(&fixture::child_home());

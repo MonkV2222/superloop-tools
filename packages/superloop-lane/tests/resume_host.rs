@@ -1,22 +1,93 @@
 //! Public resumed-launch acceptance with production mail custody.
+#[cfg(target_os = "macos")]
+fn main() -> std::process::ExitCode {
+    arguments::run(&[
+        ("darwin_resumed_launch_requires_guest_scope", || {
+            check_resume(false);
+        }),
+        (
+            "darwin_resumed_preview_checks_configuration_without_launch",
+            || check_resume(true),
+        ),
+    ])
+}
+
+#[cfg(target_os = "macos")]
+fn check_resume(preview: bool) {
+    use std::fs;
+    use std::os::unix::fs::MetadataExt as _;
+    use superloop_lane::launch::{self, LaunchRequest};
+
+    let fixture = tempfile::tempdir().expect("private resume owner");
+    let home = fixture.path();
+    let runs = home.join("runs");
+    fs::create_dir(&runs).expect("runs");
+    let reservation = runs.join(".reservation-R.json");
+    let marker = br#"{"phase":"completed","active_round":"dispatch"}"#;
+    fs::write(&reservation, marker).expect("reservation marker");
+    let before = fs::metadata(&reservation).expect("original reservation");
+    let mut args = vec![
+        "alpha".into(),
+        "R".into(),
+        "--round".into(),
+        "review".into(),
+    ];
+    if preview {
+        args.push("--dry-run".into());
+    }
+    let mut request = LaunchRequest::parse(&args).expect("valid resume request");
+    request.podman_bin = home.join("absent-runtime");
+    let refusal = launch::run_with_failure_report(home, &request, &mut |_| {
+        panic!("no round report before admission")
+    })
+    .expect_err("no guest launch from a host fixture");
+    assert_eq!(refusal.status, 2);
+    if preview {
+        // A preview does not need a run scope, but still requires protected configuration.
+        assert_eq!(refusal.kind, "install-lock");
+        assert!(refusal.detail.contains(".config/loops/alpha"));
+    } else {
+        assert_eq!(refusal.kind, "run-scope");
+        assert!(refusal.detail.contains("Linux cgroup v2 and systemd"));
+    }
+    let after = fs::metadata(&reservation).expect("retained reservation");
+    assert_eq!((before.dev(), before.ino()), (after.dev(), after.ino()));
+    assert_eq!(fs::read(&reservation).expect("reservation bytes"), marker);
+    assert_eq!(fs::read_dir(home).expect("owner inventory").count(), 1);
+    assert_eq!(fs::read_dir(&runs).expect("runs inventory").count(), 1);
+}
+
+#[cfg(target_os = "macos")]
+#[path = "../../loop-home/tests/support/reply_arguments.rs"]
+mod arguments;
+#[cfg(not(target_os = "macos"))]
 #[path = "support/resume_host_driver.rs"]
 pub mod driver;
+#[cfg(not(target_os = "macos"))]
 #[path = "../../loop-home/tests/reply_custody.rs"]
 pub mod fixture;
+#[cfg(not(target_os = "macos"))]
 #[path = "support/resume_host_fixture.rs"]
 pub mod host;
+#[cfg(not(target_os = "macos"))]
 #[path = "support/resume_host_install.rs"]
 pub mod install;
+#[cfg(not(target_os = "macos"))]
 #[path = "support/resume_host_refusals.rs"]
 pub mod refusals;
+#[cfg(not(target_os = "macos"))]
 #[path = "support/resume_host_retained.rs"]
 pub mod retained;
+#[cfg(not(target_os = "macos"))]
 #[path = "support/resume_host_scope.rs"]
 pub mod scope;
+#[cfg(not(target_os = "macos"))]
 use std::io::Write as _;
 
+#[cfg(not(target_os = "macos"))]
 const PREVIEW: &str = "public_resumed_preview_uses_canonical_custody";
 
+#[cfg(not(target_os = "macos"))]
 fn public_resumed_preview_uses_canonical_custody() {
     let fixture = host::Host::new();
     let before = fixture.reservation();
@@ -41,11 +112,13 @@ fn public_resumed_preview_uses_canonical_custody() {
     assert_eq!(fixture.inventory(), inventory, "preview publishes nothing");
 }
 
+#[cfg(not(target_os = "macos"))]
 fn public_resumed_launch_uses_real_work_scope() {
     scope::run("success");
 }
 
 /// The public launch refusal names each in-window worker delivery.
+#[cfg(not(target_os = "macos"))]
 fn public_missing_reply_refusal_names_in_window_deliveries() {
     for case in [
         "reply-candidates-two",
@@ -56,55 +129,66 @@ fn public_missing_reply_refusal_names_in_window_deliveries() {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn public_resumed_inspector_refusal_restores_and_retries() {
     for history in ["reply", "failed"] {
         scope::run(&format!("inspector:{history}"));
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn public_resumed_helper_pin_refusal_restores_and_retries() {
     for history in ["reply", "failed"] {
         scope::run(&format!("helper-pin:{history}"));
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn public_resumed_stale_socket_refusal_restores_and_retries() {
     for history in ["reply", "failed"] {
         scope::run(&format!("stale-socket:{history}"));
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn public_resumed_credential_thread_start_refusal_restores_and_retries() {
     for history in ["reply", "failed"] {
         scope::run(&format!("credential:{history}"));
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn public_resumed_helper_readiness_refusal_restores_and_retries() {
     for history in ["reply", "failed"] {
         scope::run(&format!("readiness:{history}"));
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn public_resumed_rollback_retains_live_work_process() {
     scope::run("retained-live-process");
 }
 
+#[cfg(not(target_os = "macos"))]
 fn public_resumed_rollback_retains_changed_request() {
     scope::run("retained-changed-request");
 }
 
+#[cfg(not(target_os = "macos"))]
 fn public_resumed_rollback_retains_dispatch_intent() {
     scope::run("retained-intent");
 }
 
+#[cfg(not(target_os = "macos"))]
 fn public_helper_stop_recovers_resumed_reply() {
     scope::complete_stop_race(true);
 }
+#[cfg(not(target_os = "macos"))]
 fn public_helper_stop_recovers_resumed_no_reply() {
     scope::complete_stop_race(false);
 }
 
+#[cfg(not(target_os = "macos"))]
 fn public_failed_round_inspection_uses_allocated_worker() {
     let fixture = host::Host::new();
     refusals::failed_history(&fixture);
@@ -170,18 +254,22 @@ for p in [root,leaf]:os.chown(p,64010,64010)
     );
 }
 
+#[cfg(not(target_os = "macos"))]
 fn public_late_reply_binds_and_settles_after_readback_refusal() {
     scope::late_reply("success");
 }
 
+#[cfg(not(target_os = "macos"))]
 fn public_late_reply_settles_after_failed_driver() {
     scope::late_reply("failed");
 }
 
+#[cfg(not(target_os = "macos"))]
 fn public_over_budget_round_settles_with_delivered_reply() {
     scope::late_reply("over-budget");
 }
 
+#[cfg(not(target_os = "macos"))]
 fn main() -> std::process::ExitCode {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     if args.first().is_some_and(|s| s == "--fixture-scope") {
@@ -239,6 +327,7 @@ fn main() -> std::process::ExitCode {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn cases() -> [(&'static str, fn()); 17] {
     [
         (

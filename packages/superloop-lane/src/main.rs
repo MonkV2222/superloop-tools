@@ -1761,7 +1761,32 @@ mod tests {
         assert_eq!(refusal.detail, "rootless namespace root is required");
     }
 
+    /// # Panics
+    /// Panics if the host parses a private request or consumes its queued handoff.
+    /// ´test:unit:install-door-entry-refuses-before-handoff´
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn install_door_entry_refuses_before_handoff() {
+        use std::io::Read as _;
+
+        let (mut sender, mut receiver) = UnixStream::pair().expect("handoff");
+        sender.write_all(b"!").expect("queued handoff");
+        drop(sender);
+        let refusal = superloop_lane::install_door::run_private_entry(&["alpha".into()], &receiver)
+            .expect_err("namespace gate precedes parsing and descriptor receipt");
+        assert_eq!(refusal.status, 2);
+        assert_eq!(refusal.kind, "install-door-private");
+        assert_eq!(
+            refusal.detail,
+            "this operation requires a Linux user namespace in the guest"
+        );
+        let mut queued = [0];
+        receiver.read_exact(&mut queued).expect("untouched handoff");
+        assert_eq!(queued, *b"!");
+    }
+
     /// ´test:unit:install-door-entry-requires-namespace-root´
+    #[cfg(target_os = "linux")]
     #[test]
     #[allow(
         unsafe_code,

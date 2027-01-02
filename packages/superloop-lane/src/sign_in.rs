@@ -676,6 +676,19 @@ pub fn converge(
     )
 }
 
+#[cfg(target_os = "macos")]
+fn reject_acl(fd: &OwnedFd) -> Result<(), LaneError> {
+    if loop_home::custody::has_extended_acl(fd)
+        .map_err(|e| LaneError::operation("sign-in-acl", e.to_string()))?
+    {
+        return Err(LaneError::input(
+            "sign-in-acl",
+            "unexpected extended ACL".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -896,17 +909,4 @@ mod tests {
         set_opened(&root, &path, 0, 41001, 0o2770).expect("loop group");
         probe(&root, &path, 41001, 41001).expect("different worker uid through held directory");
     }
-}
-
-#[cfg(target_os = "macos")]
-fn reject_acl(fd: &OwnedFd) -> Result<(), LaneError> {
-    if loop_home::custody::has_extended_acl(fd)
-        .map_err(|e| LaneError::operation("sign-in-acl", e.to_string()))?
-    {
-        return Err(LaneError::input(
-            "sign-in-acl",
-            "unexpected extended ACL".to_owned(),
-        ));
-    }
-    Ok(())
 }

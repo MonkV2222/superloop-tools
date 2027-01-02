@@ -1,10 +1,18 @@
+#[path = "support/reply_arguments.rs"]
+mod arguments;
+#[cfg(not(target_os = "macos"))]
+pub(crate) use arguments::TestArguments;
+#[cfg(not(target_os = "macos"))]
 #[path = "support/bounded.rs"]
 pub(crate) mod bounded;
+#[cfg(not(target_os = "macos"))]
 use bounded::CommandOutput as _;
+#[cfg(not(target_os = "macos"))]
 use loop_home::anchor::{
     self, Anchor, HostVerifier, Kind, Manifest, ModePolicy, Owner, Policy, Receiver, Requirement,
     Transport,
 };
+#[cfg(not(target_os = "macos"))]
 use loop_home::mail::{
     Address, HostAddressDomain,
     birth::Identity,
@@ -15,19 +23,113 @@ use loop_home::mail::{
     worker_provision,
 };
 use std::fs::{self, File};
+#[cfg(not(target_os = "macos"))]
 use std::io::{Seek as _, Write as _};
+#[cfg(not(target_os = "macos"))]
 use std::os::fd::AsFd as _;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
-};
+#[cfg(not(target_os = "macos"))]
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(not(target_os = "macos"))]
 use std::time::Duration;
 
+#[cfg(target_os = "macos")]
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).expect("remove owned reply fixture");
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn darwin_reply_preserves_unaccepted_rights() {
+    use loop_home::anchor::transport;
+    use std::io::{Read as _, Write as _};
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    let fixture = Fixture::new();
+    let marker = fixture.0.join(".reply-fixture");
+    let held = File::open(&marker).expect("held marker");
+    let original = held.metadata().expect("marker identity");
+    let (mut sender, mut receiver) = UnixStream::pair().expect("rights socket");
+    let timeout = Duration::from_secs(2);
+    receiver
+        .set_read_timeout(Some(timeout))
+        .expect("bounded read");
+    sender.write_all(b"a").expect("queued marker");
+    let handles = [held.try_clone().expect("held descriptor").into()];
+    let sent = transport::send(&sender, &handles).expect_err("no unguarded send");
+    let input_error =
+        transport::receive(&receiver, handles.len(), timeout).expect_err("no non-atomic receipt");
+    for failure in [sent, input_error] {
+        assert!(
+            failure.to_string().contains("MSG_CMSG_CLOEXEC"),
+            "{failure}"
+        );
+    }
+    sender.write_all(b"b").expect("write side remains open");
+    let mut bytes = [0; 2];
+    receiver.read_exact(&mut bytes).expect("unconsumed bytes");
+    assert_eq!(&bytes, b"ab");
+    let after = fs::metadata(marker).expect("marker retained");
+    assert_eq!((original.dev(), original.ino()), (after.dev(), after.ino()));
+}
+
+#[cfg(target_os = "macos")]
+fn darwin_mail_worker_refuses_before_storage() {
+    let fixture = Fixture::new();
+    let marker = fixture.0.join(".reply-fixture");
+    let initial = fs::read(&marker).expect("initial marker");
+    for word in [
+        "_mail-worker-birth",
+        "_mail-worker-state",
+        "_mail-worker-pins",
+    ] {
+        let mut report = Vec::new();
+        let args = [
+            word.into(),
+            fixture.0.as_os_str().to_owned(),
+            "41001".into(),
+            "alpha".into(),
+            "worker".into(),
+            "42000".into(),
+            "reservation".into(),
+        ];
+        let status = loop_home::mail::worker_provision::entry(&args, &mut report);
+        assert_eq!(status, 2);
+        assert!(
+            String::from_utf8_lossy(&report).contains("mail requires Linux POSIX ACL enforcement")
+        );
+        assert_eq!(fs::read(&marker).expect("unchanged marker"), initial);
+        assert_eq!(
+            fs::read_dir(&fixture.0).expect("fixture inventory").count(),
+            1
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn main() -> std::process::ExitCode {
+    arguments::run(&[
+        (
+            "darwin_reply_preserves_unaccepted_rights",
+            darwin_reply_preserves_unaccepted_rights,
+        ),
+        (
+            "darwin_mail_worker_refuses_before_storage",
+            darwin_mail_worker_refuses_before_storage,
+        ),
+    ])
+}
+
+#[cfg(not(target_os = "macos"))]
 const PHASE: &str = "LOOP_HOME_REPLY_PHASE";
+#[cfg(not(target_os = "macos"))]
 const HOME: &str = "LOOP_HOME_REPLY_HOME";
+#[cfg(not(target_os = "macos"))]
 const BODY: &[u8] = b"reply bytes\0\xff\n";
 
 pub(crate) struct Fixture(pub(crate) PathBuf);
@@ -52,6 +154,7 @@ impl Fixture {
         Self(path)
     }
 }
+#[cfg(not(target_os = "macos"))]
 impl Drop for Fixture {
     fn drop(&mut self) {
         // This path is the parent's create_dir result, never taken from an environment variable.
@@ -70,6 +173,7 @@ impl Drop for Fixture {
         bounded::cleanup(&self.0, cleanup);
     }
 }
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn child_command(home: &Path, phase: &str) -> std::process::Command {
     let reference = phase
         .starts_with("inbound-path-")
@@ -93,6 +197,7 @@ pub(crate) fn child_command(home: &Path, phase: &str) -> std::process::Command {
         .env_remove("_CONTAINERS_ROOTLESS_UID");
     command
 }
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn child_home() -> PathBuf {
     let home = PathBuf::from(std::env::var_os(HOME).expect("fixture home"));
     assert!(home.is_absolute());
@@ -112,6 +217,7 @@ pub(crate) fn child_home() -> PathBuf {
     );
     home
 }
+#[cfg(not(target_os = "macos"))]
 fn owned(path: &Path, uid: u32, mode: u32) {
     nix::unistd::chown(
         path,
@@ -121,6 +227,7 @@ fn owned(path: &Path, uid: u32, mode: u32) {
     .expect("owner");
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("mode");
 }
+#[cfg(not(target_os = "macos"))]
 fn seed(home: &Path) {
     assert_eq!(nix::unistd::Uid::effective().as_raw(), 0);
     for (name, uid, mode) in [
@@ -142,6 +249,7 @@ fn seed(home: &Path) {
     owned(&path, 64000, 0o600);
     seed_principal(home);
 }
+#[cfg(not(target_os = "macos"))]
 fn seed_principal(home: &Path) {
     let root = home.join(".var/loops/alpha");
     for (name, uid, gid, mode) in [
@@ -179,6 +287,7 @@ os.setxattr(sys.argv[1],'system.posix_acl_access',encoded)
         String::from_utf8_lossy(&output.stderr)
     );
 }
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn configuration(home: &Path) {
     for name in [".config", ".config/loops"] {
         let path = home.join(name);
@@ -208,6 +317,7 @@ pub(crate) fn configuration(home: &Path) {
         fs::set_permissions(path, fs::Permissions::from_mode(0o600)).expect("mode");
     }
 }
+#[cfg(not(target_os = "macos"))]
 fn requirements() -> Vec<Requirement> {
     [
         (
@@ -267,6 +377,7 @@ fn requirements() -> Vec<Requirement> {
     })
     .collect()
 }
+#[cfg(not(target_os = "macos"))]
 fn refuse_cleanup(home: &Path) {
     let output = child_command(home, "cleanup")
         .fixture_output("reply cleanup refusal", Duration::from_secs(60))
@@ -281,6 +392,7 @@ fn refuse_cleanup(home: &Path) {
         b"owned by reply fixture parent\n"
     );
 }
+#[cfg(not(target_os = "macos"))]
 fn parent(case: &str) {
     let fixture = Fixture::new();
     let home = &fixture.0;
@@ -368,6 +480,7 @@ fn parent(case: &str) {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+#[cfg(not(target_os = "macos"))]
 fn receive() -> (Manifest, Vec<std::os::fd::OwnedFd>) {
     assert_eq!(fs::metadata("/").expect("namespace root").uid(), 65534);
     let manifest = Manifest::parse(&std::env::var("LOOP_HOME_REPLY_MANIFEST").expect("manifest"))
@@ -384,6 +497,7 @@ fn receive() -> (Manifest, Vec<std::os::fd::OwnedFd>) {
     anchor::transport::replace_stdin("mail-binding").expect("null stdin");
     (manifest, fds)
 }
+#[cfg(not(target_os = "macos"))]
 fn fixture_anchors(
     home: &Path,
     manifest: &Manifest,
@@ -420,6 +534,7 @@ fn fixture_anchors(
         .expect("capabilities");
     (configuration, anchors)
 }
+#[cfg(not(target_os = "macos"))]
 fn package_seed(
     home: &Path,
     custody: ReplyCustody,
@@ -457,6 +572,7 @@ fn package_seed(
     writeln!(std::io::stdout().lock(), "PACKAGE-DELIVERY {instant}").expect("seed result");
 }
 
+#[cfg(not(target_os = "macos"))]
 fn complete_birth(
     home: &Path,
     identity: &Identity,
@@ -478,6 +594,7 @@ fn complete_birth(
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn fixture_identity(case: &str) -> Identity {
     if case.starts_with("package-canonical-") {
         Identity::for_reservation(64010, "superloop-lane:R".into())
@@ -489,6 +606,7 @@ fn fixture_identity(case: &str) -> Identity {
         }
     }
 }
+#[cfg(not(target_os = "macos"))]
 fn package_reply_child(home: &Path, current: bool) {
     let (manifest, fds) = receive();
     let receiver = Receiver::current().expect("receiver");
@@ -517,6 +635,7 @@ fn package_reply_child(home: &Path, current: bool) {
     );
     writeln!(std::io::stdout().lock(), "PACKAGE-DELIVERY {instant}").expect("reply result");
 }
+#[cfg(not(target_os = "macos"))]
 fn child(home: &Path, case: &str) {
     if case == "package-canonical-reply" || case == "package-canonical-reply-now" {
         package_reply_child(home, case.ends_with("-now"));
@@ -610,6 +729,7 @@ fn child(home: &Path, case: &str) {
             .expect("session drop releases lease"),
     );
 }
+#[cfg(not(target_os = "macos"))]
 fn lifetime_override(
     home: &Path,
     identity: &Identity,
@@ -636,11 +756,13 @@ fn lifetime_override(
     assert_eq!(nix::unistd::Uid::effective().as_raw(), 0);
     assert!(!home.join(".var/loops/alpha/.mail-births").exists());
 }
+#[cfg(not(target_os = "macos"))]
 fn duplicate(fds: &[std::os::fd::OwnedFd]) -> Vec<std::os::fd::OwnedFd> {
     fds.iter()
         .map(|fd| fd.try_clone().expect("fixture duplicate"))
         .collect()
 }
+#[cfg(not(target_os = "macos"))]
 fn assert_entry_override(error: &journal::MailError) {
     assert!(matches!(error, journal::MailError::Entry(_)), "{error}");
     assert_eq!(
@@ -649,6 +771,7 @@ fn assert_entry_override(error: &journal::MailError) {
     );
 }
 
+#[cfg(not(target_os = "macos"))]
 fn post_lock_check(
     home: &Path,
     identity: &Identity,
@@ -708,6 +831,7 @@ fn post_lock_check(
         assert!(error.to_string().contains("anchor-mode"), "{error}");
     });
 }
+#[cfg(not(target_os = "macos"))]
 fn beneath(anchor: &Anchor, path: &str) -> File {
     let (_, root) = anchor.relay().expect("held anchor");
     let fd = nix::fcntl::openat2(
@@ -727,6 +851,7 @@ fn beneath(anchor: &Anchor, path: &str) -> File {
     .expect("fixture directory beneath anchor");
     File::from(fd)
 }
+#[cfg(not(target_os = "macos"))]
 fn delivery(
     storage: &Arc<Anchor>,
     journal_anchor: &Anchor,
@@ -734,6 +859,7 @@ fn delivery(
 ) -> (journal::Journal, Instant) {
     delivery_for(storage, journal_anchor, row, true)
 }
+#[cfg(not(target_os = "macos"))]
 fn delivery_for(
     storage: &Arc<Anchor>,
     journal_anchor: &Anchor,
@@ -750,6 +876,7 @@ fn delivery_for(
         (false, false),
     )
 }
+#[cfg(not(target_os = "macos"))]
 fn delivery_for_name(
     storage: &Arc<Anchor>,
     journal_anchor: &Anchor,
@@ -849,6 +976,7 @@ fn delivery_for_name(
         .expect("complete delivery");
     (journal, record.delivery)
 }
+#[cfg(not(target_os = "macos"))]
 fn measure(
     session: &ReplySession,
     storage: &Arc<Anchor>,
@@ -917,6 +1045,7 @@ fn measure(
         assert!(error.to_string().contains("anchor-mode"), "{error}");
     }
 }
+#[cfg(not(target_os = "macos"))]
 fn changed_payload(session: &ReplySession, storage: &Anchor, record: &journal::Record) {
     let inbox = beneath(storage, "mail/inbox");
     let fd = nix::fcntl::openat(
@@ -946,6 +1075,7 @@ fn changed_payload(session: &ReplySession, storage: &Anchor, record: &journal::R
         .expect_err("refusal did not publish a new pin");
 }
 // The custom main below executes this fixture; it is not a libtest census entry.
+#[cfg(not(target_os = "macos"))]
 fn reply_session_retains_custody() {
     if let Ok(phase) = std::env::var(PHASE) {
         let home = child_home();
@@ -1013,84 +1143,9 @@ fn reply_session_retains_custody() {
     .expect("inbound result");
 }
 
+#[cfg(not(target_os = "macos"))]
 const TEST_NAME: &str = "reply_session_retains_custody";
-// The libtest options whose value follows as the next word or after `=` in the same word.
-const VALUED_OPTIONS: [&str; 4] = ["--skip", "--format", "--color", "--test-threads"];
-
-#[derive(Default)]
-pub(crate) struct TestArguments {
-    filters: Vec<String>,
-    skips: Vec<String>,
-    exact: bool,
-    pub(crate) list: bool,
-    ignored: bool,
-}
-impl TestArguments {
-    pub(crate) fn parse(args: &[std::ffi::OsString]) -> Result<Self, String> {
-        let mut result = Self::default();
-        let mut words = args.iter();
-        while let Some(word) = words.next() {
-            let word = word.to_str().ok_or("non-UTF-8 test argument")?;
-            let (option, attached) = word
-                .split_once('=')
-                .filter(|(option, _)| option.starts_with("--"))
-                .map_or((word, None), |(option, value)| (option, Some(value)));
-            let value = match (VALUED_OPTIONS.contains(&option), attached) {
-                (true, Some(value)) => Some(value),
-                (true, None) => words.next().and_then(|word| word.to_str()),
-                (false, Some(_)) => return Err(format!("unsupported test argument {word}")),
-                (false, None) => None,
-            };
-            match option {
-                "--list" => result.list = true,
-                "--exact" => result.exact = true,
-                "--ignored" => result.ignored = true,
-                "--quiet" | "-q" | "--nocapture" | "--show-output" | "--include-ignored" => {}
-                "--skip" => {
-                    let filter = value.ok_or("--skip requires a filter")?;
-                    result.skips.push(filter.to_owned());
-                }
-                "--format" => {
-                    if !matches!(value, Some("pretty" | "terse")) {
-                        return Err("--format requires pretty or terse".into());
-                    }
-                }
-                "--color" => {
-                    if !matches!(value, Some("auto" | "always" | "never")) {
-                        return Err("--color requires auto, always or never".into());
-                    }
-                }
-                "--test-threads" => {
-                    let count = value.and_then(|word| word.parse::<usize>().ok());
-                    if count.is_none_or(|count| count == 0) {
-                        return Err("--test-threads requires a positive count".into());
-                    }
-                }
-                _ if word.starts_with('-') => {
-                    return Err(format!("unsupported test argument {word}"));
-                }
-                _ => result.filters.push(word.to_owned()),
-            }
-        }
-        Ok(result)
-    }
-    fn selected(&self) -> bool {
-        self.selected_for(TEST_NAME)
-    }
-    pub(crate) fn selected_for(&self, name: &str) -> bool {
-        let matches = |filter: &String| {
-            if self.exact {
-                name == filter
-            } else {
-                name.contains(filter)
-            }
-        };
-        !self.ignored
-            && (self.filters.is_empty() || self.filters.iter().any(matches))
-            && !self.skips.iter().any(matches)
-    }
-}
-
+#[cfg(not(target_os = "macos"))]
 fn argument_checks() {
     for (args, text) in [
         (vec!["--list"], "reply_session_retains_custody: test"),
@@ -1142,6 +1197,7 @@ fn argument_checks() {
         assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported test argument"));
     }
 }
+#[cfg(not(target_os = "macos"))]
 fn argument_probe(args: &[&str]) -> std::process::Output {
     std::process::Command::new(std::env::current_exe().expect("reply fixture executable"))
         .args(args)
@@ -1151,6 +1207,7 @@ fn argument_probe(args: &[&str]) -> std::process::Output {
         .expect("bounded argument probe")
 }
 
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn main() -> std::process::ExitCode {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     if args.first().is_some_and(|word| {
@@ -1170,12 +1227,12 @@ pub(crate) fn main() -> std::process::ExitCode {
         }
     };
     if selection.list {
-        if selection.selected() {
+        if selection.selected_for(TEST_NAME) {
             writeln!(std::io::stdout().lock(), "{TEST_NAME}: test").expect("list result");
         }
         return std::process::ExitCode::SUCCESS;
     }
-    if !selection.selected() {
+    if !selection.selected_for(TEST_NAME) {
         writeln!(
             std::io::stdout().lock(),
             "test result: ok. 0 passed; 0 failed; 1 filtered out"
@@ -1193,6 +1250,7 @@ pub(crate) fn main() -> std::process::ExitCode {
     std::process::ExitCode::SUCCESS
 }
 
+#[cfg(not(target_os = "macos"))]
 fn repair_state(home: &Path) -> Vec<u8> {
     let output = std::process::Command::new("/usr/bin/python3")
         .args([
@@ -1222,6 +1280,7 @@ print(json.dumps(sorted(rows)))",
     );
     output.stdout
 }
+#[cfg(not(target_os = "macos"))]
 fn declaration_refusals(
     home: &Path,
     manifest: &Manifest,
@@ -1289,6 +1348,7 @@ fn declaration_refusals(
     assert!(!home.join(".var/loops/alpha/.mail-births").exists());
 }
 
+#[cfg(not(target_os = "macos"))]
 fn received_refusal(
     home: &Path,
     manifest: &Manifest,
@@ -1317,6 +1377,7 @@ fn received_refusal(
         "{expected:?}: no repair or service write"
     );
 }
+#[cfg(not(target_os = "macos"))]
 fn live_bundle_refusals(
     home: &Path,
     manifest: &Manifest,
@@ -1373,11 +1434,13 @@ fn live_bundle_refusals(
     fs::write(settings, original).expect("restore service settings");
 }
 
+#[cfg(not(target_os = "macos"))]
 struct Mutator {
     process: std::process::Child,
     input: std::process::ChildStdin,
     replies: std::sync::mpsc::Receiver<String>,
 }
+#[cfg(not(target_os = "macos"))]
 impl Mutator {
     fn new(home: &Path) -> Self {
         use std::os::unix::process::CommandExt as _;
@@ -1460,6 +1523,7 @@ for command in sys.stdin:
         );
     }
 }
+#[cfg(not(target_os = "macos"))]
 impl Drop for Mutator {
     fn drop(&mut self) {
         let pid = nix::unistd::Pid::from_raw(i32::try_from(self.process.id()).expect("PID"));
@@ -1487,6 +1551,7 @@ impl Drop for Mutator {
         }
     }
 }
+#[cfg(not(target_os = "macos"))]
 fn blocked_on(file: &File) {
     let info = file.metadata().expect("admission identity");
     let key = format!(
@@ -1511,6 +1576,7 @@ fn blocked_on(file: &File) {
         std::thread::yield_now();
     }
 }
+#[cfg(not(target_os = "macos"))]
 fn journal_state(file: &File) -> (Vec<u8>, Vec<std::ffi::OsString>, (i64, i64)) {
     let path = PathBuf::from(format!(
         "/proc/self/fd/{}",
@@ -1528,6 +1594,7 @@ fn journal_state(file: &File) -> (Vec<u8>, Vec<std::ffi::OsString>, (i64, i64)) 
         (info.mtime(), info.mtime_nsec()),
     )
 }
+#[cfg(not(target_os = "macos"))]
 fn admission_case(
     session: ReplySession,
     storage: &Arc<Anchor>,
@@ -1567,6 +1634,7 @@ fn admission_case(
         .expect("restored custody verifies");
     drop(session);
 }
+#[cfg(not(target_os = "macos"))]
 fn waiting_case(
     session: ReplySession,
     journal: &Arc<Anchor>,
@@ -1627,6 +1695,7 @@ fn waiting_case(
     session
 }
 
+#[cfg(not(target_os = "macos"))]
 fn replace_received_paths(home: &Path) {
     for (from, to) in [
         (".config/loops", "held-configuration"),
@@ -1638,6 +1707,7 @@ fn replace_received_paths(home: &Path) {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn inbound_selection(phase: &str) -> BindingSelection {
     if phase == "inbound-reply-mismatch" {
         BindingSelection::Reply
@@ -1647,6 +1717,7 @@ fn inbound_selection(phase: &str) -> BindingSelection {
         BindingSelection::InboundBind
     }
 }
+#[cfg(not(target_os = "macos"))]
 fn inbound_command(home: &Path, phase: &str) -> std::process::Output {
     let mut command = child_command(home, phase);
     if phase == "seed" || phase == "inbound-state" || phase.starts_with("inbound-path-") {
@@ -1694,6 +1765,7 @@ fn inbound_command(home: &Path, phase: &str) -> std::process::Output {
         .wait()
         .expect("inbound output")
 }
+#[cfg(not(target_os = "macos"))]
 fn inbound_run(home: &Path, phase: &str) -> Vec<u8> {
     let output = inbound_command(home, phase);
     assert!(output.status.success(), "{phase}: {output:?}");
@@ -1703,6 +1775,7 @@ fn inbound_run(home: &Path, phase: &str) -> Vec<u8> {
     );
     output.stdout
 }
+#[cfg(not(target_os = "macos"))]
 fn inbound_parent() {
     // The legacy pathname reference must traverse every ancestor as the service identity.
     // Own this exact create_dir result; the existing bounded parent cleanup removes it.
@@ -1737,6 +1810,7 @@ fn inbound_parent() {
 // Only the legacy reference enters this private mount namespace. Keep the stored
 // absolute home name, but replace its unsearchable ancestors with empty directories.
 // All fixture data remains on the parent's disk-backed filesystem through the bind.
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn searchable_reference(home: &Path) {
     use nix::mount::{MsFlags, mount};
     use std::os::fd::AsRawFd as _;
@@ -1775,6 +1849,7 @@ pub(crate) fn searchable_reference(home: &Path) {
     )
     .expect("bind original fixture beneath searchable namespace ancestors");
 }
+#[cfg(not(target_os = "macos"))]
 fn inbound_child(home: &Path, phase: &str) {
     let identity = Identity {
         uid: 64010,
@@ -1851,6 +1926,7 @@ fn inbound_child(home: &Path, phase: &str) {
         inbound_result(&session.resolve(step, &instant).expect("selected delivery"));
     }
 }
+#[cfg(not(target_os = "macos"))]
 fn inbound_result(result: &(journal::Record, Vec<u8>)) {
     assert_eq!(result.1, BODY);
     assert_eq!(result.0.sender, "alpha");
@@ -1862,6 +1938,7 @@ fn inbound_result(result: &(journal::Record, Vec<u8>)) {
     )
     .expect("continuity result");
 }
+#[cfg(not(target_os = "macos"))]
 fn inbound_seed(
     home: &Path,
     manifest: &Manifest,
@@ -1904,6 +1981,7 @@ fn inbound_seed(
     let _session = custody.enter(identity).expect("seed session");
     let (_writer, _) = delivery_for(&storage, &journal, &row, false);
 }
+#[cfg(not(target_os = "macos"))]
 fn inbound_mismatches(
     home: &Path,
     manifest: &Manifest,
