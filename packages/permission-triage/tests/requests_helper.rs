@@ -283,7 +283,7 @@ fn requests_helper_refuses_linked_journal_root() {
     std::os::unix::fs::symlink(&moved, &root).expect("link at registered root");
     let output = fixture.invoke("--owner-audit-verdicts", "", &Value::Null);
     assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, b"");
     assert!(
         std::fs::read_dir(moved)
             .expect("held destination")
@@ -308,7 +308,7 @@ fn requests_helper_refuses_darwin_registry_acl() {
     );
     let output = fixture.invoke("--owner-audit-verdicts", "", &Value::Null);
     assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, b"");
     assert!(!fixture.0.join("state/escalations.jsonl").exists());
 }
 

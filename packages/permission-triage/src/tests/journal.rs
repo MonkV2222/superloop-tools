@@ -426,12 +426,12 @@ fn registered_journal_follows_held_root_across_replacement() {
     fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).expect("replacement mode");
     let decoy = root.join("escalations.jsonl");
     fs::write(&decoy, b"decoy").expect("replacement contents");
-    assert!(journal.read().expect("initially empty").is_empty());
+    assert_eq!(journal.read().expect("initially empty"), b"");
     journal
         .append_test_escalation("printf held", "on held directory")
         .expect("append");
     let bytes = fs::read(moved.join("escalations.jsonl")).expect("original contents");
-    assert!(!bytes.is_empty());
+    assert_ne!(bytes, b"");
     assert_eq!(journal.read().expect("reread"), bytes);
     assert_eq!(fs::read(decoy).expect("replacement untouched"), b"decoy");
     assert!(!moved.join("escalations.lock").exists());
@@ -639,7 +639,7 @@ fn darwin_refuses_journal_root_acl_before_probing_or_reading() {
     let root = fixture.state_root();
     fs::create_dir(&root).expect("root");
     fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).expect("mode");
-    assert!(read_journal_bytes(&root).expect("empty journal").is_empty());
+    assert_eq!(read_journal_bytes(&root).expect("empty journal"), b"");
     assert!(
         std::process::Command::new("/bin/chmod")
             .args(["+a", "everyone allow add_file"])

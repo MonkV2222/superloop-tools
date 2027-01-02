@@ -232,7 +232,7 @@ fn darwin_outbox_review_refuses_extended_acls_on_events_and_directories() {
     };
     grant(&event, "everyone allow write");
     let review = load().expect("report invalid file");
-    assert!(review.events().is_empty());
+    assert_eq!(review.events().len(), 0);
     assert_eq!(review.malformed_files(), &[event]);
     grant(&outbox, "everyone allow add_file");
     assert!(matches!(load(), Err(ReviewError::OutboxUnavailable { .. })));
