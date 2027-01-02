@@ -1,5 +1,7 @@
 #![doc = include_str!("../README.md")]
 
+#[cfg(target_os = "macos")]
+mod darwin_destinations;
 pub mod pages;
 pub mod retirement;
 
@@ -762,6 +764,15 @@ fn build_plan(
     let targets_per_root = target_count.checked_div(roots.len()).unwrap_or(0);
     let (plain_roots, skipped_roots) = available_roots(request, map, roots, target_count)?;
     let target_count = target_count - skipped_roots.len() * targets_per_root;
+    #[cfg(target_os = "macos")]
+    darwin_destinations::validate(
+        &plain_roots,
+        &map.targets,
+        &normalized_destinations,
+        target_count,
+        request.dry_run,
+    )
+    .map_err(|error| error.with_skipped(&skipped_roots))?;
     for root in &plain_roots {
         for (target, destination_relative) in map.targets.iter().zip(&normalized_destinations) {
             let index = targets.len() + 1;
@@ -1104,10 +1115,10 @@ fn plan_file(
 ) -> Result<PlannedTarget, InstallError> {
     let destination = root.join(&destination_relative);
     let backup = destination.with_file_name(backup_file_name(&destination));
-    let parent_check = if staging {
+    let parent_check = if staging && !cfg!(target_os = "macos") {
         validate_root_prefix(root)
     } else {
-        validate_destination_parent(root, &destination_relative)
+        validate_destination_parent(root, &destination_relative, staging)
     };
     parent_check.map_err(|reason| {
         InstallError::preflight(
@@ -2347,10 +2358,10 @@ fn revalidate_target(
         touched: false,
         last_completed: "preflight".to_owned(),
     })?;
-    (if allow_missing_root {
+    (if allow_missing_root && !cfg!(target_os = "macos") {
         Ok(())
     } else {
-        validate_destination_parent(root, &target.destination_relative)
+        validate_destination_parent(root, &target.destination_relative, allow_missing_root)
     })
     .map_err(|_reason| StepFailure {
         class: RefusalClass::ConcurrentChange,
@@ -2640,8 +2651,12 @@ fn validate_source_components(
     Ok(())
 }
 
-fn validate_destination_parent(root: &Path, relative: &Path) -> Result<(), RefusalReason> {
-    validate_root(root)?;
+fn validate_destination_parent(
+    root: &Path,
+    relative: &Path,
+    allow_missing_root: bool,
+) -> Result<(), RefusalReason> {
+    check_root(root, allow_missing_root)?;
     let Some(parent) = relative.parent() else {
         return Ok(());
     };

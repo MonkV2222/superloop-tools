@@ -4,6 +4,7 @@
 //! |---|---:|---|
 //! | Copy transaction | 7 | New, unchanged, changed, idempotent, wrong mode, source alias, and fixture map |
 //! | Preflight boundaries | 12 | Escape, duplicate, missing input, destination symlinks, backup identity, mode, schema exclusivity and root normalization |
+//! | macOS preflight | 6 | Case and Unicode aliases, repeated roots, reserved names, hard links and staged parent checks |
 //! | Rendering | 18 | Determinism, order, section bijection, uniqueness, base conflict, leftovers, overlay shape, parts, and cap |
 //! | Dry-run and reporting | 4 | Zero mutation, stable statuses, terminal framing, and refusal summaries |
 //! | Build, provenance and registry | 10 | Build records and refusals, staged and live domains, commit-sensitive provenance, inherited Git isolation, release identity, registry roots and collisions |
@@ -624,6 +625,241 @@ fn normalized_duplicate_destination_refuses_before_mutation() {
 
     assert_eq!(error.reason(), RefusalReason::DuplicateDestination);
     assert_eq!(stamp(&first), before);
+}
+
+#[cfg(target_os = "macos")]
+mod darwin_destinations {
+    use std::fmt::Write as _;
+    use std::fs;
+    use std::time::Duration;
+
+    use super::{Fixture, MAP_ROOT, RefusalReason, TargetOutcome, install, stamp, write_report};
+    use crate::{InstallError, InstallMap, validate_map_destinations};
+
+    fn plan(paths: &[&str], provenance: bool) -> String {
+        let mut map = format!("root = \"{MAP_ROOT}\"\n");
+        for (index, path) in paths.iter().enumerate() {
+            writeln!(
+                map,
+                "[[targets]]\nkind = 'copy'\nsource = 'source'\ndestination = '{path}'\nmode = '0644'"
+            )
+            .expect("map target");
+            if index == 1 && provenance {
+                map.push_str("provenance = true\n");
+            }
+        }
+        map
+    }
+
+    fn assert_refused(error: InstallError, reason: RefusalReason, count: usize) {
+        assert_eq!(error.reason(), reason);
+        assert_eq!(error.completed().len(), 0);
+        assert!(error.touched().is_empty());
+        assert_eq!(error.target_count, count);
+        let mut output = Vec::new();
+        write_report(&Err(error), Duration::ZERO, &mut output).expect("refusal report");
+        let text = String::from_utf8(output).expect("report");
+        assert_eq!(text.matches("RUN-REPORT ").count(), 1);
+        assert_eq!(text.matches("touched=no").count(), count);
+        assert!(text.contains("verdict=refused"));
+    }
+
+    fn sensitive(fixture: &Fixture) -> bool {
+        let sibling = fixture.temporary.path().join("probe");
+        fs::write(&sibling, b"probe").expect("case probe");
+        !sibling
+            .with_file_name("PROBE")
+            .try_exists()
+            .expect("lookup")
+    }
+
+    fn refusal(
+        fixture: &Fixture,
+        left: &str,
+        right: &str,
+        provenance: bool,
+        reason: RefusalReason,
+    ) {
+        fixture.source("source", b"new");
+        let first = fixture.target("first", b"old", 0o644);
+        let before = stamp(&first);
+        let map = plan(&["first", left, right], provenance);
+        for dry_run in [true, false] {
+            let error = fixture.run(&map, dry_run).expect_err("unsafe plan");
+            assert_refused(error, reason, 3 + usize::from(provenance));
+            assert_eq!(stamp(&first), before);
+            assert!(!fixture.root.join("first.pre-deploy").exists());
+            assert!(!fixture.root.join("pending").exists());
+        }
+    }
+
+    /// ´test:unit:darwin-absent-names-use-volume-case-policy´
+    #[test]
+    fn absent_names_use_volume_case_policy() {
+        let fixture = Fixture::new();
+        let case_sensitive = sensitive(&fixture);
+        fixture.source("source", b"new");
+        fixture.commit();
+        for (left, right, reason) in [
+            (
+                "pending/name",
+                "pending/NAME",
+                RefusalReason::DuplicateDestination,
+            ),
+            (
+                "pending/Sub/a",
+                "pending/sub/a",
+                RefusalReason::DuplicateDestination,
+            ),
+            (
+                "pending/a",
+                "pending/A.PRE-DEPLOY",
+                RefusalReason::BackupDestinationCollision,
+            ),
+            (
+                "pending/a",
+                "pending/A.PROVENANCE",
+                RefusalReason::ProvenanceCollision,
+            ),
+            (
+                "pending/a",
+                "pending/A.PROVENANCE.PRE-DEPLOY",
+                RefusalReason::ProvenanceCollision,
+            ),
+            (
+                "pending/a",
+                "pending/A/file",
+                RefusalReason::DestinationComponent,
+            ),
+        ] {
+            let provenance = reason == RefusalReason::ProvenanceCollision;
+            if case_sensitive {
+                let map = plan(&["first", left, right], provenance);
+                fixture
+                    .run(&map, true)
+                    .expect("distinct case-sensitive paths");
+            } else {
+                refusal(&fixture, left, right, provenance, reason);
+            }
+        }
+    }
+
+    /// ´test:unit:darwin-absent-files-cannot-be-required-directories´
+    #[test]
+    fn absent_files_cannot_be_required_directories() {
+        let fixture = Fixture::new();
+        for (left, right) in [
+            ("pending/file", "pending/file/child"),
+            ("pending/file/child", "pending/file"),
+            ("pending/file", "pending/file.pre-deploy/child"),
+        ] {
+            refusal(
+                &fixture,
+                left,
+                right,
+                false,
+                RefusalReason::DestinationComponent,
+            );
+        }
+    }
+
+    /// ´test:unit:darwin-existing-file-and-parent-aliases-share-reservations´
+    #[test]
+    fn existing_file_and_parent_aliases_share_reservations() {
+        let fixture = Fixture::new();
+        let left = fixture.target("left", b"original", 0o644);
+        let before = stamp(&left);
+        fs::hard_link(&left, fixture.root.join("right")).expect("alias");
+        refusal(
+            &fixture,
+            "left",
+            "right",
+            false,
+            RefusalReason::DuplicateDestination,
+        );
+        assert_eq!(stamp(&left), before);
+        if !sensitive(&fixture) {
+            fs::create_dir(fixture.root.join("folder")).expect("existing parent");
+            refusal(
+                &fixture,
+                "folder/file",
+                "FOLDER/file",
+                false,
+                RefusalReason::DuplicateDestination,
+            );
+            assert!(!fixture.root.join("folder/file").exists());
+        }
+    }
+
+    /// ´test:unit:darwin-unicode-ambiguity-and-distinct-paths´
+    #[test]
+    fn unicode_ambiguity_and_distinct_paths() {
+        let fixture = Fixture::new();
+        let composed = "caf\u{e9}";
+        let decomposed = "cafe\u{301}";
+        let probe = fixture.temporary.path().join(composed);
+        fs::write(&probe, b"probe").expect("unicode probe");
+        assert!(
+            probe
+                .with_file_name(decomposed)
+                .try_exists()
+                .expect("APFS lookup")
+        );
+        refusal(
+            &fixture,
+            composed,
+            decomposed,
+            false,
+            RefusalReason::DestinationComponent,
+        );
+        let map = plan(&["one/name", "two/name", "other/café"], false);
+        let first = fixture.run(&map, false).expect("distinct parents");
+        assert_eq!(first.count(TargetOutcome::New), 3);
+        let second = fixture.run(&map, false).expect("repeat");
+        assert_eq!(second.count(TargetOutcome::Unchanged), 3);
+    }
+
+    /// ´test:unit:darwin-staging-refuses-missing-file-parent-and-existing-symlink´
+    #[test]
+    fn staging_refuses_missing_file_parent_and_existing_symlink() {
+        let fixture = Fixture::new();
+        fixture.source("source", b"new");
+        let stage = fixture.temporary.path().join("stage");
+        fs::write(&fixture.map, plan(&["first", "a", "a/child"], false)).expect("fixture map");
+        for dry_run in [true, false] {
+            let mut request = fixture.request(dry_run);
+            request.destdir = Some(&stage);
+            let error = install(request).expect_err("missing parent conflict");
+            assert_refused(error, RefusalReason::DestinationComponent, 3);
+            assert!(!stage.exists());
+        }
+        let root = stage.join(fixture.root.strip_prefix("/").expect("absolute"));
+        fs::create_dir_all(&root).expect("staged tree");
+        std::os::unix::fs::symlink(&fixture.root, root.join("linked")).expect("alias");
+        fs::write(&fixture.map, plan(&["first", "linked/child"], false)).expect("fixture map");
+        for dry_run in [true, false] {
+            let mut request = fixture.request(dry_run);
+            request.destdir = Some(&stage);
+            let error = install(request).expect_err("destination parent symlink");
+            assert_refused(error, RefusalReason::DestinationSymlink, 2);
+            assert!(!root.join("first").exists());
+            assert!(!fixture.root.join("child").exists());
+        }
+    }
+
+    /// ´test:unit:darwin-repeated-expanded-roots-share-reservations´
+    #[test]
+    fn repeated_expanded_roots_share_reservations() {
+        let fixture = Fixture::new();
+        let map: InstallMap = toml::from_str(&plan(&["file"], false)).expect("map");
+        let destinations = validate_map_destinations(&map.targets, true).expect("map names");
+        let roots = [fixture.root.clone(), fixture.root];
+        let error =
+            crate::darwin_destinations::validate(&roots, &map.targets, &destinations, 2, true)
+                .expect_err("repeated expanded root");
+        assert_eq!(error.target_index(), Some(2));
+        assert_refused(error, RefusalReason::DuplicateDestination, 2);
+    }
 }
 
 /// ´test:unit:target-cannot-collide-with-another-target-backup´

@@ -1,5 +1,6 @@
 pkg_superloop_install_rust = files(
   'src/bin/superloop-install.rs',
+  'src/darwin_destinations.rs',
   'src/lib.rs',
   'src/pages.rs',
   'src/retirement.rs',
