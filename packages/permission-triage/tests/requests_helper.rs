@@ -318,10 +318,14 @@ impl OwnerFixture {
     }
 
     fn at(base: &std::path::Path) -> Self {
+        // Concurrent owners can read the same clock tick on Darwin.
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let path = base.join(format!(
-            "requests-owner-{}-{}",
+            "requests-owner-{}-{}-{}",
             std::process::id(),
-            request_core::now_ns().expect("clock")
+            request_core::now_ns().expect("clock"),
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         for directory in [&path, &path.join("registry"), &path.join("state")] {
             std::fs::create_dir(directory).expect("fixture directory");
