@@ -1,26 +1,62 @@
 //! A small synthetic supervisor proves only the fixture side of the protocol.
+#[cfg(target_os = "macos")]
+#[path = "support/darwin_refusal.rs"]
+mod darwin_refusal;
+
+#[cfg(not(target_os = "macos"))]
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
+#[cfg(not(target_os = "macos"))]
 use nix::sys::signal::{Signal, kill};
+#[cfg(not(target_os = "macos"))]
 use nix::sys::wait::{Id, WaitPidFlag, WaitStatus, waitid};
+#[cfg(not(target_os = "macos"))]
 use nix::unistd::{Pid, pipe2};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(not(target_os = "macos"))]
+use serde_json::json;
+#[cfg(not(target_os = "macos"))]
 use std::ffi::CString;
+#[cfg(not(target_os = "macos"))]
 use std::fs;
+#[cfg(not(target_os = "macos"))]
 use std::io::Read as _;
+#[cfg(not(target_os = "macos"))]
 use std::os::fd::{AsRawFd as _, OwnedFd};
+#[cfg(not(target_os = "macos"))]
 use std::os::unix::fs::PermissionsExt as _;
+#[cfg(not(target_os = "macos"))]
 use std::os::unix::process::CommandExt as _;
-use std::process::{Command, Stdio};
+use std::process::Command;
+#[cfg(not(target_os = "macos"))]
+use std::process::Stdio;
+#[cfg(not(target_os = "macos"))]
 use std::time::Duration;
 
 // Serialize staging and fork: another test child must not inherit a staging
 // writer and transiently deny exec with ETXTBSY. This does not serialize streams.
 static SPAWN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const BINARY: &str = env!("CARGO_BIN_EXE_credential-fixture");
+
+/// ´test:integration:darwin-fixture-refuses-before-input´
+#[cfg(target_os = "macos")]
+#[test]
+fn darwin_fixture_refuses_before_input() {
+    let _guard = SPAWN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    darwin_refusal::check(
+        Command::new(BINARY).arg("emit"),
+        "credential-fixture",
+        "--case-record",
+    );
+}
+
+#[cfg(not(target_os = "macos"))]
 struct Case {
     dir: tempfile::TempDir,
     value: Value,
 }
+#[cfg(not(target_os = "macos"))]
 impl Case {
     fn new() -> Self {
         Self {
@@ -37,6 +73,7 @@ impl Case {
         path
     }
 }
+#[cfg(not(target_os = "macos"))]
 struct Observed {
     output: std::process::Output,
     streams: [Vec<u8>; 2],
@@ -45,7 +82,9 @@ struct Observed {
 }
 
 // A negative-control assertion must not leave a stopped fixture behind.
+#[cfg(not(target_os = "macos"))]
 struct ChildGuard(Option<std::process::Child>);
+#[cfg(not(target_os = "macos"))]
 impl Drop for ChildGuard {
     fn drop(&mut self) {
         if let Some(child) = self.0.as_mut() {
@@ -56,6 +95,7 @@ impl Drop for ChildGuard {
 }
 
 // Keep the pre-fork resources and their child callback in one reviewed lifetime.
+#[cfg(not(target_os = "macos"))]
 #[allow(unsafe_code, clippy::too_many_lines)]
 fn invoke(case: &Case, convention: &str, raw: Option<&[u8]>, mode: u32, drain: bool) -> Observed {
     let _guard = SPAWN
@@ -311,6 +351,7 @@ fn invoke(case: &Case, convention: &str, raw: Option<&[u8]>, mode: u32, drain: b
         extra,
     }
 }
+#[cfg(not(target_os = "macos"))]
 fn refuse(observed: &Observed, class: &str) {
     assert_eq!(
         observed.output.status.code(),
@@ -330,6 +371,7 @@ fn refuse(observed: &Observed, class: &str) {
     );
 }
 /// ´test:integration:fixture-patterns-and-barrier´
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[allow(unsafe_code)]
 fn fixture_patterns_and_barrier() {
@@ -380,6 +422,7 @@ fn fixture_patterns_and_barrier() {
     assert_eq!(observed.streams[1], vec![0, 1, 2, 3, 4]);
 }
 /// ´test:integration:fixture-convention-refusals´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn fixture_convention_refusals() {
     for (variant, class) in [
@@ -403,6 +446,7 @@ fn fixture_convention_refusals() {
     }
 }
 /// ´test:integration:fixture-record-refusals´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn fixture_record_refusals() {
     for (pointer, value, class) in [
@@ -473,6 +517,7 @@ fn fixture_record_refusals() {
     );
 }
 /// ´test:integration:fixture-injected-behaviors´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn fixture_injected_behaviors() {
     for (behavior, lengths) in [
@@ -495,6 +540,7 @@ fn fixture_injected_behaviors() {
     assert!(observed.stopped && observed.extra);
 }
 /// ´test:integration:fixture-blocked-stream-is-bounded´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn fixture_blocked_stream_is_bounded() {
     let mut case = Case::new();
@@ -528,6 +574,7 @@ fn fixture_control_plane() {
 }
 
 /// ´test:integration:fixture-custody-and-root-refusal´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn fixture_custody_and_root_refusal() {
     for (variant, class) in [
@@ -549,6 +596,7 @@ fn fixture_custody_and_root_refusal() {
 }
 
 /// ´test:integration:fixture-broken-pipe-refuses´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn fixture_broken_pipe_refuses() {
     refuse(
@@ -558,6 +606,7 @@ fn fixture_broken_pipe_refuses() {
 }
 
 /// ´test:integration:fixture-reexec-state-refuses´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn fixture_reexec_state_refuses() {
     for behavior in ["normal", "reexec-extra"] {
@@ -571,6 +620,7 @@ fn fixture_reexec_state_refuses() {
 }
 
 /// ´test:integration:fixture-case-rejects-nonpublic-input´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn fixture_case_rejects_nonpublic_input() {
     for field in ["bytes", "credential", "key", "environment", "input_path"] {
@@ -595,6 +645,7 @@ fn fixture_case_rejects_nonpublic_input() {
 }
 
 /// ´test:integration:fixture-manager-stop-at-barrier-emits-nothing´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn fixture_manager_stop_at_barrier_emits_nothing() {
     use std::os::unix::process::ExitStatusExt as _;

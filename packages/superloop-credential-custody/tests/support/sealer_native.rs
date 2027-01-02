@@ -1,11 +1,14 @@
 //! Test-only native stdin/stdout/stderr peer. This is not encryption or an operator artifact.
+#[cfg(not(target_os = "macos"))]
 use std::io::{Read as _, Write as _};
 
+#[cfg(not(target_os = "macos"))]
 fn main() {
     if let Err(code) = run() {
         std::process::exit(code);
     }
 }
+#[cfg(not(target_os = "macos"))]
 fn run() -> Result<(), i32> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.len() != 5
@@ -82,6 +85,7 @@ fn run() -> Result<(), i32> {
     Ok(())
 }
 
+#[cfg(not(target_os = "macos"))]
 #[allow(unsafe_code)]
 fn self_check() -> bool {
     #[repr(C)]
@@ -136,4 +140,14 @@ fn self_check() -> bool {
         }
     }
     true
+}
+
+#[cfg(target_os = "macos")]
+fn main() -> std::process::ExitCode {
+    use std::io::Write as _;
+    let _reported = writeln!(
+        std::io::stderr().lock(),
+        "unsupported-platform: custody sealer peer requires Linux"
+    );
+    std::process::ExitCode::FAILURE
 }

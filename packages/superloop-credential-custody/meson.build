@@ -63,6 +63,7 @@ pkg_superloop_credential_custody_rust = files(
   'src/identity.rs',
   'tests/subprocess_contract.rs',
   'tests/support/campaign_evidence.rs',
+  'tests/support/darwin_refusal.rs',
 )
 pkg_superloop_credential_custody_prose = files('README.md')
 pkg_superloop_credential_custody_toml = []

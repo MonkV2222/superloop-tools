@@ -1,15 +1,29 @@
 //! Synthetic command-boundary tests; no secret, supervisor or host key.
+#[cfg(not(target_os = "macos"))]
 #[path = "support/campaign_evidence.rs"]
 mod campaign_evidence;
+#[cfg(target_os = "macos")]
+#[path = "support/darwin_refusal.rs"]
+mod darwin_refusal;
 
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(not(target_os = "macos"))]
+use serde_json::json;
+#[cfg(not(target_os = "macos"))]
 use sha2::{Digest as _, Sha256};
+#[cfg(not(target_os = "macos"))]
 use std::fs;
+#[cfg(not(target_os = "macos"))]
 use std::os::unix::fs::PermissionsExt as _;
+#[cfg(not(target_os = "macos"))]
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Command;
+#[cfg(not(target_os = "macos"))]
+use std::process::Output;
+#[cfg(not(target_os = "macos"))]
 use tempfile::TempDir;
 
+#[cfg(not(target_os = "macos"))]
 const PAYLOAD: &str = r"import base64, pathlib, sys
 assert sys.flags.isolated == 1
 root = pathlib.Path(sys.argv[1])
@@ -38,6 +52,7 @@ for name in ('alpha', 'beta'):
 print('pair', 'same-constant-both-names', values['alpha'] == values['beta'])
 ";
 
+#[cfg(not(target_os = "macos"))]
 fn hash(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
@@ -49,9 +64,11 @@ fn hash(bytes: &[u8]) -> String {
         })
         .collect()
 }
+#[cfg(not(target_os = "macos"))]
 fn mode(path: &Path, value: u32) {
     fs::set_permissions(path, fs::Permissions::from_mode(value)).unwrap();
 }
+#[cfg(not(target_os = "macos"))]
 fn parameter_bytes(path: &Path, bytes: &[u8]) {
     if path.exists() {
         mode(path, 0o600);
@@ -59,6 +76,7 @@ fn parameter_bytes(path: &Path, bytes: &[u8]) {
     fs::write(path, bytes).unwrap();
     mode(path, 0o400);
 }
+#[cfg(not(target_os = "macos"))]
 fn refused(output: &Output, class: &str) {
     refuse(output);
     let diagnostic: Value = serde_json::from_slice(&output.stderr).unwrap();
@@ -73,6 +91,33 @@ fn refused(output: &Output, class: &str) {
 fn binary() -> Command {
     Command::new(env!("CARGO_BIN_EXE_superloop-credential-custody"))
 }
+
+/// ´test:integration:darwin-custody-refuses-before-input´
+#[cfg(target_os = "macos")]
+#[test]
+fn darwin_custody_refuses_before_input() {
+    for (operation, selector) in [
+        ("length-observe", "--case"),
+        ("format-discover", "--case"),
+        ("identity-check", "--calibration"),
+        ("calibration-run", "--campaign"),
+        ("completion", "--case"),
+        ("descriptors", "--case"),
+        ("barrier-release", "--case"),
+    ] {
+        let mut command = binary();
+        command.args([operation, selector, "SENSITIVE_SENTINEL"]);
+        if matches!(
+            operation,
+            "length-observe" | "format-discover" | "identity-check"
+        ) {
+            command.args(["--receipt", "result"]);
+        }
+        darwin_refusal::check(&mut command, "superloop-credential-custody", "--parameters");
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 fn git(root: &Path, args: &[&str]) -> Output {
     let out = Command::new("/usr/bin/git")
         .arg("-C")
@@ -89,10 +134,12 @@ fn git(root: &Path, args: &[&str]) -> Output {
     );
     out
 }
+#[cfg(not(target_os = "macos"))]
 struct Fixture {
     dir: TempDir,
     record: Value,
 }
+#[cfg(not(target_os = "macos"))]
 impl Fixture {
     fn new() -> Self {
         Self::payload(PAYLOAD)
@@ -231,6 +278,7 @@ impl Fixture {
         self.campaign();
     }
 }
+#[cfg(not(target_os = "macos"))]
 fn pass(output: &Output) -> Value {
     assert!(
         output.status.success(),
@@ -241,6 +289,7 @@ fn pass(output: &Output) -> Value {
     assert!(output.stdout.ends_with(b"\n"));
     serde_json::from_slice(&output.stdout).unwrap()
 }
+#[cfg(not(target_os = "macos"))]
 fn refuse(output: &Output) {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(output.stdout, [] as [u8; 0]);
@@ -249,6 +298,7 @@ fn refuse(output: &Output) {
 }
 
 /// ´test:integration:kernel-open-refusal-is-metadata-only´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn kernel_open_refusal_is_metadata_only() {
     let fixture = Fixture::new();
@@ -279,6 +329,7 @@ fn kernel_open_refusal_is_metadata_only() {
 }
 
 /// ´test:integration:known-lengths-and-identity´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn known_lengths_and_identity() {
     let f = Fixture::new();
@@ -294,6 +345,7 @@ fn known_lengths_and_identity() {
 }
 
 /// ´test:integration:record-refusals-before-effects´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn record_refusals_before_effects() {
     for (pointer, value) in [
@@ -331,6 +383,7 @@ fn record_refusals_before_effects() {
 }
 
 /// ´test:integration:duplicate-and-excessive-records´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn duplicate_and_excessive_records() {
     for content in [
@@ -352,6 +405,7 @@ fn duplicate_and_excessive_records() {
 }
 
 /// ´test:integration:malformed-sealed-files´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn malformed_sealed_files() {
     for bytes in [
@@ -373,6 +427,7 @@ fn malformed_sealed_files() {
 }
 
 /// ´test:integration:missing-and-uncompleted-files´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn missing_and_uncompleted_files() {
     let f = Fixture::new();
@@ -389,6 +444,7 @@ fn missing_and_uncompleted_files() {
 }
 
 /// ´test:integration:inconsistent-content-constant´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn inconsistent_content_constant() {
     let mut f = Fixture::new();
@@ -397,6 +453,7 @@ fn inconsistent_content_constant() {
 }
 
 /// ´test:integration:payload-and-source-digest-refusals´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn payload_and_source_digest_refusals() {
     let f = Fixture::new();
@@ -412,6 +469,7 @@ fn payload_and_source_digest_refusals() {
 }
 
 /// ´test:integration:payload-complete-row-contract´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn payload_complete_row_contract() {
     for (source, diagnostic) in [
@@ -442,6 +500,7 @@ fn payload_complete_row_contract() {
 }
 
 /// ´test:integration:discovery-never-accepts-length´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn discovery_never_accepts_length() {
     let mut f = Fixture::new();
@@ -462,12 +521,14 @@ fn discovery_never_accepts_length() {
     refused(&f.check(), "calibration-shape");
 }
 
+#[cfg(not(target_os = "macos"))]
 fn discovery_record(f: &Fixture) -> Value {
     json!({"schema":1,"command":"format-discover","case":"representation-case",
         "input":f.dir.path().join("sealed/alpha/3-a.sealed"),
         "evidence_root":f.dir.path().join("evidence"),"file_bytes":1024})
 }
 
+#[cfg(not(target_os = "macos"))]
 fn discovery_command(f: &Fixture, record: &Value) -> Command {
     let path = f.dir.path().join("discovery.json");
     parameter_bytes(&path, &serde_json::to_vec(record).unwrap());
@@ -481,6 +542,7 @@ fn discovery_command(f: &Fixture, record: &Value) -> Command {
 }
 
 /// ´test:integration:discovery-record-is-separate-and-strict´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn discovery_record_is_separate_and_strict() {
     for (key, value, class) in [
@@ -526,6 +588,7 @@ fn discovery_record_is_separate_and_strict() {
 }
 
 /// ´test:integration:receipt-exclusivity-and-modes´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn receipt_exclusivity_and_modes() {
     let f = Fixture::new();
@@ -549,6 +612,7 @@ fn receipt_exclusivity_and_modes() {
 }
 
 /// ´test:integration:every-identity-member-drift´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn every_identity_member_drift() {
     for role in 0..7 {
@@ -577,6 +641,7 @@ fn every_identity_member_drift() {
 }
 
 /// ´test:integration:missing-calibration-member´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn missing_calibration_member() {
     let f = Fixture::new();
@@ -594,6 +659,7 @@ fn missing_calibration_member() {
 }
 
 /// ´test:integration:bounded-child-failure-and-redaction´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn bounded_child_failure_and_redaction() {
     for (source, timeout, class) in [
@@ -634,6 +700,7 @@ fn control_plane_output() {
 }
 
 /// ´test:integration:interpreter-bytes-are-compared´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn interpreter_bytes_are_compared() {
     let mut f = Fixture::new();
@@ -677,6 +744,7 @@ fn terminal_refusal_before_semantics() {
 }
 
 /// ´test:integration:output-write-failure-is-not-success´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn output_write_failure_is_not_success() {
     let f = Fixture::new();
@@ -691,6 +759,7 @@ fn output_write_failure_is_not_success() {
 }
 
 /// ´test:integration:wrapped-format-is-frozen´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn wrapped_format_is_frozen() {
     let mut f = Fixture::new();
@@ -721,6 +790,7 @@ fn wrapped_format_is_frozen() {
 }
 
 /// ´test:integration:sealed-digest-custody-and-limits´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn sealed_digest_custody_and_limits() {
     let f = Fixture::new();
@@ -741,6 +811,7 @@ fn sealed_digest_custody_and_limits() {
 }
 
 /// ´test:integration:repeated-campaign-output-refuses´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn repeated_campaign_output_refuses() {
     let mut f = Fixture::new();
@@ -752,6 +823,7 @@ fn repeated_campaign_output_refuses() {
 }
 
 /// ´test:integration:identity-file-symlinks-refuse´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn identity_file_symlinks_refuse() {
     let f = Fixture::new();
@@ -763,6 +835,7 @@ fn identity_file_symlinks_refuse() {
 }
 
 /// ´test:integration:complete-partial-file-is-not-calibration´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn complete_partial_file_is_not_calibration() {
     let f = Fixture::new();
@@ -784,6 +857,7 @@ fn complete_partial_file_is_not_calibration() {
 }
 
 /// ´test:integration:parameter-custody-before-probes´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn parameter_custody_before_probes() {
     let f = Fixture::new();
@@ -824,6 +898,7 @@ fn parameter_custody_before_probes() {
 }
 
 /// ´test:integration:sealed-directory-custody-before-probes´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn sealed_directory_custody_before_probes() {
     let f = Fixture::new();
@@ -857,6 +932,7 @@ fn sealed_directory_custody_before_probes() {
 }
 
 /// ´test:integration:inconsistent-offsets-reach-observer´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn inconsistent_offsets_reach_observer() {
     // Emit complete, arithmetically consistent rows without rejecting offsets
@@ -874,6 +950,7 @@ fn inconsistent_offsets_reach_observer() {
 }
 
 /// ´test:integration:calibration-computation-and-measure-drift´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn calibration_computation_and_measure_drift() {
     for member in ["computation", "measure"] {
@@ -893,6 +970,7 @@ fn calibration_computation_and_measure_drift() {
 }
 
 /// ´test:integration:inherited-descriptors-do-not-reach-probes´
+#[cfg(not(target_os = "macos"))]
 #[test]
 #[allow(unsafe_code)]
 fn inherited_descriptors_do_not_reach_probes() {
@@ -922,6 +1000,7 @@ fn inherited_descriptors_do_not_reach_probes() {
 }
 
 /// ´test:integration:identity-members-must-be-distinct´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn identity_members_must_be_distinct() {
     let mut f = Fixture::new();
@@ -938,6 +1017,7 @@ fn identity_members_must_be_distinct() {
 }
 
 /// ´test:integration:frozen-form-binds-text-byte-count´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn frozen_form_binds_text_byte_count() {
     let f = Fixture::new();
@@ -952,6 +1032,7 @@ fn frozen_form_binds_text_byte_count() {
 }
 
 /// ´test:integration:program-custody-before-execution´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn program_custody_before_execution() {
     for permissions in [0o777, 0o644, 0o4755] {
@@ -986,6 +1067,7 @@ fn program_custody_before_execution() {
 }
 
 /// ´test:integration:repository-and-evidence-ancestors-are-protected´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn repository_and_evidence_ancestors_are_protected() {
     let f = Fixture::new();
@@ -1030,6 +1112,7 @@ fn repository_and_evidence_ancestors_are_protected() {
 }
 
 /// ´test:integration:probe-output-is-digest-only´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn probe_output_is_digest_only() {
     let mut f = Fixture::new();
@@ -1048,6 +1131,7 @@ fn probe_output_is_digest_only() {
 }
 
 /// ´test:integration:probe-digest-record-is-strict´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn probe_digest_record_is_strict() {
     for value in ["", "xyz", &"a".repeat(63), &"A".repeat(64)] {
@@ -1063,6 +1147,7 @@ fn probe_digest_record_is_strict() {
 }
 
 /// ´test:integration:source-missing-object-cannot-start-transport´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn source_missing_object_cannot_start_transport() {
     let f = Fixture::new();
@@ -1109,6 +1194,7 @@ fn source_missing_object_cannot_start_transport() {
 }
 
 /// ´test:integration:launcher-entrypoints-refuse-ordinary-uid-before-inputs´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn launcher_entrypoints_refuse_ordinary_uid_before_inputs() {
     assert_ne!(nix::unistd::geteuid().as_raw(), 0);
