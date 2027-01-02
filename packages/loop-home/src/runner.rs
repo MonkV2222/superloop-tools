@@ -16,32 +16,20 @@ pub const DOOR_AGENT_PROGRAM: &str = concat!(
 use std::io;
 use std::path::Path;
 use std::process::Command;
-#[cfg(not(target_os = "macos"))]
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use crate::{CommandSpec, IoMode};
 
-#[cfg(not(target_os = "macos"))]
 mod signals;
 
-#[cfg(not(target_os = "macos"))]
 pub(crate) fn watched_literal() -> String {
     // Planning and arming run synchronously in the single-threaded entry.
     // A failed disposition query must reach the relay's named refusal.
     signals::watched_bits().map_or_else(|_| "unavailable".to_owned(), |bits| bits.to_string())
 }
 
-#[cfg(target_os = "macos")]
-pub(crate) fn watched_literal() -> String {
-    "unavailable".to_owned()
-}
-
 pub(crate) fn validate_watched(value: Option<&str>) -> Result<(), crate::LoopError> {
-    #[cfg(target_os = "macos")]
-    if value == Some("unavailable") {
-        return Err(crate::LoopError::refusal(SIGNAL_REFUSAL));
-    }
     let valid = value.is_some_and(|value| {
         !value.is_empty()
             && value.bytes().all(|byte| byte.is_ascii_digit())
@@ -112,7 +100,6 @@ impl CommandDescriptors {
     /// if its caller accidentally left it inheritable. The parent flags stay intact.
     /// # Errors
     /// Refuses failure to duplicate the retained input; child setup failures surface at spawn.
-    #[cfg(not(target_os = "macos"))]
     #[allow(unsafe_code)]
     pub fn configure(&self, command: &mut Command) -> io::Result<()> {
         use std::os::fd::AsRawFd as _;
@@ -121,10 +108,24 @@ impl CommandDescriptors {
             command.stdin(input.try_clone()?);
         }
         let descriptors = self.inherited.clone();
-        // SAFETY: the child callback uses only close_range and fcntl syscalls.
+        // Darwin has no close_range. Take a bounded kernel inventory in the
+        // child, after fork and stdio setup, including descriptors above a
+        // lowered file limit. Allocate the buffer here, never after fork.
+        #[cfg(target_os = "macos")]
+        let mut inventory = vec![
+            libc::proc_fdinfo {
+                proc_fd: 0,
+                proc_fdtype: 0
+            };
+            4096
+        ];
+        // SAFETY: child setup only queries the kernel and changes fd flags.
         // Owned handles remain live in the closure and no parent flags change.
         unsafe {
             command.pre_exec(move || {
+                #[cfg(target_os = "macos")]
+                close_on_exec(&mut inventory)?;
+                #[cfg(not(target_os = "macos"))]
                 if libc::syscall(libc::SYS_close_range, 3_u32, u32::MAX, 4_u32) == -1 {
                     return Err(io::Error::last_os_error());
                 }
@@ -138,26 +139,46 @@ impl CommandDescriptors {
         }
         Ok(())
     }
-
-    /// Require child-only close-on-exec for every unlisted descriptor.
-    ///
-    /// # Errors
-    /// macOS has no `close_range` operation for this command setup. Scanning
-    /// to the current file limit misses descriptors opened before a reduction.
-    #[cfg(target_os = "macos")]
-    pub fn configure(&self, _command: &mut Command) -> io::Result<()> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            DESCRIPTOR_REFUSAL,
-        ))
-    }
 }
 
+// Preserve Rust's exec-error pipe through the callback. Closing descriptors
+// outright would turn exec failures into apparent successes.
 #[cfg(target_os = "macos")]
-const DESCRIPTOR_REFUSAL: &str = "anchor-missing: operation=runner purpose=descriptors: child descriptor allowlist requires Linux close_range";
-#[cfg(target_os = "macos")]
-const SIGNAL_REFUSAL: &str =
-    "relay-signals: inherited command supervision requires Linux signalfd and waitid";
+#[allow(unsafe_code)]
+fn close_on_exec(inventory: &mut [libc::proc_fdinfo]) -> io::Result<()> {
+    let overflow = || io::Error::from_raw_os_error(libc::EOVERFLOW);
+    let bytes = i32::try_from(size_of_val(inventory)).map_err(|_| overflow())?;
+    // SAFETY: proc_pidinfo reads the calling child's table into the supplied
+    // fixed-size buffer. No process can open another fd in this child.
+    let used = unsafe {
+        libc::proc_pidinfo(
+            libc::getpid(),
+            libc::PROC_PIDLISTFDS,
+            0,
+            inventory.as_mut_ptr().cast(),
+            bytes,
+        )
+    };
+    if used <= 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // A full buffer can be truncated. Never exec with uncertain coverage.
+    if used >= bytes || used % libc::PROC_PIDLISTFD_SIZE != 0 {
+        return Err(overflow());
+    }
+    let count = usize::try_from(used / libc::PROC_PIDLISTFD_SIZE).map_err(|_| overflow())?;
+    for entry in &inventory[..count] {
+        let fd = entry.proc_fd;
+        // SAFETY: the inventory refers to this child. F_SETFD does not
+        // change the flags on the parent's copy of an open file.
+        if fd > libc::STDERR_FILENO
+            && unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } == -1
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
 
 /// Captured status, streams, and monotonic command wall.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -213,7 +234,6 @@ pub trait Runner {
 #[derive(Default)]
 pub struct ProcessRunner;
 
-#[cfg(not(target_os = "macos"))]
 fn status_code(status: std::process::ExitStatus) -> i32 {
     status.code().unwrap_or(1)
 }
@@ -229,31 +249,34 @@ impl Runner for ProcessRunner {
 }
 
 impl ProcessRunner {
-    // Refuse before creating the owner's stop report or spawning a child.
-    #[cfg(target_os = "macos")]
-    fn run_command(
-        request: &CommandSpec,
-        _owner_report: Option<&Path>,
-    ) -> Result<CommandOutput, RunError> {
-        let started = Instant::now();
-        let detail = match request.io {
-            IoMode::Capture => DESCRIPTOR_REFUSAL,
-            IoMode::Inherit => SIGNAL_REFUSAL,
-        };
-        Err(RunError {
-            detail: detail.to_owned(),
-            wall: started.elapsed(),
-        })
-    }
-
-    // Keep signal relay and the spawned command in one operation.
-    #[cfg(not(target_os = "macos"))]
     #[allow(clippy::too_many_lines)]
     fn run_command(
         request: &CommandSpec,
         owner_report: Option<&Path>,
     ) -> Result<CommandOutput, RunError> {
         let started = Instant::now();
+        // These plans require a Linux mount namespace and mapped identities.
+        // Never start the relay or create owner state for them on a Mac.
+        #[cfg(target_os = "macos")]
+        if owner_report.is_some()
+            || matches!(
+                request.label.as_str(),
+                "_supervise-command"
+                    | "enter"
+                    | "enter-codex-renew"
+                    | "verify-entry"
+                    | "verify-roots"
+                    | "verify-cleanup"
+                    | "provision"
+                    | "migrate-cache"
+            )
+        {
+            return Err(RunError {
+                detail: "unsupported-platform: entered commands require Linux namespaces"
+                    .to_owned(),
+                wall: started.elapsed(),
+            });
+        }
         let _report = owner_report
             .map(signals::StopReport::create)
             .transpose()
@@ -331,8 +354,7 @@ impl ProcessRunner {
                     signals.renew_grace = renew_grace;
                     signals.prepare(&mut command);
                     request.descriptors.configure(&mut command)?;
-                    let mut child = command.spawn()?;
-                    signals.wait(&mut child)
+                    signals.wait(command.spawn()?)
                 })();
                 let status = result.map_err(|error: io::Error| RunError {
                     detail: error.to_string(),
@@ -378,12 +400,9 @@ pub(crate) fn publication_error(error: &io::Error) -> crate::LoopError {
 #[cfg(test)]
 mod descriptor_tests {
     use super::*;
-    #[cfg(not(target_os = "macos"))]
     use nix::fcntl::{FcntlArg, FdFlag, fcntl};
-    #[cfg(not(target_os = "macos"))]
     use std::io::{Read as _, Write as _};
     use std::os::fd::AsFd as _;
-    #[cfg(not(target_os = "macos"))]
     use std::os::fd::{AsRawFd as _, OwnedFd};
     use std::os::unix::net::UnixStream;
 
@@ -393,20 +412,52 @@ mod descriptor_tests {
     fn darwin_runner_refuses_before_creating_stop_report() {
         let root = crate::tests::TestDir::new("unsupported-runner");
         let report = root.path.join("private/stop");
-        for (mode, required) in [
-            (IoMode::Inherit, "signalfd"),
-            (IoMode::Capture, "close_range"),
-        ] {
+        for mode in [IoMode::Inherit, IoMode::Capture] {
             let request = CommandSpec::new("fixture", vec!["/usr/bin/true".into()], mode);
             let refusal = ProcessRunner::run_command(&request, Some(&report))
-                .expect_err("no unguarded child");
-            assert!(refusal.detail.contains(required));
+                .expect_err("no unguarded guest");
+            assert!(refusal.detail.contains("Linux namespaces"));
             assert!(!root.path.join("private").exists());
         }
-        let error = CommandDescriptors::default()
-            .configure(&mut Command::new("/usr/bin/true"))
-            .expect_err("no partial descriptor fence");
-        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        let plan = CommandSpec::new(
+            "verify-roots",
+            vec!["/usr/bin/true".into()],
+            IoMode::Capture,
+        );
+        assert!(
+            ProcessRunner
+                .run(&plan)
+                .expect_err("no guest probe")
+                .detail
+                .contains("Linux namespaces")
+        );
+    }
+
+    /// The inventory is taken after all pre-exec preparation, not at configure.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn darwin_descriptor_setup_hides_late_inheritance_and_preserves_exec_errors() {
+        let mut command = Command::new("python3");
+        CommandDescriptors::default()
+            .configure(&mut command)
+            .expect("setup");
+        let (unlisted, _other) = UnixStream::pair().expect("late socket");
+        fcntl(&unlisted, FcntlArg::F_SETFD(FdFlag::empty())).expect("late inheritance");
+        let output = command.args(["-c", "import os,sys\ntry: os.fstat(int(sys.argv[1]))\nexcept OSError: sys.exit(0)\nsys.exit(1)"])
+            .arg(unlisted.as_raw_fd().to_string()).output().expect("child");
+        assert!(output.status.success());
+        assert_eq!(
+            fcntl(&unlisted, FcntlArg::F_GETFD).expect("parent flags"),
+            0
+        );
+        let mut missing = Command::new("/nonexistent/runner-image");
+        CommandDescriptors::default()
+            .configure(&mut missing)
+            .expect("setup");
+        assert_eq!(
+            missing.spawn().expect_err("exec error").kind(),
+            io::ErrorKind::NotFound
+        );
     }
 
     /// The outer script saves and restores standard input, and in a separate run a child can reply through a socket supplied as its input.
@@ -415,7 +466,6 @@ mod descriptor_tests {
     /// Panics if ordinary entry loses the private socket carried as stdin.
     /// ´claim:loophome:ordinary-entry-carries-private-socket´
     /// ´test:unit:ordinary-entry-carries-private-socket-on-stdin´
-    #[cfg(not(target_os = "macos"))]
     #[test]
     fn ordinary_entry_carries_private_socket_on_stdin() {
         let record = crate::LoopRecord {
@@ -473,7 +523,6 @@ mod descriptor_tests {
     /// Panics if the descriptor fixture or its custody assertions fail.
     /// ´claim:loophome:command-descriptors-confine-child-inheritance´
     /// ´test:unit:command-descriptors-confine-child-inheritance´
-    #[cfg(not(target_os = "macos"))]
     #[test]
     fn command_descriptors_confine_child_inheritance() {
         let (held, mut writer) = UnixStream::pair().expect("held socket");

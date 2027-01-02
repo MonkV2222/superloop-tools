@@ -933,7 +933,6 @@ fn null_input_reference() -> File {
 /// ´claim:loophome:anchor-descriptor-system-failures-retain-their-cause´
 /// ´test:unit:anchor-descriptor-system-failures-retain-their-cause´
 #[test]
-#[allow(unsafe_code)]
 fn anchor_descriptor_system_failures_retain_their_cause() {
     const CHILD: &str = "SUPERLOOP_ANCHOR_DESCRIPTOR_CHILD";
     if std::env::var_os(CHILD).is_none() {
@@ -954,6 +953,12 @@ fn anchor_descriptor_system_failures_retain_their_cause() {
         );
         return;
     }
+    verify_descriptor_exhaustion();
+}
+
+// The parent test runs this in a fresh process with a private descriptor limit.
+#[allow(unsafe_code)]
+fn verify_descriptor_exhaustion() {
     let null = null_input_reference();
     let ceiling = u64::try_from(null.as_raw_fd()).expect("null descriptor") + 1;
     let fixture = Fixture::new();

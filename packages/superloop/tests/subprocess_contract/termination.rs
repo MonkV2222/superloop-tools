@@ -2,20 +2,29 @@
 
 use super::support;
 
+#[cfg(target_os = "linux")]
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::io::Write as _;
+#[cfg(target_os = "linux")]
+use std::io::{BufRead as _, BufReader, Read as _};
+#[cfg(target_os = "linux")]
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::CommandExt as _;
+#[cfg(target_os = "linux")]
 use std::path::Path;
 use std::process::{Command, Stdio};
+#[cfg(target_os = "linux")]
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
 use nix::sys::signal::{Signal, kill, killpg};
+#[cfg(target_os = "linux")]
 use nix::unistd::Pid;
 use support::{SerializedCommand as _, TestDir};
 
+#[cfg(target_os = "linux")]
 struct Cleanup {
     entry: Pid,
     private: Option<Pid>,
@@ -24,6 +33,7 @@ struct Cleanup {
 // This controller supplies a shell's session, job group and foreground handoff.
 // Every stop is observed before the next handoff; sleeps only yield while
 // polling for the private command's readiness record or its stopped state.
+#[cfg(target_os = "linux")]
 const JOB_SHELL: &str = r"
 import fcntl, os, pathlib, signal, sys, termios, time
 os.setsid()
@@ -113,6 +123,7 @@ finally:
 /// Panics only if fixture setup fails or a background resume takes the terminal.
 /// ´claim:entry:background-resume-keeps-shell-terminal´
 /// ´test:integration:background-resume-keeps-shell-terminal´
+#[cfg(target_os = "linux")]
 #[test]
 fn background_resume_keeps_shell_terminal() {
     job_control_case("bg");
@@ -124,6 +135,7 @@ fn background_resume_keeps_shell_terminal() {
 /// Panics only if fixture setup fails or a foregrounded background job cannot read.
 /// ´claim:entry:background-start-foreground-resume-reads-terminal´
 /// ´test:integration:background-start-foreground-resume-reads-terminal´
+#[cfg(target_os = "linux")]
 #[test]
 fn background_start_foreground_resume_reads_terminal() {
     job_control_case("fg");
@@ -135,6 +147,7 @@ fn background_start_foreground_resume_reads_terminal() {
 /// Panics only if fixture setup fails or an explicit private SIGSTOP is lost.
 /// ´claim:entry:explicit-stop-reaches-caller´
 /// ´test:integration:explicit-stop-reaches-caller´
+#[cfg(target_os = "linux")]
 #[test]
 fn explicit_stop_reaches_caller() {
     job_control_case("stop");
@@ -146,11 +159,13 @@ fn explicit_stop_reaches_caller() {
 /// Panics only if fixture setup fails or a terminal stop prevents timeout expiry.
 /// ´claim:entry:terminal-stop-does-not-stop-timeout´
 /// ´test:integration:terminal-stop-does-not-stop-timeout´
+#[cfg(target_os = "linux")]
 #[test]
 fn terminal_stop_does_not_stop_timeout() {
     job_control_case("timeout");
 }
 
+#[cfg(target_os = "linux")]
 fn job_control_case(mode: &str) {
     let directory = TestDir::new_safe("job-control");
     let ready_path = directory.path().join("job-ready");
@@ -223,6 +238,7 @@ fn job_control_case(mode: &str) {
     .expect("job measurement");
 }
 
+#[cfg(target_os = "linux")]
 impl Drop for Cleanup {
     fn drop(&mut self) {
         if let Some(group) = self.private {
@@ -239,6 +255,7 @@ impl Drop for Cleanup {
 /// Panics only if setup fails or entry termination leaves a child or pipe alive.
 /// ´claim:entry:external-term-reaps-private-group-and-closes-pipe´
 /// ´test:integration:external-term-reaps-private-group-and-closes-pipe´
+#[cfg(target_os = "linux")]
 #[test]
 fn external_term_reaps_private_group_and_closes_pipe() {
     for signal in [
@@ -253,6 +270,7 @@ fn external_term_reaps_private_group_and_closes_pipe() {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn assert_unsafe_runtime_refused(directory: &TestDir) {
     let runtime = directory.path().join("runtime");
     for kind in ["link", "mode", "foreign"] {
@@ -289,6 +307,7 @@ fn assert_unsafe_runtime_refused(directory: &TestDir) {
 /// alive after the driver's hard budget reaches its own KILL deadline.
 /// ´claim:entry:driver-budget-kills-entered-client-through-both-relays´
 /// ´test:integration:driver-budget-kills-entered-client-through-both-relays´
+#[cfg(target_os = "linux")]
 #[test]
 fn driver_budget_kills_entered_client_through_both_relays() {
     let directory = TestDir::new_safe("entered-budget");
@@ -356,6 +375,7 @@ fn driver_budget_kills_entered_client_through_both_relays() {
 /// Panics if a configured keeper entry cuts off the private publication after a service stop.
 /// ´claim:superloop:configured-codex-publication-keeps-answer-through-stop´
 /// ´test:integration:configured-codex-publication-keeps-answer-through-stop´
+#[cfg(target_os = "linux")]
 #[test]
 fn configured_codex_publication_keeps_answer_through_stop() {
     for signal in [
@@ -370,6 +390,7 @@ fn configured_codex_publication_keeps_answer_through_stop() {
 
 /// # Panics
 /// Panics if the configured real entry drops a private answer while stopping.
+#[cfg(target_os = "linux")]
 fn configured_codex_publication_survives_signal(signal: Signal) {
     let directory = TestDir::new_safe("configured-codex-stop");
     let root = directory.path();
@@ -441,6 +462,7 @@ fn configured_codex_publication_survives_signal(signal: Signal) {
     );
 }
 
+#[cfg(target_os = "linux")]
 const LONG_CHILD: &str = r#"
 trap 'wait "$child"; exit 0' TERM INT QUIT HUP
 python3 -c '
@@ -454,10 +476,12 @@ child=$!
 wait "$child"
 "#;
 
+#[cfg(target_os = "linux")]
 fn fixture_command(directory: &TestDir, json: bool, script: &str) -> Command {
     fixture_wrapped_command(directory, json, script, None, None)
 }
 
+#[cfg(target_os = "linux")]
 #[allow(unsafe_code, clippy::too_many_lines)]
 fn fixture_wrapped_command(
     directory: &TestDir,
@@ -588,6 +612,7 @@ fi
 /// Panics only if fixture setup fails or the entry overrides an ignored hangup.
 /// ´claim:entry:ignored-hangup-survives-private-exec´
 /// ´test:integration:ignored-hangup-survives-private-exec´
+#[cfg(target_os = "linux")]
 #[test]
 #[allow(unsafe_code)]
 fn ignored_hangup_survives_private_exec() {
@@ -663,6 +688,7 @@ print("SURVIVED", flush=True)
     reader.join().expect("reader");
 }
 
+#[cfg(target_os = "linux")]
 fn termination_case(json: bool, signal: Signal) {
     let directory = TestDir::new_safe("termination");
     let mut child = fixture_command(&directory, json, LONG_CHILD)
@@ -772,6 +798,7 @@ fn termination_case(json: bool, signal: Signal) {
 /// Panics only if setup fails, terminal stops do not propagate or input is lost.
 /// ´claim:entry:private-command-group-retains-terminal-input´
 /// ´test:integration:private-command-group-retains-terminal-input´
+#[cfg(target_os = "linux")]
 #[test]
 #[allow(unsafe_code)]
 fn private_command_group_retains_terminal_input() {
@@ -897,12 +924,122 @@ fn relay_signals_refusal() {
     }
 }
 
+/// # Panics
+/// Panics if a valid guest relay command creates a report or runs on the host.
+/// ´test:integration:darwin-relay-refuses-before-launch´
+#[cfg(target_os = "macos")]
+#[test]
+fn darwin_relay_refuses_before_launch() {
+    let directory = TestDir::new("unsupported-relay");
+    let root = fs::canonicalize(directory.path()).expect("absolute fixture root");
+    let report = root.join("signals/stop");
+    let marker = root.join("launched");
+    let output = Command::new(env!("CARGO_BIN_EXE_superloop"))
+        .args(["_supervise-command", "7"])
+        .arg(&report)
+        .arg("/usr/bin/touch")
+        .arg(&marker)
+        .output_serialized()
+        .expect("guest relay");
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout, b"");
+    assert_eq!(
+        output.stderr,
+        b"unsupported-platform: entered commands require Linux namespaces\n"
+    );
+    assert!(!marker.try_exists().expect("marker lookup"));
+    assert!(!root.join("signals").try_exists().expect("report lookup"));
+}
+
+/// # Panics
+/// Panics if the host runner cannot hand a private terminal to its child for input.
+/// ´test:integration:darwin-runner-reads-foreground-terminal´
+#[cfg(target_os = "macos")]
+#[test]
+#[allow(unsafe_code)]
+fn darwin_runner_reads_foreground_terminal() {
+    use loop_home::{CommandDescriptors, CommandSpec, IoMode, ProcessRunner, Runner as _};
+    use nix::fcntl::{FcntlArg, FdFlag, fcntl};
+    use nix::unistd::{getpgrp, getpid, tcgetpgrp};
+
+    const CHILD: &str = "SUPERLOOP_TEST_RUNNER_TERMINAL";
+    if std::env::var_os(CHILD).is_some() {
+        assert_eq!(getpgrp(), getpid(), "isolated process group");
+        nix::unistd::tcsetpgrp(std::io::stdin(), getpid()).expect("claim terminal");
+        assert_eq!(tcgetpgrp(std::io::stdin()).expect("foreground"), getpid());
+        let command = CommandSpec {
+            label: "host-terminal".into(),
+            argv: vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                r#"test -t 0 && read -r answer && printf 'host-read=%s\n' "$answer""#.into(),
+            ],
+            io: IoMode::Inherit,
+            descriptors: CommandDescriptors::default(),
+        };
+        let result = ProcessRunner.run(&command).expect("host terminal command");
+        assert_eq!(result.status, 0);
+        return;
+    }
+
+    let pty = nix::pty::openpty(None, None).expect("terminal");
+    // Darwin drains queued terminal output on the last close. The fixture
+    // captures stdout separately and must not leave an unread echo behind.
+    use nix::sys::termios::{LocalFlags, SetArg, tcgetattr, tcsetattr};
+    let mut modes = tcgetattr(&pty.slave).expect("terminal modes");
+    modes.local_flags.remove(LocalFlags::ECHO);
+    tcsetattr(&pty.slave, SetArg::TCSANOW, &modes).expect("disable echo");
+    fcntl(&pty.master, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).expect("private master");
+    let mut master = fs::File::from(pty.master);
+    let mut command = Command::new(std::env::current_exe().expect("test executable"));
+    command
+        .args([
+            "--exact",
+            "termination::darwin_runner_reads_foreground_terminal",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .stdin(pty.slave)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // SAFETY: only session and terminal syscalls run after fork. The child
+    // gets its own session before the runner can signal a process group.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1
+                || libc::ioctl(libc::STDIN_FILENO, libc::c_ulong::from(libc::TIOCSCTTY), 0) == -1
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = command.spawn_serialized().expect("terminal child");
+    drop(command);
+    let sent = master.write_all(b"terminal-input\n");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while child.try_wait().expect("terminal status").is_none() {
+        if Instant::now() >= deadline {
+            drop(master);
+            let _killed = child.kill();
+            child.wait().expect("reap terminal child");
+            panic!("terminal input deadline");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let output = child.wait_with_output().expect("terminal result");
+    assert!(output.status.success(), "{output:?}");
+    sent.expect("terminal input");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("host-read=terminal-input\n"));
+}
+
 /// A container route that clears the environment can still deliver the command’s output and report a successful exit.
 ///
 /// # Panics
 /// Panics only if the environment-clearing route loses the watched set.
 /// ´claim:entry:watched-set-survives-cleared-route´
 /// ´test:integration:watched-set-survives-cleared-route´
+#[cfg(target_os = "linux")]
 #[test]
 fn watched_set_survives_cleared_route() {
     let directory = TestDir::new_safe("cleared-route");
@@ -940,6 +1077,7 @@ exec /usr/bin/env -i PATH={root}:/usr/bin:/bin ENTRY_REAL={real} /bin/sh -c "$sc
 /// Panics only if Capture fails to transport the watched set through the relay.
 /// ´claim:entry:verify-capture-runs-real-relay´
 /// ´test:integration:verify-capture-runs-real-relay´
+#[cfg(target_os = "linux")]
 #[test]
 fn verify_capture_runs_real_relay() {
     let directory = TestDir::new_safe("verify-relay");

@@ -7,12 +7,17 @@ use std::process::{Child, Command, ExitStatus};
 use std::time::{Duration, Instant};
 
 use nix::sys::signal::{SigSet, SigmaskHow, Signal, killpg, pthread_sigmask};
+#[cfg(not(target_os = "macos"))]
 use nix::sys::signalfd::{SfdFlags, SignalFd};
+#[cfg(not(target_os = "macos"))]
 use nix::sys::wait::{Id, WaitPidFlag, WaitStatus, waitid};
-use nix::unistd::{Pid, getpgid, getpgrp, getsid, tcgetpgrp, tcsetpgrp};
+use nix::unistd::{Pid, getpgrp, tcgetpgrp, tcsetpgrp};
+#[cfg(not(target_os = "macos"))]
+use nix::unistd::{getpgid, getsid};
 
 /// The binary is single threaded when it arms this guard, before spawning.
 pub(super) struct Signals {
+    #[cfg(not(target_os = "macos"))]
     fd: SignalFd,
     previous: SigSet,
     watched: SigSet,
@@ -55,6 +60,108 @@ impl Drop for StopReport {
 
 fn io_error(error: nix::errno::Errno) -> io::Error {
     io::Error::from_raw_os_error(error as i32)
+}
+
+// The direct child pins the process group until it is reaped. Retain the
+// number afterwards for absence probes only, never for a later group signal.
+struct ChildGroup {
+    group: Pid,
+    child: Option<Child>,
+}
+
+impl ChildGroup {
+    fn new(child: Child) -> Self {
+        Self {
+            // Unix Child::id is the positive pid_t returned by spawn.
+            group: Pid::from_raw(child.id().cast_signed()),
+            child: Some(child),
+        }
+    }
+
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        let child = self
+            .child
+            .as_mut()
+            .ok_or_else(|| io_error(nix::errno::Errno::ECHILD))?;
+        let status = child.try_wait();
+        if matches!(status, Ok(Some(_)))
+            || matches!(&status, Err(error) if error.raw_os_error() == Some(libc::ECHILD))
+        {
+            self.child = None;
+        }
+        status
+    }
+
+    fn cleanup(&mut self) -> io::Result<()> {
+        self.cleanup_with(killpg)
+    }
+
+    fn cleanup_with(
+        &mut self,
+        mut signal: impl FnMut(Pid, Option<Signal>) -> nix::Result<()>,
+    ) -> io::Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        // Take ownership once, including on timeout. Drop must not signal
+        // again after an error during this final wait.
+        if let Some(mut child) = self.child.take() {
+            // A zombie leader may still pin live descendants. Signal before
+            // polling. Darwin can report EPERM for an all-zombie group.
+            let failure = signal(self.group, Some(Signal::SIGKILL)).err();
+            if failure.is_some() {
+                // A failed group operation does not relinquish the child.
+                let _direct = child.kill();
+            }
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) => break,
+                    Ok(None) => {}
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                    Err(error) => return Err(error),
+                }
+                if Instant::now() >= deadline {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        format!(
+                            "runner child could not be reaped (group signal error {failure:?})"
+                        ),
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        loop {
+            let probe = signal(self.group, None);
+            if probe == Err(nix::errno::Errno::ESRCH) {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("runner group absence unconfirmed ({probe:?})"),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for ChildGroup {
+    fn drop(&mut self) {
+        if self.child.is_some() {
+            let _cleanup = self.cleanup();
+        }
+    }
+}
+
+fn finish(result: io::Result<i32>, step: &str, cleanup: io::Result<()>) -> io::Result<i32> {
+    match (result, cleanup) {
+        (result, Ok(())) => result,
+        (Ok(_), Err(error)) => Err(io::Error::new(error.kind(), format!("{step}: {error}"))),
+        (Err(error), Err(cause)) => Err(io::Error::new(
+            error.kind(),
+            format!("{error} ({step}: {cause})"),
+        )),
+    }
 }
 
 #[allow(unsafe_code)]
@@ -106,25 +213,64 @@ impl Signals {
         let mut previous = SigSet::empty();
         pthread_sigmask(SigmaskHow::SIG_BLOCK, Some(&mask), Some(&mut previous))
             .map_err(io_error)?;
-        match SignalFd::with_flags(&mask, SfdFlags::SFD_CLOEXEC | SfdFlags::SFD_NONBLOCK) {
-            Ok(fd) => Ok(Self {
-                fd,
-                previous,
-                watched: mask,
-                forwarded: None,
-                child_group: None,
-                stop_report: None,
-                relay: false,
-                renew_grace: false,
-                foreground: tcgetpgrp(io::stdin())
-                    .ok()
-                    .filter(|group| *group == getpgrp()),
-            }),
-            Err(error) => {
+        #[cfg(not(target_os = "macos"))]
+        let fd = SignalFd::with_flags(&mask, SfdFlags::SFD_CLOEXEC | SfdFlags::SFD_NONBLOCK)
+            .map_err(|error| {
                 let _restore = pthread_sigmask(SigmaskHow::SIG_SETMASK, Some(&previous), None);
-                Err(io_error(error))
-            }
+                io_error(error)
+            })?;
+        Ok(Self {
+            #[cfg(not(target_os = "macos"))]
+            fd,
+            previous,
+            watched: mask,
+            forwarded: None,
+            child_group: None,
+            stop_report: None,
+            relay: false,
+            renew_grace: false,
+            foreground: tcgetpgrp(io::stdin())
+                .ok()
+                .filter(|group| *group == getpgrp()),
+        })
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn read_signal(&self) -> io::Result<Option<Signal>> {
+        let Some(info) = self.fd.read_signal().map_err(io_error)? else {
+            return Ok(None);
+        };
+        let number = i32::try_from(info.ssi_signo).map_err(io::Error::other)?;
+        Signal::try_from(number).map(Some).map_err(io_error)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[allow(unsafe_code)]
+    fn read_signal(&self) -> io::Result<Option<Signal>> {
+        // This binary arms the mask before spawning and has one waiter.
+        // Leave unrelated pending signals for their original consumers.
+        let mut pending = 0;
+        // SAFETY: pending is a writable Darwin sigset_t. The watched set
+        // remains blocked until this single consumer accepts the signal.
+        if unsafe { libc::sigpending(&raw mut pending) } == -1 {
+            return Err(io::Error::last_os_error());
         }
+        let selected = pending & *self.watched.as_ref();
+        if selected == 0 {
+            return Ok(None);
+        }
+        let mut number = 0;
+        // SAFETY: selected contains only pending, blocked signals and
+        // the destination can hold one signal number.
+        let rc = unsafe { libc::sigwait(&raw const selected, &raw mut number) };
+        if rc != 0 {
+            return Err(if rc == -1 {
+                io::Error::last_os_error()
+            } else {
+                io::Error::from_raw_os_error(rc)
+            });
+        }
+        Signal::try_from(number).map(Some).map_err(io_error)
     }
 
     #[allow(unsafe_code)]
@@ -192,13 +338,32 @@ impl Signals {
         }
     }
 
-    pub(super) fn wait(&mut self, child: &mut Child) -> io::Result<i32> {
-        let group = Pid::from_raw(i32::try_from(child.id()).map_err(io::Error::other)?);
-        self.child_group = Some(group);
+    fn restore_foreground(&mut self) -> io::Result<()> {
+        if let (Some(owner), Some(group)) = (self.foreground, self.child_group) {
+            let current = tcgetpgrp(io::stdin()).map_err(io_error)?;
+            if current == group || current.as_raw() == 0 {
+                set_foreground(owner)?;
+            }
+        }
+        self.child_group = None;
+        Ok(())
+    }
+
+    pub(super) fn wait(&mut self, child: Child) -> io::Result<i32> {
+        let mut owned = ChildGroup::new(child);
+        self.child_group = Some(owned.group);
+        let result = self.relay_until_exit(&mut owned);
+        let result = finish(result, "restore foreground", self.restore_foreground());
+        if result.is_err() {
+            return finish(result, "runner cleanup", owned.cleanup());
+        }
+        result
+    }
+
+    fn relay_until_exit(&mut self, child: &mut ChildGroup) -> io::Result<i32> {
+        let group = child.group;
         loop {
-            while let Some(info) = self.fd.read_signal().map_err(io_error)? {
-                let number = i32::try_from(info.ssi_signo).map_err(io::Error::other)?;
-                let signal = Signal::try_from(number).map_err(io_error)?;
+            while let Some(signal) = self.read_signal()? {
                 self.forwarded.get_or_insert(signal);
                 let held_for_renewal = self.renew_grace
                     && matches!(
@@ -244,19 +409,20 @@ impl Signals {
                     // has its own process group and request time limit.
                     match killpg(group, Signal::SIGKILL) {
                         Ok(()) | Err(nix::errno::Errno::ESRCH) => {}
+                        #[cfg(target_os = "macos")]
+                        Err(nix::errno::Errno::EPERM)
+                            if child.try_wait()?.is_some()
+                                && killpg(group, None) == Err(nix::errno::Errno::ESRCH) =>
+                        {
+                            // Darwin can deny a signal to an all-zombie group.
+                            // After reaping the leader only observe group absence.
+                            return Ok(-(signal as i32));
+                        }
                         Err(error) => return Err(io_error(error)),
                     }
                 }
             }
-            if let WaitStatus::Stopped(_, signal) =
-                match waitid(Id::Pid(group), WaitPidFlag::WSTOPPED | WaitPidFlag::WNOHANG) {
-                    Ok(status) => status,
-                    // An exited child has no eligible stop event; try_wait
-                    // below owns the exit status and reaps it exactly once.
-                    Err(nix::errno::Errno::ECHILD) => WaitStatus::StillAlive,
-                    Err(error) => return Err(io_error(error)),
-                }
-            {
+            if let Some(signal) = stopped(group)? {
                 let signal = self.stop_signal(signal)?;
                 // Let pending termination reach a background reader without
                 // overriding explicit stops or skipping the poll pace.
@@ -303,6 +469,81 @@ impl Signals {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
+fn stopped(group: Pid) -> io::Result<Option<Signal>> {
+    match waitid(Id::Pid(group), WaitPidFlag::WSTOPPED | WaitPidFlag::WNOHANG) {
+        Ok(WaitStatus::Stopped(_, signal)) => Ok(Some(signal)),
+        // Only child.try_wait owns and reaps the exit status.
+        Ok(_) | Err(nix::errno::Errno::ECHILD) => Ok(None),
+        Err(error) => Err(io_error(error)),
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn stopped(group: Pid) -> io::Result<Option<Signal>> {
+    // SAFETY: a zeroed siginfo_t is valid and WNOHANG may leave it unchanged.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: waitid only writes this record. WSTOPPED excludes exit events,
+    // leaving the child's final status available to Child::try_wait.
+    let rc = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            group.as_raw().cast_unsigned(),
+            &raw mut info,
+            libc::WSTOPPED | libc::WNOHANG,
+        )
+    };
+    if rc == -1 {
+        let error = io::Error::last_os_error();
+        return match error.raw_os_error() {
+            Some(libc::ECHILD | libc::EINTR) => Ok(None),
+            _ => Err(error),
+        };
+    }
+    if info.si_pid == 0 {
+        return Ok(None);
+    }
+    if info.si_pid != group.as_raw() || info.si_code != libc::CLD_STOPPED {
+        return Err(io::Error::other("unexpected runner stop event"));
+    }
+    Signal::try_from(info.si_status).map(Some).map_err(io_error)
+}
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn orphaned_group() -> io::Result<bool> {
+    // Darwin keeps the count of job-control parents for the whole group.
+    // A group with zero such parents is orphaned.
+    let pid = nix::unistd::getpid();
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let bytes = i32::try_from(size_of::<libc::proc_bsdinfo>()).map_err(io::Error::other)?;
+    // SAFETY: the kernel receives a buffer sized for exactly one record.
+    let used = unsafe {
+        libc::proc_pidinfo(
+            pid.as_raw(),
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            bytes,
+        )
+    };
+    if used != bytes {
+        return Err(io::Error::other("incomplete runner job-control record"));
+    }
+    // SAFETY: the complete record was initialized above.
+    let info = unsafe { info.assume_init() };
+    if info.pbi_pid != pid.as_raw().cast_unsigned()
+        || info.pbi_pgid != getpgrp().as_raw().cast_unsigned()
+    {
+        return Err(io::Error::other(
+            "runner group changed during job-control query",
+        ));
+    }
+    Ok(info.pbi_pjobc == 0)
+}
+
+#[cfg(not(target_os = "macos"))]
 fn orphaned_group() -> io::Result<bool> {
     let group = getpgrp();
     let session = getsid(None).map_err(io_error)?;
@@ -379,12 +620,7 @@ fn status_code(status: ExitStatus) -> i32 {
 
 impl Drop for Signals {
     fn drop(&mut self) {
-        if self
-            .child_group
-            .is_some_and(|group| tcgetpgrp(io::stdin()).ok() == Some(group))
-        {
-            let _foreground = set_foreground(getpgrp());
-        }
+        let _foreground = self.restore_foreground();
         // Once stopping, keep termination blocked through trailer publication.
         // A second timeout signal must not cut off the report after reaping.
         if self.forwarded.is_none() {
@@ -396,6 +632,170 @@ impl Drop for Signals {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Darwin EPERM branch can reap the leader before a later check fails.
+    /// ´test:unit:runner-cleanup-only-probes-after-reap´
+    #[test]
+    fn runner_cleanup_only_probes_after_reap() {
+        let mut owned = ChildGroup::new(
+            Command::new("/bin/sh")
+                .args(["-c", "exit 23"])
+                .process_group(0)
+                .spawn()
+                .expect("short-lived leader"),
+        );
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Some(status) = owned.try_wait().expect("poll leader") {
+                assert_eq!(status.code(), Some(23));
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut calls = Vec::new();
+        owned
+            .cleanup_with(|pid, signal| {
+                calls.push((pid, signal));
+                Err(nix::errno::Errno::ESRCH)
+            })
+            .expect("group is absent");
+        assert_eq!(calls, [(owned.group, None)]);
+        let error = finish(
+            Err(io::Error::other("relay failed")),
+            "runner cleanup",
+            Err(io::Error::other("group still present")),
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "relay failed (runner cleanup: group still present)"
+        );
+    }
+
+    /// A malformed owner stop report fails while both a leader and a helper
+    /// are running. Only the isolated test subprocess takes a controlling tty.
+    /// ´test:unit:darwin-runner-error-reaps-and-restores-terminal´
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[allow(unsafe_code)]
+    fn darwin_runner_error_reaps_and_restores_terminal() {
+        const CHILD: &str = "LOOP_HOME_RUNNER_PTY_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let terminal = nix::pty::openpty(None, None).expect("private terminal");
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "runner::signals::tests::darwin_runner_error_reaps_and_restores_terminal",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .stdin(std::fs::File::from(terminal.slave));
+            // SAFETY: the post-fork setup only creates a private session and
+            // attaches the already-open slave as its controlling terminal.
+            unsafe {
+                command.pre_exec(|| {
+                    nix::unistd::setsid().map_err(io_error)?;
+                    if libc::ioctl(libc::STDIN_FILENO, libc::c_ulong::from(libc::TIOCSCTTY), 0) < 0
+                    {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            let mut harness = command.spawn().expect("terminal test subprocess");
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if let Some(status) = harness.try_wait().unwrap() {
+                    assert!(status.success(), "terminal subprocess: {status}");
+                    return;
+                }
+                if Instant::now() >= deadline {
+                    let _stop = harness.kill();
+                    harness.wait().expect("reap test subprocess");
+                    panic!("terminal test exceeded deadline");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let fixture = crate::tests::TestDir::new("runner-stop-fault");
+        let report = fixture.path.join("report");
+        let marker = fixture.path.join("survived");
+        let ready = fixture.path.join("ready");
+        std::fs::write(&report, "malformed").unwrap();
+        set_foreground(getpgrp()).expect("harness in foreground");
+        let mut signals = Signals::new(None).expect("relay");
+        assert_eq!(signals.foreground, Some(getpgrp()));
+        signals.stop_report = Some(report);
+        let mut command = Command::new("/bin/sh");
+        command
+            .args([
+                "-c",
+                r#"
+            (sleep 1; printf survived > "$1") &
+            printf '%s' "$!" > "$2"
+            kill -STOP "$$"
+            wait
+        "#,
+                "runner-fixture",
+            ])
+            .arg(&marker)
+            .arg(&ready);
+        signals.prepare(&mut command);
+        let child = command.spawn().expect("stopping leader");
+        let leader = Pid::from_raw(child.id().cast_signed());
+        let started = Instant::now();
+        let error = signals.wait(child).expect_err("malformed stop report");
+        assert!(started.elapsed() < Duration::from_secs(4));
+        assert_eq!(error.to_string(), "relay-stop: malformed stop report");
+        assert_eq!(tcgetpgrp(io::stdin()), Ok(getpgrp()));
+        let helper = std::fs::read_to_string(ready)
+            .unwrap()
+            .parse::<i32>()
+            .unwrap();
+        assert_eq!(
+            nix::sys::wait::waitpid(leader, Some(nix::sys::wait::WaitPidFlag::WNOHANG)),
+            Err(nix::errno::Errno::ECHILD),
+        );
+        assert_eq!(killpg(leader, None), Err(nix::errno::Errno::ESRCH));
+        assert_eq!(
+            nix::sys::signal::kill(Pid::from_raw(helper), None),
+            Err(nix::errno::Errno::ESRCH)
+        );
+        std::thread::sleep(Duration::from_millis(1100));
+        assert!(!marker.exists(), "same-group helper survived");
+    }
+
+    /// Only the fixture stops. The test runner keeps its own process group.
+    /// ´test:unit:darwin-stop-preserves-exit-status´
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn darwin_stop_preserves_exit_status() {
+        orphaned_group().expect("query current job-control group");
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "kill -STOP $$; exit 23"])
+            .process_group(0)
+            .spawn()
+            .expect("stopping child");
+        let group = Pid::from_raw(i32::try_from(child.id()).expect("pid"));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let observed = loop {
+            match stopped(group) {
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                result => break result,
+            }
+        };
+        if !matches!(observed, Ok(Some(Signal::SIGSTOP))) {
+            let _kill = child.kill();
+            let _reap = child.wait();
+            panic!("unexpected stop event: {observed:?}");
+        }
+        killpg(group, Signal::SIGCONT).expect("continue child");
+        assert_eq!(child.wait().expect("child exit").code(), Some(23));
+    }
 
     /// Panics if the entry relay leaves a nested client group running.
     /// ´claim:loophome:termination-reaches-entered-client-group´
@@ -436,7 +836,7 @@ mod tests {
             .arg(&ready)
             .arg(&survived);
         signals.prepare(&mut entered);
-        let mut child = entered.spawn().expect("entered client");
+        let child = entered.spawn().expect("entered client");
         for _ in 0..100 {
             if ready.exists() {
                 break;
@@ -445,10 +845,10 @@ mod tests {
         }
         assert!(ready.exists(), "entered client did not start");
         // SAFETY: pthread_self names this test thread; SIGTERM is blocked in
-        // that thread by Signals and is consumed through its signalfd.
+        // that thread by Signals and is consumed by its relay.
         let sent = unsafe { libc::pthread_kill(libc::pthread_self(), libc::SIGTERM) };
         assert_eq!(sent, 0);
-        let status = signals.wait(&mut child).expect("entry relay wait");
+        let status = signals.wait(child).expect("entry relay wait");
         assert_eq!(status, -(Signal::SIGTERM as i32));
         std::thread::sleep(Duration::from_secs(5));
         assert!(
