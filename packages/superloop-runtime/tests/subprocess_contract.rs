@@ -191,6 +191,11 @@ fn runtime_carries_driver_priority_into_both_agent_routes() {
                     .env("CLAUDE_CONFIG_DIR", home);
             }
             let output = command.output().expect("runtime route");
+            if cfg!(target_os = "macos") && verb == "exec" {
+                assert_status(&output, 125);
+                assert_eq!(fixture.calls(), Vec::<Value>::new());
+                continue;
+            }
             assert_status(&output, if verb == "exec" { 23 } else { 17 });
             let calls = fixture.calls();
             let entered = calls
@@ -472,8 +477,86 @@ fn host_escape_and_toolbox_forward_only_declared_environment() {
 }
 
 /// # Panics
+/// Panics if a guest operation reaches the engine or reads launch settings.
+/// ´test:integration:darwin-runtime-refuses-before-engine-selection´
+#[cfg(target_os = "macos")]
+#[test]
+fn darwin_runtime_refuses_before_engine_selection() {
+    let fixture = Fixture::new();
+    for verb in ["create", "exec"] {
+        for invalid_settings in [false, true] {
+            let mut command = fixture.command(verb);
+            if verb == "exec" {
+                command.args(["--", "--version", "two words"]);
+            }
+            if invalid_settings {
+                command
+                    .env("SUPERLOOP_RUNTIME_ENGINE_ARGV", "invalid JSON")
+                    .env("SUPERLOOP_RUNTIME_PIDS_LIMIT", "invalid limit")
+                    .env("CODEX_REAL_BIN", "")
+                    .env_remove("HOME");
+            }
+            let output = command.output().expect("runtime refusal");
+            assert_status(&output, 125);
+            assert_eq!(output.stdout, b"");
+            let record: Value = serde_json::from_slice(&output.stderr).expect("one diagnostic");
+            assert_eq!(record["kind"], "diagnostic");
+            assert_eq!(record["command"], "superloop-runtime");
+            let message = record["message"].as_str().expect("reason");
+            assert!(message.starts_with("runtime-start-refused:"));
+            assert!(message.contains("shared Linux PID namespace"));
+            assert!(!fixture.0.path().join("calls").exists());
+            assert!(!fixture.0.path().join("state").exists());
+        }
+    }
+}
+
+/// # Panics
+/// Panics if status starts the runtime, changes the fixture or hides a probe failure.
+/// ´test:integration:runtime-status-only-reads-engine-counters´
+#[test]
+fn runtime_status_only_reads_engine_counters() {
+    let fixture = Fixture::new();
+    let state = fixture.0.path().join("state");
+    let original = br#"{"pids_current":42,"pids_limit":8192,"pids_refusals":3}"#;
+    fs::write(&state, original).expect("synthetic engine state");
+    let output = fixture.command("status").output().expect("status");
+    success(&output);
+    assert_eq!(
+        output.stdout,
+        b"RUNTIME-STATUS container=superloop-runtime pids.current=42 pids.max=8192 pids.events.max=3\n"
+    );
+    assert_eq!(output.stderr, b"");
+    let unavailable = fixture
+        .command("status")
+        .env("FIXTURE_PIDS_UNREADABLE", "1")
+        .output()
+        .expect("unreadable counters");
+    assert_status(&unavailable, 1);
+    assert_eq!(unavailable.stdout, b"");
+    let record: Value = serde_json::from_slice(&unavailable.stderr).expect("status diagnostic");
+    let message = record["message"].as_str().expect("probe error");
+    assert!(message.contains("permission denied"));
+    #[cfg(target_os = "macos")]
+    assert!(!message.contains("superloop-runtime create"));
+    let read = json!([
+        "exec",
+        "-u",
+        "root",
+        "superloop-runtime",
+        "cat",
+        "/sys/fs/cgroup/pids.current",
+        "/sys/fs/cgroup/pids.max",
+        "/sys/fs/cgroup/pids.events"
+    ]);
+    assert_eq!(fixture.calls(), [read.clone(), read]);
+    assert_eq!(fs::read(state).unwrap(), original);
+}
+
+/// # Panics
 /// Panics only if fixture setup or the asserted runtime contract fails.
 /// ´test:integration:container-exec-starts-once-and-preserves-agent-contract´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn container_exec_starts_once_and_preserves_agent_contract() {
     let fixture = Fixture::new();
@@ -536,6 +619,7 @@ fn container_exec_starts_once_and_preserves_agent_contract() {
 /// # Panics
 /// Panics only if fixture setup or the asserted runtime contract fails.
 /// ´test:integration:create-repeats-without-mutation-and-refuses-foreign-shape´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn create_repeats_without_mutation_and_refuses_foreign_shape() {
     let fixture = Fixture::new();
@@ -585,6 +669,7 @@ fn create_repeats_without_mutation_and_refuses_foreign_shape() {
 /// # Panics
 /// Panics only if the fake engine does not preserve the requested task limit.
 /// ´test:integration:create-raises-task-limit-without-restarting-or-lowering´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn create_raises_task_limit_without_restarting_or_lowering() {
     let fixture = Fixture::new();
@@ -674,6 +759,7 @@ fn create_raises_task_limit_without_restarting_or_lowering() {
 /// # Panics
 /// Panics only if the fixture or creation order and readiness differ.
 /// ´test:integration:create-starts-stopped-container-before-limit-update´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn create_starts_stopped_container_before_limit_update() {
     let fixture = Fixture::new();
@@ -727,6 +813,7 @@ fn create_starts_stopped_container_before_limit_update() {
 /// # Panics
 /// Panics only if status or the prelaunch task-limit verdict differs.
 /// ´test:integration:runtime-task-limit-status-and-prelaunch-refusal´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn runtime_task_limit_status_and_prelaunch_refusal() {
     let fixture = Fixture::new();
@@ -802,6 +889,7 @@ fn runtime_task_limit_status_and_prelaunch_refusal() {
 /// # Panics
 /// Panics only if fixture setup or the asserted runtime contract fails.
 /// ´test:integration:caller-death-terminates-the-container-agent-by-rendezvous´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn caller_death_terminates_the_container_agent_by_rendezvous() {
     use nix::sys::signal::{Signal, killpg};
@@ -897,6 +985,7 @@ signal.pause()
         .expect("release");
 }
 
+#[cfg(not(target_os = "macos"))]
 fn assert_ready_report(output: &Output, evidence: &str) {
     let text = std::str::from_utf8(&output.stdout).expect("readiness text");
     assert!(text.starts_with("RUNTIME-READY container=superloop-runtime wall="));
@@ -915,6 +1004,7 @@ fn assert_ready_report(output: &Output, evidence: &str) {
 /// # Panics
 /// Panics only if fixture setup fails or a start refusal loses its identity or status.
 /// ´test:integration:stopped-container-start-refusal-is-distinct-from-agent-failure´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn stopped_container_start_refusal_is_distinct_from_agent_failure() {
     let fixture = Fixture::new();
@@ -935,6 +1025,7 @@ fn stopped_container_start_refusal_is_distinct_from_agent_failure() {
 /// # Panics
 /// Panics only if fixture setup fails or an absent container loses its named refusal.
 /// ´test:integration:never-created-container-has-the-runtime-start-refusal´
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn never_created_container_has_the_runtime_start_refusal() {
     let fixture = Fixture::new();

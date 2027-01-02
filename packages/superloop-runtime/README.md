@@ -4,6 +4,8 @@
 
 ## Commands and settings · `sec:runtime:commands-and-settings`
 
+On macOS, use `run-host` for direct execution. The `status` command can query a configured Linux engine for its cgroup counters. Both `create` and `exec` return exit 125 with a `runtime-start-refused` diagnostic before consulting the engine. A Linux VM cannot identify the macOS caller by its PID, so the container watchdog cannot reliably stop the agent when that caller exits. The container lifecycle described below applies to Linux.
+
 |Command|Effect|Settings|
 |-------|------|--------|
 |`create`|Create and prepare the named runtime container; adopt a matching container and raise a lower task limit without restarting a running lane.|`HOME`, optional `SUPERLOOP_RUNTIME_IMAGE`, `SUPERLOOP_RUNTIME_ENGINE_ARGV`, `SUPERLOOP_RUNTIME_PIDS_LIMIT`.|

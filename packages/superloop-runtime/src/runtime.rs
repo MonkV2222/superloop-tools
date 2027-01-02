@@ -176,6 +176,9 @@ fn probe_pids() -> Result<Pids> {
 }
 
 fn pids_action(limit: Option<u64>) -> String {
+    if cfg!(target_os = "macos") {
+        return "check the runtime and cgroup counters on the Linux engine host".into();
+    }
     let setting = limit.map_or_else(
         || String::from("a higher value"),
         |limit| format!("a value above {limit}"),
@@ -293,7 +296,19 @@ fn worker_priority() -> (Option<String>, Option<i32>) {
     )
 }
 
+// The watchdog observes CALLER_PID through the engine host's PID namespace.
+// A macOS client and a Linux VM can assign that number to unrelated processes.
+fn require_shared_pid_namespace() -> Result<()> {
+    if cfg!(target_os = "macos") {
+        return Err(
+            "runtime-start-refused: container creation and execution require a shared Linux PID namespace with the caller, unavailable on macOS".into(),
+        );
+    }
+    Ok(())
+}
+
 pub fn execute(args: &[OsString]) -> Result<()> {
+    require_shared_pid_namespace()?;
     let real = agent()?;
     let home = home()?;
     let cwd = env::current_dir().map_err(|error| format!("current directory: {error}"))?;
@@ -440,14 +455,11 @@ pub fn run_toolbox(args: &[OsString]) -> Result<()> {
 }
 
 pub fn create() -> Result<()> {
+    require_shared_pid_namespace()?;
     let started = std::time::Instant::now();
     let requested_pids_limit = requested_pids_limit()?;
     let home = home()?;
-    let image = env::var("SUPERLOOP_RUNTIME_IMAGE")
-        .unwrap_or_else(|_| "registry.fedoraproject.org/fedora-toolbox:44".into());
-    if image.is_empty() {
-        return Err("SUPERLOOP_RUNTIME_IMAGE is empty".into());
-    }
+    let image = configured_image()?;
     let uid = Uid::current().as_raw().to_string();
     let gid = Gid::current().as_raw().to_string();
     let account = User::from_uid(Uid::current())
@@ -624,4 +636,13 @@ fn report_ready(
 ) -> Result<()> {
     writeln!(io::stdout().lock(), "RUNTIME-READY container={CONTAINER} wall={:.3}s readiness={READY} identity={identity} evidence={evidence} pids_limit={pids_limit}", started.elapsed().as_secs_f64())
         .map_err(|error| format!("runtime readiness publication: {error}"))
+}
+
+fn configured_image() -> Result<String> {
+    let image = env::var("SUPERLOOP_RUNTIME_IMAGE")
+        .unwrap_or_else(|_| "registry.fedoraproject.org/fedora-toolbox:44".into());
+    if image.is_empty() {
+        return Err("SUPERLOOP_RUNTIME_IMAGE is empty".into());
+    }
+    Ok(image)
 }
