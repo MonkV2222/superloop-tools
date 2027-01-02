@@ -1,11 +1,15 @@
 use crate::{Result, manifest::Manifest};
-use nix::fcntl::{OFlag, openat};
-use nix::sys::stat::Mode;
+use nix::dir::Dir;
+use nix::fcntl::{AtFlags, OFlag, openat};
+use nix::sys::stat::{Mode, SFlag, fstatat};
 use sha2::{Digest as _, Sha256};
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{Read as _, Write as _};
+#[cfg(not(target_os = "macos"))]
 use std::os::fd::AsRawFd as _;
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
@@ -39,6 +43,7 @@ pub fn directory(path: &Path) -> Result<File> {
         .custom_flags((OFlag::O_NOFOLLOW | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC).bits())
         .open(path)?)
 }
+#[cfg(not(target_os = "macos"))]
 pub fn pinned(file: &File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
 }
@@ -72,8 +77,16 @@ fn source_file(root: &File, path: &Path) -> Result<File> {
     }
     Err("source-empty-path".into())
 }
-pub fn verified(source: &Path, destination: &Path, manifest: &Manifest) -> Result<()> {
-    let root = input_path(source, directory(source))?;
+pub fn verified(
+    caller: Option<&File>,
+    source: &Path,
+    destination: &Path,
+    manifest: &Manifest,
+) -> Result<()> {
+    let root = input_path(
+        source,
+        caller.map_or_else(|| directory(source), |parent| child(parent, source, true)),
+    )?;
     for entry in &manifest.entries {
         let mut input = input_path(&source.join(&entry.path), source_file(&root, &entry.path))?;
         let target = destination.join(&entry.path);
@@ -117,20 +130,29 @@ pub fn verified(source: &Path, destination: &Path, manifest: &Manifest) -> Resul
     seal(destination)
 }
 fn walk(dir: &File, prefix: &Path, paths: &mut BTreeSet<PathBuf>) -> Result<()> {
-    for entry in fs::read_dir(pinned(dir))? {
+    // Enumerate the very directory used for copying. A fresh stream has its
+    // own offset even when another handle to this directory was read before.
+    let mut entries = Dir::openat(
+        dir,
+        ".",
+        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    )?;
+    for entry in entries.iter() {
         let entry = entry?;
-        let relative = prefix.join(entry.file_name());
-        let kind = entry.file_type()?;
-        if kind.is_dir() {
+        let name = OsStr::from_bytes(entry.file_name().to_bytes());
+        if name == "." || name == ".." {
+            continue;
+        }
+        let relative = prefix.join(name);
+        let stat = fstatat(dir, name, AtFlags::AT_SYMLINK_NOFOLLOW)?;
+        let kind = SFlag::from_bits_truncate(stat.st_mode) & SFlag::S_IFMT;
+        if kind == SFlag::S_IFDIR {
             if !paths.iter().any(|p| p.starts_with(&relative)) {
                 return Err("unlisted-source-directory".into());
             }
-            walk(
-                &child(dir, Path::new(&entry.file_name()), true)?,
-                &relative,
-                paths,
-            )?;
-        } else if !kind.is_file() || !paths.remove(&relative) {
+            walk(&child(dir, Path::new(name), true)?, &relative, paths)?;
+        } else if kind != SFlag::S_IFREG || !paths.remove(&relative) {
             return Err("unlisted-or-nonregular-source-entry".into());
         }
     }
@@ -146,4 +168,34 @@ fn seal(path: &Path) -> Result<()> {
     fs::set_permissions(path, Permissions::from_mode(0o755))?;
     directory(path)?.sync_all()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The final inventory stays with a renamed source, including unexpected entries.
+    ///
+    /// # Panics
+    /// Panics if the fixture or descriptor-relative inventory fails.
+    /// ´test:unit:capture-walk-follows-held-source´
+    #[test]
+    fn walk_follows_held_source() {
+        let temp = tempfile::tempdir_in(std::env::var_os("TMPDIR").unwrap()).unwrap();
+        let source = temp.path().join("source");
+        let moved = temp.path().join("moved");
+        fs::create_dir_all(source.join("nested")).unwrap();
+        fs::write(source.join("nested/part"), b"part").unwrap();
+        let root = directory(&source).unwrap();
+        fs::rename(&source, &moved).unwrap();
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("decoy"), b"replacement").unwrap();
+        let expected = BTreeSet::from([PathBuf::from("nested/part")]);
+        let mut paths = expected.clone();
+        walk(&root, Path::new(""), &mut paths).unwrap();
+        assert_eq!(paths.len(), 0);
+        fs::create_dir(moved.join("extra")).unwrap();
+        let mut paths = expected;
+        assert!(walk(&root, Path::new(""), &mut paths).is_err());
+    }
 }

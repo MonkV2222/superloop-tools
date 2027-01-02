@@ -177,6 +177,105 @@ fn admission_modes_receipt_and_same_identity_noop() {
     fs::write(&f.manifest, b"other=header\n").unwrap();
     f.refused(&["--name", "first"], "identity-conflict");
 }
+
+/// Relative inputs always belong to the caller, even during store publication.
+///
+/// # Panics
+/// Panics if the fixture or the admission and pruning sequence fails.
+/// ´test:integration:capture-relative-inputs-and-prune´
+#[test]
+fn relative_inputs_and_prune() {
+    let f = Fixture::new();
+    fs::write(f.store.join("manifest"), b"invalid decoy\n").unwrap();
+    fs::create_dir(f.store.join("source")).unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_superloop-capture-admit"))
+            .current_dir(f.temporary.path())
+            .args(args)
+            .args(["--store", "store"])
+            .output()
+            .unwrap()
+    };
+    let admit = |name| {
+        run(&[
+            "admit",
+            "--source",
+            "source",
+            "--manifest",
+            "manifest",
+            "--name",
+            name,
+        ])
+    };
+    success(&admit("old"));
+    success(&admit("new"));
+    assert_eq!(
+        fs::read(f.store.join("current/nested/data")).unwrap(),
+        b"capture bytes"
+    );
+    let before = snapshot(&f.store);
+    fs::rename(&f.source, f.temporary.path().join("moved")).unwrap();
+    symlink("moved", &f.source).unwrap();
+    let repeated = admit("new");
+    success(&repeated);
+    assert!(repeated.stdout.starts_with(b"already-sealed\n"));
+    let refused = admit("other");
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("input-path-refused: source:"));
+    terminal_report(&refused);
+    assert_eq!(snapshot(&f.store), before);
+    let pruned = run(&["prune"]);
+    success(&pruned);
+    assert!(
+        pruned
+            .stdout
+            .starts_with(b"removed=old bytes=13\nremoved=1\nbytes=13\n")
+    );
+    assert!(!f.store.join("generations/old").exists());
+    assert_eq!(
+        fs::read_link(f.store.join("current")).unwrap(),
+        Path::new("generations/new")
+    );
+    assert_eq!(
+        fs::read(f.store.join("manifest")).unwrap(),
+        b"invalid decoy\n"
+    );
+}
+
+/// A differently spelled lease cannot leave a reachable generation unprotected.
+///
+/// # Panics
+/// Panics if name lookup and exact-name pruning disagree.
+/// ´test:integration:capture-generation-case-alias´
+#[cfg(target_os = "macos")]
+#[test]
+fn generation_case_alias() {
+    let f = Fixture::new();
+    f.admit("First");
+    let alias = f.store.join("generations/first");
+    let insensitive = alias.try_exists().unwrap();
+    if insensitive {
+        f.refused(&["--name", "first"], "identity-conflict: name aliases");
+    } else {
+        f.admit("first");
+    }
+    f.admit("latest");
+    f.lease("live.lease", "first", "9999-01-01T00:00:00Z");
+    let before = snapshot(&f.store);
+    let out = f.run("prune", &[]);
+    if insensitive {
+        terminal_report(&out);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("ambiguous-protected-generation"));
+        assert_eq!(snapshot(&f.store), before);
+    } else {
+        success(&out);
+        assert!(!f.store.join("generations/First").exists());
+    }
+    assert!(alias.is_dir());
+    assert!(f.store.join("receipts/first.receipt").is_file());
+}
+
 /// # Panics
 /// Panics if fixture setup fails or the production command violates the asserted contract.
 /// ´test:integration:manifest-and-copy-refusals-leave-store-unchanged´
@@ -419,7 +518,13 @@ fn byte_paths_and_multiple_copy_chunks_are_preserved() {
     let f = Fixture::new();
     let payload = vec![0xa5; 131_073];
     fs::write(f.source.join("large part"), &payload).unwrap();
-    let raw_name = std::ffi::OsStr::from_bytes(b"\xff");
+    #[cfg(not(target_os = "macos"))]
+    let name = b"\xff".as_slice();
+    // APFS requires a valid UTF-8 name. Use bytes outside ASCII that have
+    // no decomposed spelling and test a malformed byte separately below.
+    #[cfg(target_os = "macos")]
+    let name = "part 雪".as_bytes();
+    let raw_name = std::ffi::OsStr::from_bytes(name);
     fs::write(f.source.join(raw_name), b"").unwrap();
     let mut manifest = fs::read(&f.manifest).unwrap();
     writeln!(
@@ -430,7 +535,8 @@ fn byte_paths_and_multiple_copy_chunks_are_preserved() {
     )
     .unwrap();
     write!(manifest, "{} 0 ", hex(&Sha256::digest(b""))).unwrap();
-    manifest.extend_from_slice(b"\xff\n");
+    manifest.extend_from_slice(name);
+    manifest.push(b'\n');
     fs::write(&f.manifest, manifest).unwrap();
     f.admit("bytes");
     assert_eq!(
@@ -443,6 +549,13 @@ fn byte_paths_and_multiple_copy_chunks_are_preserved() {
             .unwrap()
             .ends_with("files=3\nbytes=131086\n")
     );
+    #[cfg(target_os = "macos")]
+    {
+        let mut bad = format!("{} 0 ", hex(&Sha256::digest(b""))).into_bytes();
+        bad.extend_from_slice(b"\xff\n");
+        fs::write(&f.manifest, bad).unwrap();
+        f.refused(&["--name", "malformed"], "input-path-refused:");
+    }
 }
 
 /// The rename-before-receipt crash state remains unsealed while admit and prune proceed.
@@ -494,14 +607,25 @@ fn unlisted_special_entries_and_linked_root_refuse() {
                 f.store = alias;
             }
         }
-        f.refused(
-            &["--name", "next"],
-            if kind == "root" {
-                "Not a directory"
-            } else {
-                "unlisted-or-nonregular-source-entry"
-            },
-        );
+        if kind == "root" {
+            let linked = snapshot(&f.store);
+            let out = f.run("admit", &["--name", "next"]);
+            assert_eq!(snapshot(&f.store), linked);
+            terminal_report(&out);
+            assert_eq!(out.status.code(), Some(1));
+            let diagnostic = String::from_utf8_lossy(&out.stderr);
+            #[cfg(not(target_os = "macos"))]
+            assert!(diagnostic.contains("Not a directory"), "{diagnostic}");
+            #[cfg(target_os = "macos")]
+            assert!(
+                [nix::libc::ENOTDIR, nix::libc::ELOOP].iter().any(|&code| {
+                    diagnostic.contains(&std::io::Error::from_raw_os_error(code).to_string())
+                }),
+                "{diagnostic}"
+            );
+        } else {
+            f.refused(&["--name", "next"], "unlisted-or-nonregular-source-entry");
+        }
         assert_eq!(snapshot(&actual_root), before);
     }
 }

@@ -49,8 +49,53 @@ pub fn run(config: Config) -> Result<Vec<u8>> {
     }
     let locked = Flock::lock(root, FlockArg::LockExclusiveNonblock)
         .map_err(|(_, e)| format!("store-busy: {e}"))?;
-    let mut layout = layout(copy::pinned(&locked))?;
-    let report = match config.operation {
+    #[cfg(target_os = "macos")]
+    {
+        in_store(&locked, |caller| {
+            run_locked(&locked, PathBuf::from("."), Some(caller), config.operation)
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    run_locked(&locked, copy::pinned(&locked), None, config.operation)
+}
+
+// This one-shot CLI is single-threaded and spawns no children. Only under
+// those conditions may we anchor process-relative store operations this way.
+// The callback drops Layout (including rollback) before restoring the caller.
+#[cfg(target_os = "macos")]
+fn in_store<T>(root: &File, operation: impl FnOnce(&File) -> Result<T>) -> Result<T> {
+    use nix::unistd::fchdir;
+
+    struct Restore<'a>(Option<&'a File>);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            if let Some(caller) = self.0 {
+                let _ignored = fchdir(caller);
+            }
+        }
+    }
+
+    let caller = copy::directory(Path::new("."))?;
+    fchdir(root)?;
+    let mut restore = Restore(Some(&caller));
+    let result = operation(&caller);
+    let restored = fchdir(&caller);
+    if restored.is_ok() {
+        restore.0 = None;
+    }
+    let report = result?;
+    restored?;
+    Ok(report)
+}
+
+fn run_locked(
+    locked: &File,
+    root: PathBuf,
+    caller: Option<&File>,
+    operation: Operation,
+) -> Result<Vec<u8>> {
+    let mut layout = layout(root)?;
+    let report = match operation {
         Operation::Prune => prune(&layout)?,
         Operation::Admit {
             source,
@@ -59,8 +104,12 @@ pub fn run(config: Config) -> Result<Vec<u8>> {
             keep,
             quota,
         } => {
-            let manifest = manifest::parse(&copy::input_path(&manifest, read_regular(&manifest))?)?;
-            admit(&mut layout, &source, &manifest, &name, keep, quota)?
+            let bytes = caller.map_or_else(
+                || read_regular(&manifest),
+                |parent| copy::child(parent, &manifest, false).and_then(regular_bytes),
+            );
+            let manifest = manifest::parse(&copy::input_path(&manifest, bytes)?)?;
+            admit(&mut layout, caller, &source, &manifest, &name, keep, quota)?
         }
     };
     for name in ["generations", "receipts", "leases", ".incoming"] {
@@ -107,10 +156,13 @@ fn layout(root: PathBuf) -> Result<Layout> {
     Ok(result)
 }
 fn read_regular(path: &Path) -> Result<Vec<u8>> {
-    let mut file = OpenOptions::new()
+    let file = OpenOptions::new()
         .read(true)
         .custom_flags((nix::fcntl::OFlag::O_NOFOLLOW | nix::fcntl::OFlag::O_NONBLOCK).bits())
         .open(path)?;
+    regular_bytes(file)
+}
+fn regular_bytes(mut file: File) -> Result<Vec<u8>> {
     if !file.metadata()?.is_file() {
         return Err("not-regular-file".into());
     }
@@ -190,6 +242,7 @@ fn generations(root: &Path) -> Result<Vec<(String, u64)>> {
 }
 fn admit(
     layout: &mut Layout,
+    caller: Option<&File>,
     source: &Path,
     manifest: &Manifest,
     name: &str,
@@ -199,19 +252,19 @@ fn admit(
     let root = layout.root.clone();
     let previous = current(&root)?;
     let existing = generations(&root)?;
+    let fields = format!(
+        "name={name}\ndigest={}\nfiles={}\nbytes={}\n",
+        manifest.digest,
+        manifest.entries.len(),
+        manifest.bytes
+    );
     if existing.iter().any(|(n, _)| n == name) {
         if receipt(&root, name)?.0 != manifest.digest {
             return Err(
                 "identity-conflict: name already sealed with another manifest digest".into(),
             );
         }
-        return Ok(format!(
-            "already-sealed\nname={name}\ndigest={}\nfiles={}\nbytes={}\n",
-            manifest.digest,
-            manifest.entries.len(),
-            manifest.bytes
-        )
-        .into_bytes());
+        return Ok(format!("already-sealed\n{fields}").into_bytes());
     }
     let used = existing.iter().try_fold(0_u64, |sum, (_, size)| {
         sum.checked_add(*size).ok_or("store-size-overflow")
@@ -245,6 +298,13 @@ fn admit(
     }
     let target = root.join("generations").join(name);
     if target.try_exists()? {
+        #[cfg(target_os = "macos")]
+        if existing
+            .iter()
+            .any(|(sealed, _)| sealed.eq_ignore_ascii_case(name))
+        {
+            return Err("identity-conflict: name aliases a sealed generation".into());
+        }
         return Err("unsealed-generation-name: receipt missing; name remains reserved".into());
     }
     let receipt_path = root.join("receipts").join(format!("{name}.receipt"));
@@ -256,13 +316,7 @@ fn admit(
         .join(format!("{name}.{}", std::process::id()));
     fs::DirBuilder::new().mode(0o700).create(&incoming)?;
     layout.temporary.push(incoming.clone());
-    copy::verified(source, &incoming, manifest)?;
-    let fields = format!(
-        "name={name}\ndigest={}\nfiles={}\nbytes={}\n",
-        manifest.digest,
-        manifest.entries.len(),
-        manifest.bytes
-    );
+    copy::verified(caller, source, &incoming, manifest)?;
     let mut contents = manifest.headers.clone();
     contents.extend_from_slice(fields.as_bytes());
     let staged_receipt = stage(layout, "receipt", &contents)?;
@@ -397,6 +451,25 @@ fn protection(root: &Path) -> Result<(BTreeSet<String>, Vec<PathBuf>)> {
             protected.insert(name.to_owned());
         }
     }
+    #[cfg(target_os = "macos")]
+    {
+        // A case-insensitive lookup can reach an existing generation whose
+        // spelling differs from the selector, keep entry or lease. Pruning
+        // compares exact names, so refuse that ambiguity before any removal.
+        let directory = root.join("generations");
+        let names = fs::read_dir(&directory)?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect::<std::io::Result<BTreeSet<_>>>()?;
+        for name in &protected {
+            if !names.contains(std::ffi::OsStr::new(name)) {
+                match fs::symlink_metadata(directory.join(name)) {
+                    Ok(_) => return Err("ambiguous-protected-generation".into()),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        }
+    }
     Ok((protected, expired))
 }
 fn prune(layout: &Layout) -> Result<Vec<u8>> {
@@ -428,6 +501,63 @@ fn prune(layout: &Layout) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Exercise the process-wide anchor in a separate, single-test process.
+    ///
+    /// # Panics
+    /// Panics if restoration or rollback uses the replacement store directory.
+    /// ´test:unit:capture-store-anchor-survives-rename´
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn store_anchor_survives_rename() {
+        const CHILD: &str = "CAPTURE_STORE_ANCHOR_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "store::tests::store_anchor_survives_rename",
+                    "--test-threads=1",
+                ])
+                .env_clear()
+                .env("TMPDIR", std::env::var_os("TMPDIR").unwrap())
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return;
+        }
+
+        let temp = tempfile::tempdir_in(std::env::var_os("TMPDIR").unwrap()).unwrap();
+        let caller = std::env::current_dir().unwrap();
+        let root = temp.path().join("store");
+        let held = temp.path().join("held");
+        fs::create_dir(&root).unwrap();
+        let locked = Flock::lock(copy::directory(&root).unwrap(), FlockArg::LockExclusive).unwrap();
+        let error = in_store(&locked, |_| {
+            fs::rename(&root, &held)?;
+            fs::create_dir(&root)?;
+            let _uncommitted = layout(PathBuf::from("."))?;
+            assert!(held.join(".incoming").is_dir());
+            Err::<(), _>("fixture refusal".into())
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "fixture refusal");
+        assert_eq!(std::env::current_dir().unwrap(), caller);
+        assert_eq!(fs::read_dir(&held).unwrap().count(), 0);
+        in_store(&locked, |original| {
+            run_locked(
+                &locked,
+                PathBuf::from("."),
+                Some(original),
+                Operation::Prune,
+            )
+        })
+        .unwrap();
+        assert!(held.join("generations").is_dir());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        assert_eq!(std::env::current_dir().unwrap(), caller);
+    }
 
     /// A failed keep rename preserves the old selector at the publication boundary.
     ///
