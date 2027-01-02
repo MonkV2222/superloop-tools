@@ -17,40 +17,24 @@ fn fixture(case: &str) {
 
 /// ´test:integration:groups-dry-run-wal-table-and-migration´
 #[test]
-#[cfg_attr(
-    target_os = "macos",
-    ignore = "the Python snapshot oracle requires Linux O_NOATIME"
-)]
 fn groups_dry_run_wal_table_and_migration() {
     fixture("groups");
 }
 
 /// ´test:integration:groups-keep-first-seen-order-and-stable-scope-priority´
 #[test]
-#[cfg_attr(
-    target_os = "macos",
-    ignore = "the Python snapshot oracle requires Linux O_NOATIME"
-)]
 fn groups_keep_first_seen_order_and_stable_scope_priority() {
     fixture("group-order");
 }
 
 /// ´test:integration:sessions-dry-run-roots-live-forks-and-merge´
 #[test]
-#[cfg_attr(
-    target_os = "macos",
-    ignore = "the Python snapshot oracle requires Linux O_NOATIME"
-)]
 fn sessions_dry_run_roots_live_forks_and_merge() {
     fixture("sessions");
 }
 
 /// ´test:integration:desktop-locks-corruption-and-options´
 #[test]
-#[cfg_attr(
-    target_os = "macos",
-    ignore = "the Python snapshot oracle requires Linux O_NOATIME"
-)]
 fn desktop_locks_corruption_and_options() {
     fixture("refusals");
 }

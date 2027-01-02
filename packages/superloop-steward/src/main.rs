@@ -219,7 +219,7 @@ fn poll_with(
         .transpose()?;
     let path = state.join(format!("cursor-{}", args.connection.server));
     let mut saved = cursor::open(&path, args.advance_cursor)?;
-    // Darwin cannot suppress atime per descriptor. An advancing call holds
+    // An advancing Darwin call holds
     // its checked file and lock until the first listing succeeds in time.
     let mut positions = if !(cfg!(target_os = "macos") && args.advance_cursor)
         && let Some(cursor) = saved.take()

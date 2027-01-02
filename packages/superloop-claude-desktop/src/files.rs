@@ -14,45 +14,14 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(target_os = "macos")]
-#[allow(unsafe_code)]
-fn mount_flags(file: &File) -> io::Result<u32> {
-    use std::os::fd::AsRawFd as _;
-    let mut stats = std::mem::MaybeUninit::uninit();
-    // SAFETY: this live descriptor identifies the volume of the exact object
-    // we will read. fstatfs initializes stats on success.
-    let flags = unsafe {
-        if libc::fstatfs(file.as_raw_fd(), stats.as_mut_ptr()) == -1 {
-            return Err(io::Error::last_os_error());
-        }
-        stats.assume_init().f_flags
-    };
-    Ok(flags)
-}
-
-#[cfg(target_os = "macos")]
-fn require_noatime(flags: u32) -> io::Result<()> {
-    if flags & libc::MNT_NOATIME.cast_unsigned() == 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "preserving access times requires a noatime mount on macOS",
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-fn open_noatime(path: &Path, extra: libc::c_int) -> io::Result<File> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | extra)
-        .open(path)?;
-    require_noatime(mount_flags(&file)?)?;
-    Ok(file)
-}
+use superloop_cli_common::darwin::without_atime;
 
 #[cfg(target_os = "macos")]
 fn open(path: &Path) -> io::Result<File> {
-    open_noatime(path, 0)
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -68,6 +37,15 @@ pub fn read(path: &Path) -> io::Result<Vec<u8>> {
     if !file.metadata()?.is_file() {
         return Err(io::Error::other("input is not regular"));
     }
+    #[cfg(target_os = "macos")]
+    {
+        without_atime(file, contents)
+    }
+    #[cfg(not(target_os = "macos"))]
+    contents(file)
+}
+
+fn contents(file: File) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     file.take(64 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
     if bytes.len() > 64 * 1024 * 1024 {
@@ -86,17 +64,28 @@ fn open_directory(path: &Path) -> io::Result<Dir> {
 }
 
 #[cfg(target_os = "macos")]
-fn open_directory(path: &Path) -> io::Result<Dir> {
-    let file = open_noatime(path, libc::O_DIRECTORY)?;
-    Ok(Dir::from_fd(file.into())?)
+fn open_directory(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_DIRECTORY)
+        .open(path)
 }
 
 pub fn list(path: &Path) -> io::Result<Vec<PathBuf>> {
-    let mut directory = match open_directory(path) {
+    let directory = match open_directory(path) {
         Ok(directory) => directory,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),
     };
+    #[cfg(target_os = "macos")]
+    {
+        without_atime(directory, |file| entries(path, Dir::from_fd(file.into())?))
+    }
+    #[cfg(not(target_os = "macos"))]
+    entries(path, directory)
+}
+
+fn entries(path: &Path, mut directory: Dir) -> io::Result<Vec<PathBuf>> {
     let mut paths = Vec::new();
     for entry in directory.iter() {
         let entry = entry?;
@@ -120,6 +109,10 @@ pub fn app_running(path: &Path) -> io::Result<bool> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error),
     };
+    #[cfg(target_os = "macos")]
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("lock is not regular"));
+    }
     let mut lock = libc::flock {
         #[cfg(not(target_os = "macos"))]
         l_type: i16::try_from(libc::F_WRLCK).map_err(io::Error::other)?,
@@ -139,10 +132,49 @@ pub fn app_running(path: &Path) -> io::Result<bool> {
     Ok(i32::from(lock.l_type) != libc::F_UNLCK)
 }
 
+/// Enter the archive subprocess after exec so that its process-wide setting
+/// cannot affect the main program or unrelated threads. The source must be
+/// one directory directly under the working directory. Tar writes to stdout.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub fn archive_child(name: &OsStr) -> io::Result<()> {
+    use std::os::unix::process::CommandExt as _;
+    const IOPOL_TYPE_VFS_ATIME_UPDATES: libc::c_int = 2;
+    const IOPOL_SCOPE_PROCESS: libc::c_int = 0;
+    const IOPOL_ATIME_UPDATES_OFF: libc::c_int = 1;
+    unsafe extern "C" {
+        fn getiopolicy_np(kind: libc::c_int, scope: libc::c_int) -> libc::c_int;
+        fn setiopolicy_np(kind: libc::c_int, scope: libc::c_int, value: libc::c_int)
+        -> libc::c_int;
+    }
+    let source = Path::new(name);
+    if source.file_name() != Some(name) {
+        return Err(io::Error::other("invalid backup basename"));
+    }
+    without_atime(open_directory(source)?, |_| Ok(()))?;
+    // SAFETY: this dedicated subprocess sets and verifies its own scalar
+    // policy. The policy survives exec, unlike the thread-scoped one.
+    if unsafe {
+        setiopolicy_np(
+            IOPOL_TYPE_VFS_ATIME_UPDATES,
+            IOPOL_SCOPE_PROCESS,
+            IOPOL_ATIME_UPDATES_OFF,
+        ) != 0
+            || getiopolicy_np(IOPOL_TYPE_VFS_ATIME_UPDATES, IOPOL_SCOPE_PROCESS)
+                != IOPOL_ATIME_UPDATES_OFF
+    } {
+        return Err(io::Error::other("cannot preserve backup access times"));
+    }
+    Err(Command::new("/usr/bin/tar")
+        .args(["czf", "-", "--"])
+        .arg(name)
+        .exec())
+}
+
 pub fn backup(root: &Path, prefix: &str) -> io::Result<PathBuf> {
     let root = std::path::absolute(root)?;
     #[cfg(target_os = "macos")]
-    let _backup_root = open_noatime(&root, libc::O_DIRECTORY)?;
+    without_atime(open_directory(&root)?, |_| Ok(()))?;
     let parent = root
         .parent()
         .ok_or_else(|| io::Error::other("backup parent"))?;
@@ -154,6 +186,20 @@ pub fn backup(root: &Path, prefix: &str) -> io::Result<PathBuf> {
         .map_err(io::Error::other)?
         .as_nanos();
     let path = parent.join(format!("{prefix}-{stamp}.tar.gz"));
+    #[cfg(target_os = "macos")]
+    let status = Command::new(std::env::current_exe()?)
+        .arg("_darwin-backup")
+        .arg(name)
+        .current_dir(parent)
+        .stdout(
+            OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&path)?,
+        )
+        .status()?;
+    #[cfg(not(target_os = "macos"))]
     let status = Command::new("tar")
         .arg("czf")
         .arg(&path)
@@ -201,18 +247,12 @@ pub fn sessions(root: &Path) -> io::Result<Vec<PathBuf>> {
 }
 
 /// # Panics
-/// Panics if a volume without noatime admits a read or a supported read changes access times.
+/// Panics if a supported file or directory read changes access times.
 /// ´test:unit:desktop-darwin-preserves-access-times-or-refuses´
 #[cfg(all(test, target_os = "macos"))]
 #[test]
 fn desktop_darwin_preserves_access_times_or_refuses() {
-    use crate::{Paths, groups, sessions};
     use std::fs::FileTimes;
-    assert_eq!(
-        require_noatime(0).expect_err("ordinary mount").kind(),
-        io::ErrorKind::Unsupported
-    );
-    require_noatime(libc::MNT_NOATIME.cast_unsigned()).expect("noatime mount");
     let temp = tempfile::tempdir().expect("fixture root");
     let root = temp.path();
     let path = root.join("LOCK");
@@ -232,34 +272,12 @@ fn desktop_darwin_preserves_access_times_or_refuses() {
         })
     };
     let before = atimes();
-    let paths = Paths {
-        leveldb: root.to_owned(),
-        lock: path.clone(),
-        sessions: root.to_owned(),
-        registry: root.join("registry"),
-        projects: root.join("projects"),
-        proc_root: root.join("proc"),
-    };
-    if mount_flags(&directory).expect("mount") & libc::MNT_NOATIME.cast_unsigned() == 0 {
-        for error in [
-            read(&path).expect_err("file"),
-            list(root).expect_err("directory"),
-            groups::run(&paths, true, false, &mut io::sink()).expect_err("group preview"),
-            sessions::run(&paths, sessions::Mode::Check, false, false, &mut io::sink())
-                .expect_err("session check"),
-        ] {
-            assert_eq!(error.kind(), io::ErrorKind::Unsupported);
-            assert!(error.to_string().contains("noatime"));
-        }
-    } else {
-        assert_eq!(read(&path).expect("file"), b"fixture");
-        assert_eq!(list(root).expect("directory"), [path]);
-        assert!(!app_running(&paths.lock).expect("unlocked fixture"));
-    }
+    assert_eq!(read(&path).expect("file"), b"fixture");
+    assert_eq!(list(root).expect("directory"), std::slice::from_ref(&path));
+    assert!(!app_running(&path).expect("unlocked fixture"));
     assert_eq!(atimes(), before);
-    assert!(
-        list(&root.join("missing"))
-            .expect("missing directory")
-            .is_empty()
+    assert_eq!(
+        list(&root.join("missing")).expect("missing directory"),
+        Vec::<PathBuf>::new()
     );
 }

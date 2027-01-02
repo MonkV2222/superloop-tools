@@ -139,6 +139,16 @@ impl Cli {
 }
 
 fn main() -> ExitCode {
+    #[cfg(target_os = "macos")]
+    if let [command, name] = &std::env::args_os().skip(1).collect::<Vec<_>>()[..]
+        && command == "_darwin-backup"
+    {
+        return if files::archive_child(name).is_err() {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
+        };
+    }
     superloop_machine_output::version_or_exit(
         env!("CARGO_BIN_NAME"),
         env!("CARGO_PKG_VERSION"),

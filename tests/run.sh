@@ -8,6 +8,14 @@ trap 'rm -rf "$TEST_ROOT"' EXIT
 mkdir -p "$TEST_ROOT/bin"
 ln -s "$ROOT/tests/fake-ssh" "$TEST_ROOT/bin/ssh"
 PASS_COUNT=0
+# Keep the fixture PATH isolated. The system directories on Darwin do
+# not supply GNU timeout or the GNU byte-range and metadata options.
+if [[ $OSTYPE == darwin* ]]; then
+  for utility in timeout; do
+    binary=$(type -P "$utility") || exit 1
+    ln -s "$binary" "$TEST_ROOT/bin/$utility" || exit 1
+  done
+fi
 
 pass() {
   PASS_COUNT=$((PASS_COUNT + 1))

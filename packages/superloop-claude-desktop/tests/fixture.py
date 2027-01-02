@@ -131,11 +131,21 @@ def write(path, data):
 def snapshot(root):
     # Snapshot without introducing the atime changes that the assertion detects.
     result = {}
+    if sys.platform == "darwin":
+        import ctypes
+        kernel = ctypes.CDLL(None, use_errno=True)
+        previous = kernel.getiopolicy_np(2, 1)
+        assert previous in (0, 1)
+        assert kernel.setiopolicy_np(2, 1, 1) == 0
+        assert kernel.getiopolicy_np(2, 1) == 1
+        noatime = 0
+    else:
+        noatime = os.O_NOATIME
     def visit(path):
         stat = path.lstat()
         content = None
         if path.is_dir():
-            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOATIME)
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | noatime)
             try:
                 names = sorted(os.listdir(fd))
             finally:
@@ -143,7 +153,7 @@ def snapshot(root):
             for name in names:
                 visit(path / name)
         elif path.is_file():
-            fd = os.open(path, os.O_RDONLY | os.O_NOATIME)
+            fd = os.open(path, os.O_RDONLY | noatime)
             try:
                 chunks = []
                 while chunk := os.read(fd, 65536):
@@ -152,7 +162,12 @@ def snapshot(root):
             finally:
                 os.close(fd)
         result[str(path.relative_to(root))] = (stat.st_ino, stat.st_mode, stat.st_uid, stat.st_gid, stat.st_size, stat.st_atime_ns, stat.st_mtime_ns, stat.st_ctime_ns, content)
-    visit(root)
+    try:
+        visit(root)
+    finally:
+        if sys.platform == "darwin":
+            assert kernel.setiopolicy_np(2, 1, previous) == 0
+            assert kernel.getiopolicy_np(2, 1) == previous
     return result
 
 
@@ -203,10 +218,18 @@ def groups(base):
     # Compacted store at sequence 50, current WAL mirror at sequence 2.
     write(db / "000001.ldb", table([(STORE, 50, storage(group_state(), True))]))
     write(db / "000002.log", wal([(MIRROR, storage({"value": {}, "timestamp": 0}))], 2))
+    if sys.platform == "darwin":
+        # Force an observable access-time update if tar loses its I/O policy
+        # across exec. The compacted table remains unchanged during migration.
+        compacted = db / "000001.ldb"
+        os.utime(compacted, ns=(0, compacted.stat().st_mtime_ns))
+        old_atime = compacted.stat().st_atime_ns
     text = run(root, "sync-groups", "--dry-run", readonly=True)
     assert "groups=1 assignments=1 dropped=1 changed=2" in text
     run(root, "sync-groups", "--dry-run", "--migrate", readonly=True, explicit=True)
     run(root, "sync-groups", "--migrate")
+    if sys.platform == "darwin":
+        assert compacted.stat().st_atime_ns == old_atime
     entries, maximum = read_wal(db / "000002.log")
     assert maximum == 52 and entries[STORE][0] == 51 and entries[MIRROR][0] == 52
     state = json.loads(entries[STORE][1][1:].decode("utf-16-le"))["state"]

@@ -134,18 +134,9 @@ fn controlled_clock_preserves_bare_inspection_and_second_caller_cursor() {
     assert_eq!(f.run(false, true).0, 0);
     let path = f.root.path().join("state/cursor-alpha");
     let before = metadata(&path);
-    #[cfg(target_os = "macos")]
-    let can_inspect = cursor::mount_preserves_atime(&fs::File::open(&path).unwrap()).unwrap();
-    #[cfg(not(target_os = "macos"))]
-    let can_inspect = true;
     for watch in [false, true] {
         let result = f.try_run(watch, false);
         assert_eq!(metadata(&path), before);
-        if !can_inspect {
-            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Unsupported);
-            assert_eq!(f.reads.get(), 0);
-            continue;
-        }
         let (status, output) = result.unwrap();
         assert_eq!(status, if watch { 2 } else { 0 });
         assert!(output.contains("STEWARD-TRANSCRIPT-DURATION-MS "));
@@ -162,7 +153,7 @@ fn controlled_clock_preserves_bare_inspection_and_second_caller_cursor() {
     assert!(output.contains("second"));
     assert!(!output.contains("first") && !output.contains("partial"));
     assert_eq!(metadata(&beta), beta_before);
-    assert!(!f.run(false, !can_inspect).1.contains("second"));
+    assert!(!f.run(false, false).1.contains("second"));
 }
 
 /// ´test:unit:controlled-clock-repeats-empty-feeds-before-watch-expiry´
@@ -170,7 +161,7 @@ fn controlled_clock_preserves_bare_inspection_and_second_caller_cursor() {
 fn controlled_clock_repeats_empty_feeds_before_watch_expiry() {
     let fixture = Fixture::new();
     assert_eq!(fixture.run(false, true).0, 0);
-    let (status, output) = fixture.run(true, cfg!(target_os = "macos"));
+    let (status, output) = fixture.run(true, false);
     assert_eq!(status, 2);
     assert_eq!(fixture.lists.get(), 3);
     assert_eq!(output, "STEWARD-TRANSCRIPT-DURATION-MS 300 server=alpha\n");

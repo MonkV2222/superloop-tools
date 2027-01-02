@@ -82,17 +82,17 @@ fn write_executable(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()>
 }
 
 fn fixture_output(command: &mut Command) -> std::io::Result<std::process::Output> {
-    fixture_output_after_busy(command, std::thread::yield_now)
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    fixture_output_after_busy(|| command.spawn(), std::thread::yield_now)
 }
 
 fn fixture_output_after_busy(
-    command: &mut Command,
+    mut spawn: impl FnMut() -> std::io::Result<Child>,
     mut after_busy: impl FnMut(),
 ) -> std::io::Result<std::process::Output> {
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let started = std::time::Instant::now();
     loop {
-        match command.spawn() {
+        match spawn() {
             Err(error) if error.raw_os_error() == Some(libc::ETXTBSY) => {
                 if started.elapsed() >= FIXTURE_HANG_BOUND {
                     return Err(std::io::Error::other(
@@ -189,10 +189,24 @@ fn fixture_readiness_retries_held_executable_writer() {
     let stub = f.root.path().join("ssh");
     let mut writer = Some(fs::OpenOptions::new().write(true).open(&stub).unwrap());
     let mut retries = 0;
+    let mut command = Command::new(&stub);
+    command
+        .arg("--fixture-ready")
+        .env("FIXTURE", f.root.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // Darwin permits executing a script while its writer is open. Inject
+    // just the first busy response and still run the real fixture on retry.
+    #[cfg(target_os = "macos")]
+    let mut first = true;
     let output = fixture_output_after_busy(
-        Command::new(&stub)
-            .arg("--fixture-ready")
-            .env("FIXTURE", f.root.path()),
+        || {
+            #[cfg(target_os = "macos")]
+            if std::mem::take(&mut first) {
+                return Err(std::io::Error::from_raw_os_error(libc::ETXTBSY));
+            }
+            command.spawn()
+        },
         || {
             retries += 1;
             drop(writer.take());
@@ -546,11 +560,16 @@ fn transport_failures_name_their_exit_and_diagnostic() {
 
     write_executable(
         &f.root.path().join("timeout"),
-        b"#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = beta ]; then kill -TERM \"$$\"; exit 99; fi\ndone\nexec /usr/bin/timeout \"$@\"\n",
+        b"#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = beta ]; then kill -TERM \"$$\"; exit 99; fi\ndone\nexec \"$REAL_TIMEOUT\" \"$@\"\n",
     )
     .expect("signal fixture is executable");
+    let timeout = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("timeout"))
+        .find(|path| path.is_absolute() && path.is_file())
+        .expect("GNU timeout must be on PATH");
     let output = f
         .command("poll", "user")
+        .env("REAL_TIMEOUT", timeout)
         .args(["alpha", "beta"])
         .output()
         .expect("signal fixture exits");

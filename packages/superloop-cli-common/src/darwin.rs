@@ -6,7 +6,104 @@ use nix::{
     fcntl::{OFlag, openat},
     sys::stat::Mode,
 };
+use std::fs::File;
+use std::io;
 use std::os::fd::{AsFd, AsRawFd as _, OwnedFd};
+
+// From Darwin <sys/resource.h>. Keep the guard private, on the same thread
+// as the synchronous read. No process policy is changed.
+#[allow(unsafe_code)]
+mod atime {
+    use std::io;
+
+    const IOPOL_TYPE_VFS_ATIME_UPDATES: libc::c_int = 2;
+    const IOPOL_SCOPE_THREAD: libc::c_int = 1;
+    const IOPOL_ATIME_UPDATES_OFF: libc::c_int = 1;
+
+    unsafe extern "C" {
+        fn getiopolicy_np(kind: libc::c_int, scope: libc::c_int) -> libc::c_int;
+        fn setiopolicy_np(kind: libc::c_int, scope: libc::c_int, value: libc::c_int)
+        -> libc::c_int;
+    }
+
+    pub(super) fn current() -> io::Result<libc::c_int> {
+        // SAFETY: this queries a scalar policy on the calling thread.
+        match unsafe { getiopolicy_np(IOPOL_TYPE_VFS_ATIME_UPDATES, IOPOL_SCOPE_THREAD) } {
+            -1 => Err(io::Error::last_os_error()),
+            value => Ok(value),
+        }
+    }
+
+    fn set(value: libc::c_int) -> io::Result<()> {
+        // SAFETY: value is either the documented off policy or the saved policy.
+        if unsafe { setiopolicy_np(IOPOL_TYPE_VFS_ATIME_UPDATES, IOPOL_SCOPE_THREAD, value) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if current()? != value {
+            return Err(io::Error::other("access-time policy did not take effect"));
+        }
+        Ok(())
+    }
+
+    struct Restore(Option<libc::c_int>);
+
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            if let Some(previous) = self.0 {
+                let _restored = set(previous);
+            }
+        }
+    }
+
+    pub(super) fn scoped<T>(read: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+        let previous = current()?;
+        if previous == IOPOL_ATIME_UPDATES_OFF {
+            return read();
+        }
+        let mut restore = Restore(Some(previous));
+        set(IOPOL_ATIME_UPDATES_OFF)?;
+        let result = read();
+        set(previous)?;
+        restore.0 = None;
+        result
+    }
+}
+
+/// Read a held file or directory synchronously without updating its access time.
+///
+/// On local APFS, suppress access-time updates on this thread for the duration
+/// of the callback. A noatime mount already provides the required guarantee.
+/// The callback must complete its reads here, without deferring work to another
+/// thread, a child process or a returned reader.
+///
+/// # Errors
+/// Refuses unsupported mounts or policies, and propagates read and restoration errors.
+#[allow(unsafe_code)]
+pub fn without_atime<T>(file: File, read: impl FnOnce(File) -> io::Result<T>) -> io::Result<T> {
+    let mut mount = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: the live descriptor selects the mount and fstatfs initializes
+    // the supplied statfs on success. Never inspect a pathname in its place.
+    if unsafe { libc::fstatfs(file.as_raw_fd(), mount.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: fstatfs succeeded above.
+    let mount = unsafe { mount.assume_init() };
+    if mount.f_flags & libc::MNT_NOATIME.cast_unsigned() != 0 {
+        return read(file);
+    }
+    if mount.f_flags & libc::MNT_LOCAL.cast_unsigned() == 0
+        || !mount
+            .f_fstypename
+            .map(i8::cast_unsigned)
+            .starts_with(b"apfs\0")
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "access-time preservation requires local APFS or a noatime mount",
+        ));
+    }
+    atime::scoped(|| read(file))
+}
 
 /// Metadata access can fail earlier on Darwin when the caller lacks read permission.
 pub trait OFlagExt {
@@ -158,6 +255,26 @@ pub fn renameat2<P: ?Sized + NixPath, Q: ?Sized + NixPath, F: AsFd, G: AsFd>(
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::symlink};
+
+    #[test]
+    fn darwin_access_time_policy_is_scoped_and_restored() {
+        let initial = atime::current().unwrap();
+        let result: io::Result<()> = atime::scoped(|| {
+            assert_eq!(atime::current()?, 1);
+            atime::scoped(|| Ok(()))?;
+            assert_eq!(atime::current()?, 1);
+            Err(io::Error::other("read failed"))
+        });
+        assert_eq!(result.unwrap_err().to_string(), "read failed");
+        assert_eq!(atime::current().unwrap(), initial);
+        assert!(
+            std::panic::catch_unwind(|| {
+                let _result: io::Result<()> = atime::scoped(|| panic!("read failed"));
+            })
+            .is_err()
+        );
+        assert_eq!(atime::current().unwrap(), initial);
+    }
     #[test]
     fn held_root_rejects_all_link_positions_and_parent_paths() {
         let dir = tempfile::tempdir().unwrap();

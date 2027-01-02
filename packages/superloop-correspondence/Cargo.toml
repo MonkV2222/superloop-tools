@@ -24,5 +24,8 @@ libc.workspace = true
 nix.workspace = true
 tempfile.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+superloop-cli-common.workspace = true
+
 [lints]
 workspace = true

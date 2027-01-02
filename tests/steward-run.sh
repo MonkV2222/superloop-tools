@@ -12,6 +12,14 @@ mkdir -p "$TEST_BIN"
 ln -s "$ROOT/tests/steward-fake-ssh" "$TEST_BIN/ssh"
 ln -s "$ROOT/tests/steward-fake-exporter" "$TEST_BIN/transcript-export"
 ln -s "$ROOT/tests/steward-fake-claude" "$TEST_BIN/claude"
+# Keep the fixture PATH isolated. The system directories on Darwin do
+# not supply GNU timeout or the GNU byte-range and metadata options.
+if [[ $OSTYPE == darwin* ]]; then
+  for utility in timeout dd stat realpath; do
+    binary=$(type -P "$utility") || exit 1
+    ln -s "$binary" "$TEST_BIN/$utility" || exit 1
+  done
+fi
 PASS_COUNT=0
 REPLAY_COUNT=0
 # Protocol assertions tolerate scheduling stalls; timeout assertions opt in below.
@@ -223,6 +231,7 @@ run_feed alpha
   fail "initial records were not delivered once"
 [ "$(tail -n 1 "$CASE_OUT")" = STEWARD-TRANSCRIPT-CONTENT ] || fail "initial content verdict"
 INITIAL_SIZE=$(wc -c < "$CASE_TREES/alpha/project/session-a.jsonl")
+INITIAL_SIZE=${INITIAL_SIZE//[[:space:]]/}
 append_record alpha project/session-a.jsonl "$THIRD"
 run_feed alpha
 [ "$STATUS" -eq 0 ] || fail "append feed status was $STATUS"

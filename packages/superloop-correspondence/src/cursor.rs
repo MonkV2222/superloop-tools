@@ -11,32 +11,14 @@ pub struct Cursor<'a> {
     path: &'a Path,
 }
 
-#[cfg(target_os = "macos")]
-#[allow(unsafe_code)]
-pub fn mount_preserves_atime(file: &File) -> io::Result<bool> {
-    use std::os::fd::AsRawFd as _;
-    let mut mount = std::mem::MaybeUninit::<libc::statfs>::uninit();
-    // SAFETY: the live descriptor selects the mount and fstatfs initializes
-    // the supplied statfs on success. Never inspect a pathname in its place.
-    if unsafe { libc::fstatfs(file.as_raw_fd(), mount.as_mut_ptr()) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: fstatfs succeeded above.
-    let flags = unsafe { mount.assume_init() }.f_flags;
-    Ok(flags & libc::MNT_NOATIME.cast_unsigned() != 0)
-}
-
 fn empty_cursor(path: &Path) -> io::Error {
     io::Error::other(format!("empty cursor: {}", path.display()))
 }
 
-pub fn open(path: &Path, advance_cursor: bool) -> io::Result<Option<Cursor<'_>>> {
+pub fn open(path: &Path, _advance_cursor: bool) -> io::Result<Option<Cursor<'_>>> {
     let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
     #[cfg(not(target_os = "macos"))]
-    let flags = {
-        let _ = advance_cursor;
-        flags | libc::O_NOATIME
-    };
+    let flags = flags | libc::O_NOATIME;
     let file = match OpenOptions::new().read(true).custom_flags(flags).open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -55,25 +37,34 @@ pub fn open(path: &Path, advance_cursor: bool) -> io::Result<Option<Cursor<'_>>>
         if metadata.len() > 16 * 1024 * 1024 {
             return Err(io::Error::other("cursor exceeds limit"));
         }
-        if !advance_cursor && !mount_preserves_atime(&file)? {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                format!(
-                    "cannot preserve cursor access time: {} requires a noatime mount on macOS",
-                    path.display()
-                ),
-            ));
-        }
     }
     Ok(Some(Cursor { file, path }))
 }
 
 impl Cursor<'_> {
     pub fn read(self) -> io::Result<Vec<u8>> {
-        let mut bytes = Vec::new();
-        self.file
-            .take(16 * 1024 * 1024 + 1)
-            .read_to_end(&mut bytes)?;
+        let load = |file: File| -> io::Result<Vec<u8>> {
+            let mut bytes = Vec::new();
+            file.take(16 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+            Ok(bytes)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let bytes = load(self.file)?;
+        #[cfg(target_os = "macos")]
+        let bytes =
+            superloop_cli_common::darwin::without_atime(self.file, load).map_err(|error| {
+                if error.kind() == io::ErrorKind::Unsupported {
+                    io::Error::new(
+                        error.kind(),
+                        format!(
+                            "cannot preserve cursor access time: {}: {error}",
+                            self.path.display()
+                        ),
+                    )
+                } else {
+                    error
+                }
+            })?;
         if bytes.len() > 16 * 1024 * 1024 {
             return Err(io::Error::other("cursor exceeds limit"));
         }
@@ -160,19 +151,14 @@ mod tests {
             assert_eq!(times(&path), before);
         }
         fs::write(&path, b"prior").unwrap();
-        let mounted = mount_preserves_atime(&File::open(&path).unwrap()).unwrap();
+        File::open(&path)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_accessed(std::time::UNIX_EPOCH))
+            .unwrap();
         let before = times(&path);
-        let result = open(&path, false);
-        if mounted {
-            assert_eq!(result.unwrap().unwrap().read().unwrap(), b"prior");
-        } else {
-            let error = result.expect_err("bare read must refuse");
-            assert_eq!(error.kind(), io::ErrorKind::Unsupported);
-            assert!(
-                error
-                    .to_string()
-                    .contains("cannot preserve cursor access time")
-            );
+        for advance in [false, true] {
+            let cursor = open(&path, advance).unwrap().unwrap();
+            assert_eq!(cursor.read().unwrap(), b"prior");
         }
         assert_eq!(times(&path), before);
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);

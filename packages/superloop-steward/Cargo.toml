@@ -25,5 +25,8 @@ nix.workspace = true
 tempfile.workspace = true
 sha2.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+superloop-cli-common.workspace = true
+
 [lints]
 workspace = true
