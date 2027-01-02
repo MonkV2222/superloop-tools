@@ -149,6 +149,7 @@ The supervision seam always stops and joins an initialized publisher, and marks 
 |(`test:unit:approve-margin-zero-refuses-approval`)||A zero builder margin cannot claim an approval through the direct API.|
 |(`test:unit:approve-margin-environment-requires-positive-value`)||The environment margin shares the builder's positive-only boundary.|
 |(`test:unit:runner-group-requires-the-same-boot-and-start-stamp`)||—|
+|(`test:unit:darwin-runner-bounds-output-held-after-exit`)||Ordinary runs bound inherited pipes and stop helpers before reaping the leader.|
 |(`test:unit:worker-paths-refuse-links-and-parent-escape`)||—|
 |(`test:unit:worker-files-refuse-pipes-before-io`)||—|
 |(`test:unit:worker-publication-replaces-unreadable-regular-files-privately`)||—|

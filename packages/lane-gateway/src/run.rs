@@ -12,6 +12,7 @@
 //! | [`runner_group_kernel_probe_bounds_zombie_grace`] |  | Kernel group existence includes a zombie until its parent reaps it. |
 //! | [`runner_group_keeps_leader_until_descendants_stop`] |  | A leader exiting on TERM must not prevent escalation to a resistant descendant. |
 //! | [`runner_group_requires_the_same_boot_and_start_stamp`] |  | — |
+//! | [`darwin_runner_bounds_output_held_after_exit`] |  | Ordinary runs bound inherited pipes and stop helpers before reaping the leader. |
 
 use std::cmp;
 use std::ffi::OsStr;
@@ -219,33 +220,26 @@ fn execute_runner(
         drop(reap_child(&mut child, config.approve_deadline()));
         return RunnerOutcome::failed(&error.to_string());
     }
+    let budget = Duration::from_secs(command_spec.wall_budget_seconds);
+    #[cfg(not(target_os = "macos"))]
     let deadline = config.approve_deadline();
+    #[cfg(target_os = "macos")]
+    let deadline = Some(output_deadline(config, budget));
     let stdout_reader = child.stdout.take().map(|pipe| spawn_reader(pipe, deadline));
     let stderr_reader = child.stderr.take().map(|pipe| spawn_reader(pipe, deadline));
-    let budget = Duration::from_secs(command_spec.wall_budget_seconds);
-    let budget = deadline.map_or(budget, |deadline| {
+    let budget = config.approve_deadline().map_or(budget, |deadline| {
         budget.min(deadline.saturating_duration_since(Instant::now()))
     });
     let mut waited = wait_for_runner(&mut child, budget, &group, config);
-    if waited.state == RunnerState::ConnectionLost {
-        waited.error = group
-            .terminate(
-                config.runner_termination_grace(),
-                deadline,
-                Some(&mut child),
-            )
-            .err();
-    }
-    if wait_for_output(stdout_reader.as_ref(), stderr_reader.as_ref(), config) {
-        waited.state = RunnerState::OverBudget;
-        waited.error = group
-            .terminate(
-                config.runner_termination_grace(),
-                deadline,
-                Some(&mut child),
-            )
-            .err();
-    }
+    settle_runner(
+        &mut waited,
+        &mut child,
+        &group,
+        stdout_reader.as_ref(),
+        stderr_reader.as_ref(),
+        config,
+        deadline,
+    );
     let stdout = collect_reader(stdout_reader, "runner standard output pipe was unavailable");
     let stderr = collect_reader(stderr_reader, "runner standard error pipe was unavailable");
 
@@ -333,6 +327,109 @@ fn runner_target_dir(mirror_checkout: &Path, target_root: Option<&OsStr>) -> Pat
     Path::new(target_root).join(format!("lane-gateway-{}", &digest[..16]))
 }
 
+// Ordinary roster runs have no approval watchdog. A helper may inherit
+// either pipe and even leave the group, so bound the readers themselves.
+#[cfg(target_os = "macos")]
+fn output_deadline(config: &ServeConfig, budget: Duration) -> Instant {
+    config.approve_deadline().unwrap_or_else(|| {
+        let now = Instant::now();
+        now.checked_add(budget.saturating_add(config.runner_termination_grace()))
+            .unwrap_or(now)
+    })
+}
+
+// Observe exit without releasing the group leader's PID. The driver reaps
+// only after checking output, stopping the group and completing escalation.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn pending_exit(pid: u32) -> io::Result<Option<i32>> {
+    // SAFETY: WNOHANG may leave siginfo untouched. Zero is a valid sentinel.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: info is writable and the selector names this direct child.
+    let result = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid,
+            &raw mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    if result == -1 {
+        let error = io::Error::last_os_error();
+        return if error.kind() == io::ErrorKind::Interrupted {
+            Ok(None)
+        } else {
+            Err(error)
+        };
+    }
+    if info.si_pid == 0 {
+        return Ok(None);
+    }
+    if info.si_pid != pid.cast_signed() {
+        return Err(io::Error::other("runner wait returned another PID"));
+    }
+    Ok(Some(if info.si_code == libc::CLD_EXITED {
+        info.si_status
+    } else {
+        1
+    }))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn settle_runner(
+    waited: &mut WaitOutcome,
+    child: &mut Child,
+    group: &RunnerGroup,
+    stdout: Option<&JoinHandle<ReaderOutput>>,
+    stderr: Option<&JoinHandle<ReaderOutput>>,
+    config: &ServeConfig,
+    deadline: Option<Instant>,
+) {
+    if waited.state == RunnerState::ConnectionLost {
+        waited.error = group
+            .terminate(config.runner_termination_grace(), deadline, Some(child))
+            .err();
+    }
+    if wait_for_output(stdout, stderr, config, deadline) {
+        waited.state = RunnerState::OverBudget;
+        waited.error = group
+            .terminate(config.runner_termination_grace(), deadline, Some(child))
+            .err();
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn settle_runner(
+    waited: &mut WaitOutcome,
+    child: &mut Child,
+    group: &RunnerGroup,
+    stdout: Option<&JoinHandle<ReaderOutput>>,
+    stderr: Option<&JoinHandle<ReaderOutput>>,
+    config: &ServeConfig,
+    deadline: Option<Instant>,
+) {
+    // Timeout and wait failures have already terminated and reaped this child.
+    if !matches!(
+        waited.state,
+        RunnerState::Completed | RunnerState::ConnectionLost
+    ) {
+        return;
+    }
+    if waited.state == RunnerState::Completed && wait_for_output(stdout, stderr, config, deadline) {
+        waited.state = RunnerState::OverBudget;
+    }
+    if waited.state != RunnerState::Completed
+        || group_has_live_descendants(group.group).unwrap_or(true)
+    {
+        waited.error = group
+            .terminate(config.runner_termination_grace(), deadline, Some(child))
+            .err();
+    }
+    if let Err(error) = reap_child(child, deadline) {
+        waited.error.get_or_insert(error);
+    }
+}
+
 fn wait_for_runner(
     child: &mut Child,
     budget: Duration,
@@ -341,9 +438,14 @@ fn wait_for_runner(
 ) -> WaitOutcome {
     let started = Instant::now();
     loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let exit_code = status.code().unwrap_or(1);
+        #[cfg(not(target_os = "macos"))]
+        let observed = child
+            .try_wait()
+            .map(|status| status.map(|value| value.code().unwrap_or(1)));
+        #[cfg(target_os = "macos")]
+        let observed = pending_exit(child.id());
+        match observed {
+            Ok(Some(exit_code)) => {
                 return WaitOutcome {
                     state: if exit_code == RUNNER_TRANSPORT_EXIT_CODE {
                         RunnerState::ConnectionLost
@@ -434,13 +536,18 @@ fn wait_for_output(
     stdout: Option<&JoinHandle<ReaderOutput>>,
     stderr: Option<&JoinHandle<ReaderOutput>>,
     config: &ServeConfig,
+    deadline: Option<Instant>,
 ) -> bool {
-    let Some(deadline) = config.approve_deadline() else {
+    let Some(deadline) = deadline else {
         return false;
     };
-    let reserved_grace = config.runner_termination_grace().min(Duration::from_secs(
-        config.approve_deadline_margin_seconds(),
-    ));
+    let reserved_grace = if config.approve_deadline().is_none() {
+        config.runner_termination_grace()
+    } else {
+        config.runner_termination_grace().min(Duration::from_secs(
+            config.approve_deadline_margin_seconds(),
+        ))
+    };
     let cleanup_at = deadline
         .checked_sub(reserved_grace)
         .unwrap_or_else(Instant::now);
@@ -593,14 +700,14 @@ impl RunnerGroup {
         });
         let mut checked_zombie = false;
         while started.elapsed() < grace {
-            if !checked_zombie
+            if (!checked_zombie || cfg!(target_os = "macos"))
                 && child.is_some()
                 && process_identity(self.group)?.is_some_and(|identity| !identity.live)
             {
                 checked_zombie = true;
-                // Signal zero includes zombies. Check members once before reaping
-                // our exited leader; keeping it when descendants live preserves
-                // the recorded identity for safe escalation after the grace.
+                // Signal zero includes zombies. Keep the leader while descendants
+                // live so escalation can still verify the recorded identity. Darwin
+                // can check the group directly without scanning the process table.
                 if !group_has_live_descendants(self.group)? {
                     if let Some(child) = child.as_deref_mut() {
                         let _status = child.try_wait()?;
@@ -1160,6 +1267,74 @@ mod tests {
             observations.expect("runner identity is readable"),
             (true, false, false, false)
         );
+    }
+
+    /// Ordinary runs bound inherited pipes and stop helpers before reaping the leader.
+    ///
+    /// ´test:unit:darwin-runner-bounds-output-held-after-exit´
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn darwin_runner_bounds_output_held_after_exit() {
+        use std::fs;
+        use std::time::{Duration, Instant};
+
+        let root = std::env::temp_dir().join(format!("gateway-darwin-pipe-{}", std::process::id()));
+        fs::create_dir(&root).expect("temporary gateway state directory");
+        let gateway = crate::gateway::Gateway::new(&root);
+        let config = super::ServeConfig::for_gateway(&gateway)
+            .with_runner_prefix(vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                "/bin/sh -c 'trap \"\" TERM; echo \"$$\"; exec /bin/sleep 8' 2>/dev/null & exit 0"
+                    .into(),
+            ])
+            .with_runner_termination_grace(Duration::from_millis(100));
+        assert!(config.approve_deadline().is_none());
+        let registration = super::Registration {
+            schema: 1,
+            lane: "lane-darwin".into(),
+            worktree: root.clone(),
+            packages: Vec::new(),
+            base_commit: "0".repeat(40),
+            mirror_remote: String::new(),
+            mirror_checkout: root.clone(),
+            commands: std::collections::BTreeMap::new(),
+            budgets: crate::types::BudgetPolicy::default(),
+            proposal_timeout_seconds: 60,
+        };
+        let spec = super::CommandSpec {
+            argv: Vec::new(),
+            wall_budget_seconds: 1,
+        };
+        let started = Instant::now();
+        let outcome = super::execute_runner(&registration, &spec, "", &root, &config, 1);
+        let elapsed = started.elapsed();
+        let retained = config
+            .runner_state_dir()
+            .join("lane-darwin/1.json")
+            .exists();
+        fs::remove_dir_all(&root).expect("remove temporary state");
+        assert_eq!(
+            outcome.state,
+            super::RunnerState::OverBudget,
+            "{}",
+            outcome.stderr
+        );
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "inherited pipe took {elapsed:?}"
+        );
+        assert_eq!(outcome.exit_code, 0, "ordinary leader exit was lost");
+        assert!(!retained, "runner cleanup failed: {}", outcome.stderr);
+        let descendant: i32 = outcome.stdout.trim().parse().expect("helper PID");
+        let until = Instant::now() + Duration::from_secs(1);
+        while super::process_identity(descendant)
+            .expect("helper record")
+            .is_some_and(|identity| identity.live)
+        {
+            assert!(Instant::now() < until, "helper survived group cleanup");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// A leader exiting on TERM must not prevent escalation to a resistant descendant.
